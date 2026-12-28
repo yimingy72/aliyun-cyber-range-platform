@@ -10,11 +10,11 @@ export class TeachingLearnerAccountsController {
   @Get('learners/:id/account-actions') @Header('Cache-Control', 'no-store')
   actions(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string) { return this.lifecycle.actions(req, id, req.headers['x-cloud-workspace-id']); }
   @Post('learners/:id/account-status') @Header('Cache-Control', 'no-store')
-  status(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number; status: 'active' | 'disabled' }) { return this.lifecycle.status(req, id, body, req.headers['x-cloud-workspace-id']); }
+  status(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number; status: 'active' | 'disabled'; classId?: string }) { return this.lifecycle.status(req, id, body, req.headers['x-cloud-workspace-id']); }
   @Post('learners/:id/reset-password') @Header('Cache-Control', 'no-store')
-  password(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number; password?: string }) { return this.lifecycle.password(req, id, body, req.headers['x-cloud-workspace-id']); }
+  password(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number; password?: string; classId?: string }) { return this.lifecycle.password(req, id, body, req.headers['x-cloud-workspace-id']); }
   @Post('learners/:id/delete-account') @Header('Cache-Control', 'no-store')
-  deleteAccount(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number }) { return this.lifecycle.deleteAccount(req, id, body, req.headers['x-cloud-workspace-id']); }
+  deleteAccount(@Req() req: AuthenticatedPlatformRequest, @Param('id') id: string, @Body() body: { operationId: string; expectedVersion: number; classId?: string }) { return this.lifecycle.deleteAccount(req, id, body, req.headers['x-cloud-workspace-id']); }
   @Get('learner-operations') @Header('Cache-Control', 'no-store')
   list(@Req() req: AuthenticatedPlatformRequest, @Query() query: { page?: string; pageSize?: string; classId?: string; userId?: string; scope?: string }) {
     return this.accounts.list(req, query, req.headers['x-cloud-workspace-id']);

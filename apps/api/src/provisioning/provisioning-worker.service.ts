@@ -34,6 +34,7 @@ import { retiredResourceInventory, retiredBillableIds } from './retired-resource
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, inventoryDiskIds, verifyCloudReleaseSystemDiskPolicies } from '../admin/instance-disk-inventory';
 import { describeTencentResourceInventory, readTencentAttachedDiskInventory } from '../admin/tencent-cloud-resources';
 import { createOpenStackClientForProvisioning } from './openstack-flavor-scheduler';
+import { OpenStackRequestError } from '../admin/openstack-client';
 import type { AttachedDiskInventory } from '../admin/instance-disk-inventory';
 import { TencentCloudRequestError } from '../admin/tencent-cloud-client';
 import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
@@ -2044,7 +2045,14 @@ export class ProvisioningWorkerService {
       Promise.all(hostIds.map((id) => client.getServer(id, region))),
       Promise.all(diskIds.map((id) => client.getVolume(id, region))),
       rangeInstanceId ? client.listServers({}, region) : Promise.resolve([]),
-      rangeInstanceId ? client.listVolumes({}, region).catch(() => []) : Promise.resolve([]),
+      rangeInstanceId
+        ? client.listVolumes({}, region).catch((error) => {
+            if (error instanceof OpenStackRequestError && error.code === 'ENDPOINT_NOT_FOUND') {
+              return [];
+            }
+            throw error;
+          })
+        : Promise.resolve([]),
       floatingIpIds.length || rangeInstanceId ? client.listFloatingIps({}, region) : Promise.resolve([]),
       routerIds.length || rangeInstanceId ? client.listRouters({}, region) : Promise.resolve([]),
       subnetIds.length || rangeInstanceId ? client.listSubnets({}, region) : Promise.resolve([]),

@@ -82,9 +82,5 @@ export class IdentityImportService {
   private rows(batchId: string) {
     return runInSystemCloudWorkspaceScope(() => this.prisma.importRow.findMany({ where: { batchId }, orderBy: { lineNumber: 'asc' } }));
   }
-
-
 }
-
-export function blocksBusinessAccess(phase: string | null) { return provisioningBlocksAccess(phase); }
 

@@ -49,29 +49,33 @@ type RawLearnerRow = {
 
 const parseUtcDate = (value: string | null | undefined): Date | null => (value ? new Date(value) : null);
 
+export type LearnerParticipationEnrollment = {
+  classId: string;
+  username: string | null;
+  normalizedUsername: string | null;
+  removedAt: Date | null;
+  legacyReviewRequired: boolean;
+  class: {
+    id: string;
+    name: string;
+    code: string;
+    expiresAt: Date | null;
+    deletedAt: Date | null;
+    cloudWorkspaceId: string | null;
+    cloudWorkspace: {
+      id: string;
+      archivedAt: Date | null;
+      isReadOnly: boolean;
+      accountUid: string | null;
+    } | null;
+  };
+};
+
 export type LearnerParticipationSnapshot = {
   issue: string | null;
-  current: {
-    classId: string;
-    username: string | null;
-    normalizedUsername: string | null;
-    removedAt: Date | null;
-    legacyReviewRequired: boolean;
-    class: {
-      id: string;
-      name: string;
-      code: string;
-      expiresAt: Date | null;
-      deletedAt: Date | null;
-      cloudWorkspaceId: string | null;
-      cloudWorkspace: {
-        id: string;
-        archivedAt: Date | null;
-        isReadOnly: boolean;
-        accountUid: string | null;
-      } | null;
-    };
-  } | undefined;
+  enrollments: LearnerParticipationEnrollment[];
+  current: LearnerParticipationEnrollment | undefined;
+  enrollmentForClass: (classId: string) => LearnerParticipationEnrollment | undefined;
   classOwnedExpiry: boolean;
   evaluateAt: (at: Date) => { issue: string | null; classOwnedExpiry: boolean };
 };
@@ -122,7 +126,7 @@ export async function readLearnerParticipation(
             'accountUid', cw."accountUid"
           ) END
         )
-      )) AS enrollments
+      ) ORDER BY ce."createdAt" ASC, ce.id ASC) AS enrollments
       FROM "ClassEnrollment" ce
       JOIN "TeachingClass" tc ON tc.id = ce."classId"
       LEFT JOIN "CloudWorkspace" cw ON cw.id = tc."cloudWorkspaceId"
@@ -179,7 +183,11 @@ export async function readLearnerParticipation(
         } : null,
       },
     }));
-    const current = classEnrollments[0];
+    const enrollments = classEnrollments.filter(
+      enr => !enr.removedAt && !enr.legacyReviewRequired && !enr.class.deletedAt,
+    );
+    const current = enrollments[0] ?? classEnrollments[0];
+    const enrollmentForClass = (classId: string) => enrollments.find(enr => enr.classId === classId);
     const roles = Array.isArray(row.roles) ? row.roles : [];
     const permissions = new Set<string>(roles.flatMap(role => effectivePermissions(role.key, Array.isArray(role.permissions) ? role.permissions : [])));
     const overrides = Array.isArray(row.overrides) ? row.overrides : [];
@@ -210,6 +218,6 @@ export async function readLearnerParticipation(
       return { issue, classOwnedExpiry };
     };
     const { issue, classOwnedExpiry } = evaluateAt(now);
-    return [row.id, { issue, current, classOwnedExpiry, evaluateAt }] as const;
+    return [row.id, { issue, enrollments, current, enrollmentForClass, classOwnedExpiry, evaluateAt }] as const;
   }));
 }

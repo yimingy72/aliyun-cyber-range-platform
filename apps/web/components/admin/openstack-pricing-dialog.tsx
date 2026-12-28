@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { createOpenStackPricingVersion, fetchOpenStackFlavors, fetchOpenStackPricing } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
@@ -95,32 +95,53 @@ export function OpenStackPricingDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   async function loadAll() {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
+      const activeToken = tokenRef.current;
       const [pricingRes, flavorRes] = await Promise.all([
-        fetchOpenStackPricing(apiBaseUrl, token, workspaceId),
+        fetchOpenStackPricing(apiBaseUrl, activeToken, workspaceId),
         activeContext?.id
-          ? fetchOpenStackFlavors(apiBaseUrl, token, activeContext.id, activeContext.regionId).catch(() => [])
+          ? fetchOpenStackFlavors(apiBaseUrl, activeToken, activeContext.id, activeContext.regionId).catch(() => [])
           : Promise.resolve([]),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const sortedFlavors = sortOpenStackFlavors(flavorRes);
       setData(pricingRes);
       setFlavors(sortedFlavors);
       setDraft(createDraftFromVersion(pricingRes.currentVersion, sortedFlavors));
     } catch (failure) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(failure instanceof Error ? failure.message : '加载 OpenStack 单价配置失败。');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
     if (!open) return;
     void loadAll();
-  }, [open, apiBaseUrl, token, workspaceId, activeContext?.id]);
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [open, apiBaseUrl, workspaceId, activeContext?.id]);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -138,7 +159,7 @@ export function OpenStackPricingDialog({
       const effectiveAtIso = effectiveAtTrimmed ? new Date(effectiveAtTrimmed).toISOString() : undefined;
       await createOpenStackPricingVersion(
         apiBaseUrl,
-        token,
+        tokenRef.current,
         {
           currency: draft.currency.trim() || 'CNY',
           effectiveAt: effectiveAtIso,

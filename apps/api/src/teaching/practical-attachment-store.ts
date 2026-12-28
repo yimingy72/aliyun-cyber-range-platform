@@ -208,10 +208,6 @@ async function openRestoredStream(file: ObjectReference) {
   return { stream: createReadStream(target), size: file.size };
 }
 
-export async function readSavedAttachment(file: ObjectReference, resolveStorage: (file: ObjectReference) => Storage | Promise<Storage>) {
-  return await restoredBytes(file) ?? readAttachmentObject(file, await resolveStorage(file));
-}
-
 export async function openSavedAttachmentStream(file: ObjectReference,
   resolveStorage: (file: ObjectReference) => Storage | Promise<Storage>): Promise<{ stream: Readable; size: number }> {
   return await openRestoredStream(file) ?? openAttachmentStream(file, await resolveStorage(file));

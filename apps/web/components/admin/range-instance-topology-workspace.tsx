@@ -11,7 +11,13 @@ import type { TemplateEdge } from './template-editor/template-editor-screen';
 import { TemplatePropertyPanel } from './template-editor/template-property-panel';
 import { NodePropertyTrigger, useNodePropertyPanel } from './template-editor/topology-property-panel-shell';
 import type { TopologySelection, TopologyViewport } from './template-editor/topology-flow-types';
-import type { InstanceTypeAvailabilitySnapshot, PlatformImageAsset } from '../../lib/admin-types';
+import type {
+  CloudProvider,
+  InstanceTypeAvailabilitySnapshot,
+  OpenStackContainerImage,
+  OpenStackDiscoveryPayload,
+  PlatformImageAsset,
+} from '../../lib/admin-types';
 import type { TemplateNode } from '../../lib/scenario-graph';
 
 type NodePositionCommit = {
@@ -31,6 +37,9 @@ type RangeInstanceTopologyWorkspaceProps = {
   deployedNodeIds?: string[];
   linkedSwitchIdsByHostId?: Record<string, string[]>;
   platformImageAssets?: PlatformImageAsset[];
+  cloudProvider?: CloudProvider;
+  openStackFlavors?: OpenStackDiscoveryPayload['flavors'];
+  openStackContainerImages?: OpenStackContainerImage[];
   instanceTypeAvailability?: InstanceTypeAvailabilitySnapshot | null;
   runtimeNodeStatus?: string | null;
   onAddNode?: (kind: TopologyResourceKind, position?: XYPosition) => void;
@@ -71,6 +80,9 @@ export function RangeInstanceTopologyWorkspace({
   deployedNodeIds = [],
   linkedSwitchIdsByHostId = {},
   platformImageAssets = [],
+  cloudProvider,
+  openStackFlavors,
+  openStackContainerImages,
   instanceTypeAvailability = null,
   runtimeNodeStatus = null,
   onAddNode = () => undefined,
@@ -147,9 +159,12 @@ export function RangeInstanceTopologyWorkspace({
       {selectedNode && panel.mobile && !panel.open && <NodePropertyTrigger label={selectedNode.label} onOpen={() => panel.setOpen(true)} />}
       {selectedNode && panel.open ? <TemplatePropertyPanel
         allNodes={nodes}
+        cloudProvider={cloudProvider}
         instanceTypeAvailability={instanceTypeAvailability}
         linkedSwitchIdsByHostId={linkedSwitchIdsByHostId}
         onUpdateNode={onUpdateNode}
+        openStackContainerImages={openStackContainerImages}
+        openStackFlavors={openStackFlavors}
         platformImageAssets={platformImageAssets}
         readOnly={!isEditable || layoutOnly}
         runtimeNodeStatus={runtimeNodeStatus}

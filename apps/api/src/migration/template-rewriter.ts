@@ -625,37 +625,6 @@ export function rewriteTemplatePayloadForOpenStack(
   };
 }
 
-export function extractTemplateHostNodes(topologyGraph: unknown): Array<{
-  key: string;
-  name: string;
-  imageId: string | null;
-  platformImageAssetId: string | null;
-}> {
-  if (!isRecord(topologyGraph) || !Array.isArray(topologyGraph.nodes)) return [];
-  const hosts: Array<{
-    key: string;
-    name: string;
-    imageId: string | null;
-    platformImageAssetId: string | null;
-  }> = [];
-  for (const rawNode of topologyGraph.nodes) {
-    if (!isRecord(rawNode)) continue;
-    const data = isRecord(rawNode.data) ? rawNode.data : rawNode;
-    const kind = nonEmptyString(rawNode.kind) ?? nonEmptyString(data.kind);
-    if (kind !== 'ecs') continue;
-    const key = nonEmptyString(rawNode.id) ?? nonEmptyString(data.id);
-    const name = nonEmptyString(rawNode.label) ?? nonEmptyString(data.label) ?? key;
-    if (!key || !name) continue;
-    hosts.push({
-      key,
-      name,
-      imageId: nonEmptyString(data.imageId),
-      platformImageAssetId: nonEmptyString(data.platformImageAssetId),
-    });
-  }
-  return hosts;
-}
-
 export function parseContainerImageReference(
   imageRef: string,
   options?: { defaultRegistryUrl?: string },

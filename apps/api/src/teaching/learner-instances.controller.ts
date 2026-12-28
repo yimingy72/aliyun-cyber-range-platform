@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Header, Headers, HttpException, HttpCode, NotFoundException, Optional, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpException, HttpCode, NotFoundException, Optional, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
 import { InstancePowerService } from '../admin/instance-power.service';
@@ -142,9 +142,13 @@ export class LearnerInstanceAccessController {
     @Param('id') id: string,
     @Headers('x-forwarded-proto') forwardedProto: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Query('nodeKey') queryNodeKey?: string,
+    @Query('nodeId') queryNodeId?: string,
+    @Body() body?: { nodeKey?: string; nodeId?: string },
   ) {
+    const requestedNodeKey = body?.nodeKey ?? body?.nodeId ?? queryNodeKey ?? queryNodeId;
     return learnerResponse(
-      this.instances.learnerIssueContainerProxySession(request, id, forwardedProto, response),
+      this.instances.learnerIssueContainerProxySession(request, id, forwardedProto, response, requestedNodeKey),
     );
   }
 
@@ -156,6 +160,12 @@ export class LearnerInstanceAccessController {
     @Param('id') id: string,
     @Body() body?: IssueContainerExecTokenDto,
   ) {
-    return learnerResponse(this.instances.learnerIssueContainerExecToken(request, id, body));
+    return learnerResponse(
+      this.instances.learnerIssueContainerExecToken(request, id, {
+        nodeKey: body?.nodeKey,
+        shell: body?.shell,
+        ttlSeconds: body?.ttlSeconds,
+      }),
+    );
   }
 }

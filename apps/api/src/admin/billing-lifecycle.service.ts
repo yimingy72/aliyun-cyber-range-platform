@@ -13,6 +13,7 @@ import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay } from 
 import { readAliyunSnapshotEcsScope } from './aliyun-snapshot-ecs-evidence';
 import { billingExpenseScope } from './billing-expense-scope';
 import { billingChargeItems, billingDocumentStatus, billingEcsSpecs, type BillingDocumentStatus } from './billing-read-model';
+import { isOpenStackEstimatePayload } from './openstack-billing-estimator';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
 import { patrolResourceIdentities } from './resource-patrol-inventory';
 export type LifecycleWindow = {
@@ -363,7 +364,7 @@ export class BillingLifecycleService {
             const uniqueFees = feeRows.filter(row => { if (seenFees.has(row.sourceFingerprint))
                 return false; seenFees.add(row.sourceFingerprint); return true; });
             entryItems.set(root.id, uniqueFees);
-            const resourceViews = resources.map(ledger => this.resourceView(ledger, itemsByLedger.get(ledger.id) ?? [], unitsByLedger.get(ledger.id) ?? [], tasksById, bounds.get(ledger.id)!, proof));
+            const resourceViews = resources.map(ledger => this.resourceView(ledger, itemsByLedger.get(ledger.id) ?? [], unitsByLedger.get(ledger.id) ?? [], tasksById, bounds.get(ledger.id)!, proof, window.endAtText));
             const pending = resourceViews.filter(row => !['issued', 'covered_by_parent'].includes(row.state));
             const failed = resourceViews.some(row => row.state === 'query_error'), unverified = resourceViews.some(row => row.state === 'source_pending');
             const dates = resourceViews.map(row => row.coveredThrough).filter((value): value is string => Boolean(value)).sort();
@@ -387,22 +388,68 @@ export class BillingLifecycleService {
         return { window, entries: entries.map(entry => ({ ...entry, billingStatus: billingDocumentStatus(entry) })), items, ledgers, proof, jobs, units, tasks, settings, scope, entryItems, queryStatus,
             integrity: { bookedRows: items.length, representedRows: seenFees.size, unrepresentedRows: items.filter(row => !seenFees.has(row.sourceFingerprint)).length } };
     }
-    private resourceView(ledger: BillingLedgerResourceRecord, items: BillingLineItemRecord[], units: BillingCoverageView[], tasks: Map<string, { id: string; availableAt: Date }>, bounds: ReturnType<typeof coverageWindow>, proof: PlatformBillingProof) {
+    private resourceView(ledger: BillingLedgerResourceRecord, items: BillingLineItemRecord[], units: BillingCoverageView[], tasks: Map<string, { id: string; availableAt: Date }>, bounds: ReturnType<typeof coverageWindow>, proof: PlatformBillingProof, windowEndAtText?: string) {
         const {from, allocationEndedAt} = bounds;
         const transactions = bounds.probe && items.some(row => row.matchedLedgerId === ledger.id);
         const to = transactions ? bounds.lastDay : bounds.to;
         const own = units.filter(row => row.ledgerId === ledger.id && (transactions ? row.category.startsWith('probe:') : !row.category.startsWith('probe:')) && billingDateText(row.billingDate) >= from && billingDateText(row.billingDate) <= to);
         const categories = transactions ? ['probe:transactions'] : expectedBillingCategories(ledger);
+        const proven = isPlatformCreatedLedger(ledger, proof);
+        const ledgerItems = items.filter(row => row.matchedLedgerId === ledger.id);
+
+        // OpenStack internal estimation writes BillingLineItems directly without public-cloud BSS BillingCoverageUnits.
+        // Derive issued/partial coverage directly from verified OpenStack estimate line items while leaving Alibaba/Tencent untouched.
+        if (ledger.cloudProvider === 'openstack' && proven && own.length === 0) {
+            const estimateItems = ledgerItems.filter(row => isOpenStackEstimatePayload(row.rawPayload));
+            if (estimateItems.length > 0) {
+                const maxItemDay = estimateItems.map(row => billingDateText(row.billingDate)).sort().at(-1)!;
+                const releaseDay = ledger.releasedAt ? billingDayText(ledger.releasedAt) : null;
+                const windowCap = windowEndAtText ?? bounds.lastDay;
+                const naturalEnd = releaseDay ? [windowCap, releaseDay].sort()[0]! : windowCap;
+                const effectiveTo = from <= to ? to : [naturalEnd, maxItemDay].sort()[0]!;
+                const syntheticUnits = estimateItems.flatMap(item =>
+                    categories.map(category => ({ billingDate: item.billingDate, state: 'issued', category })),
+                );
+                const osThrough = from <= effectiveTo ? contiguousCoveredThrough(from, effectiveTo, syntheticUnits, categories) : null;
+                const osComplete = Boolean(osThrough && osThrough === effectiveTo);
+                const latestTs = estimateItems
+                    .map(row => (row.updatedAt ?? row.createdAt)?.toISOString?.() ?? null)
+                    .filter((v): v is string => Boolean(v))
+                    .sort()
+                    .at(-1) ?? null;
+                return {
+                    ledgerId: ledger.id,
+                    cloudResourceId: ledger.cloudResourceId,
+                    cloudResourceType: ledger.cloudResourceType,
+                    cloudProvider: ledger.cloudProvider,
+                    regionId: ledger.regionId,
+                    billingStartAt: ledger.billingStartAt.toISOString(),
+                    releasedAt: ledger.releasedAt?.toISOString() ?? null,
+                    allocationEndedAt,
+                    state: osComplete ? 'issued' : 'partial',
+                    amounts: billingAmounts(ledgerItems),
+                    coveredThrough: osThrough,
+                    lastQueriedAt: latestTs,
+                    lastVerifiedAt: latestTs,
+                    reasonCode: null,
+                    reasonMessage: null,
+                    nextQueryAt: null,
+                    queryTaskId: null,
+                    lastQueryAttemptId: null,
+                    parentBillingResourceId: null,
+                };
+            }
+        }
+
         const through = from <= to ? contiguousCoveredThrough(from, to, own, categories) : null;
         const complete = Boolean(through && through === to), pending = own.filter(row => !['issued', 'covered_by_parent'].includes(row.state));
         const last = own.filter(row => row.lastQueriedAt).sort((a, b) => b.lastQueriedAt!.getTime() - a.lastQueriedAt!.getTime())[0];
         const bad = pending.find(row => row.state === 'query_error') ?? pending.find(row => row.state === 'source_pending') ?? pending.find(row => row.state === 'partial') ?? pending.find(row => row.state === 'no_bill') ?? pending[0];
-        const proven = isPlatformCreatedLedger(ledger, proof);
         const state = !proven ? 'source_pending' : complete ? (own.every(row => row.state === 'covered_by_parent') ? 'covered_by_parent' : 'issued') : bad?.state ?? 'awaiting_query';
         const code = !proven ? 'SOURCE_UNVERIFIED' : bad?.reasonCode ?? (from > to ? 'NOT_YET_DUE' : null);
         const task = tasks.get(bad?.queryTaskId ?? last?.queryTaskId ?? '');
         return { ledgerId: ledger.id, cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType, cloudProvider: ledger.cloudProvider, regionId: ledger.regionId,
-            billingStartAt: ledger.billingStartAt.toISOString(), releasedAt: ledger.releasedAt?.toISOString() ?? null, allocationEndedAt, state, amounts: billingAmounts(items.filter(row => row.matchedLedgerId === ledger.id)),
+            billingStartAt: ledger.billingStartAt.toISOString(), releasedAt: ledger.releasedAt?.toISOString() ?? null, allocationEndedAt, state, amounts: billingAmounts(ledgerItems),
             coveredThrough: through, lastQueriedAt: last?.lastQueriedAt?.toISOString() ?? null, lastVerifiedAt: own.map(row => row.lastVerifiedAt?.toISOString()).filter(Boolean).sort().at(-1) ?? null,
             reasonCode: code, reasonMessage: bad?.reasonMessage ?? (code ? BILLING_REASONS[code] ?? '明细仍待核对。' : null), nextQueryAt: task?.availableAt.toISOString() ?? null,
             queryTaskId: task?.id ?? null, lastQueryAttemptId: last?.lastAttemptId ?? null,

@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
 import { ContentActivity } from '@/components/admin/shared/content-activity';
@@ -85,15 +86,37 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
   const options = judgment ? judgmentOptions : draft.options;
   const correctOptionIds = judgment ? (draft.judgmentAnswer ? [draft.judgmentAnswer] : []) : draft.choiceAnswers;
   const [localError, setLocalError] = useState('');
-  const dirty = useRef(false);
+  const snapshotQuestionDraft = (value: typeof draft) => JSON.stringify({
+    title: value.title,
+    prompt: value.prompt,
+    type: value.type,
+    options: value.type === 'true_false' ? [] : value.options,
+    choiceAnswers: value.type === 'true_false' ? [] : value.choiceAnswers,
+    judgmentAnswer: value.type === 'true_false' ? value.judgmentAnswer ?? null : null,
+    tags: value.tags,
+    defaultPoints: value.defaultPoints,
+    subquestions: value.subquestions,
+    attachmentIds: value.attachments.map(file => file.id),
+    imageId: value.image?.id ?? null,
+    reselectImage: value.reselectImage,
+    templateVersionId: value.template?.versionId ?? null,
+    visibleNodes: value.visibleNodes,
+    ports: value.ports,
+    wpFilename: value.wpFilename,
+    learnerExplanation: value.learnerExplanation,
+    teacherWp: value.teacherWp,
+  });
+  const initialSnapshotRef = useRef<string | null>(null);
+  const currentSnapshot = snapshotQuestionDraft(draft);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const readonly = Boolean(question && (!question.allowedActions.edit || !api.canOpen(`${questionsPath}/new`)));
+  const isDirty = !readonly && currentSnapshot !== initialSnapshotRef.current;
   const leave = useUnsavedChanges({
-    when: () => dirty.current,
+    when: () => isDirty,
     onClose: onDismiss ?? (() => router.push(back)),
     pending: mutation.busy || upload.busy || wpUpload.busy,
   });
-  const readonly = Boolean(question && (!question.allowedActions.edit || !api.canOpen(`${questionsPath}/new`)));
   const update = (values: Partial<typeof draft>) => {
-    dirty.current = true;
     setLocalError('');
     setDraft((current) => ({ ...current, ...values }));
   };
@@ -148,7 +171,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
           expectedVersion: question?.version,
         }),
       () => {
-        dirty.current = false;
+        initialSnapshotRef.current = snapshotQuestionDraft(draft);
         if (onSaved) {
           onSaved();
           return;
@@ -166,7 +189,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
       headerActions={author && <span className={layout.formAuthor} title={`创建人 · ${author}`}>创建人 · {author}</span>}
       footer={
         <>
-          {!readonly && dirty.current && <span className={layout.draftState} role="status">有未保存的修改</span>}
+          {isDirty && <span className={layout.draftState} role="status">有未保存的修改</span>}
           <Button variant="outline" disabled={mutation.busy || upload.busy || wpUpload.busy} onClick={leave.close}>
             {readonly ? '关闭' : '取消'}
           </Button>
@@ -282,7 +305,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                 variant="outline"
                 className="justify-self-start"
                 disabled={draft.options.length >= 20}
-                onClick={() => update({ options: [...draft.options, { id: crypto.randomUUID(), text: '' }] })}
+                onClick={() => update({ options: [...draft.options, { id: createClientUuid(), text: '' }] })}
               >
                 添加选项
               </Button>

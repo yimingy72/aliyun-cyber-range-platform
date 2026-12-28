@@ -226,6 +226,8 @@ export class OpenStackContainerImagesService {
     const validatedDigest = validateOptionalDigest(input.digest);
 
     const isAdmin = actor.role === 'admin' || actor.isPlatformManager === true;
+    // Only platform admins may record a manual digest; non-admin manual rows cannot supply forged digests.
+    const storedDigest = isAdmin ? validatedDigest : null;
     const requestedVisibility = input.visibility ?? (isAdmin ? 'platform' : 'private');
     if (requestedVisibility === 'platform' && !isAdmin) {
       throw new ForbiddenException('仅平台管理员可将容器镜像发布为平台共享可见。');
@@ -272,7 +274,7 @@ export class OpenStackContainerImagesService {
         repository,
         tag,
         imageReference,
-        digest: validatedDigest,
+        digest: storedDigest,
         sizeBytes,
         displayName,
         description,
@@ -285,7 +287,7 @@ export class OpenStackContainerImagesService {
         imageReference,
         displayName,
         description,
-        ...(validatedDigest ? { digest: validatedDigest } : {}),
+        ...(storedDigest ? { digest: storedDigest } : {}),
         ...(sizeBytes !== null ? { sizeBytes } : {}),
         visibility: requestedVisibility,
       },
@@ -372,18 +374,42 @@ export class OpenStackContainerImagesService {
     if (!isAdmin && existing.ownerUserId !== actor.id) {
       throw new ForbiddenException('无权删除其他用户创建的容器镜像记录。');
     }
+    if (options.deleteFromRegistry && !isAdmin) {
+      throw new ForbiddenException('仅平台管理员可以从镜像仓库中删除容器镜像。');
+    }
 
     let deletedFromRegistry = false;
-    if (options.deleteFromRegistry && existing.digest) {
+    if (options.deleteFromRegistry && existing.digest && existing.sourceType !== 'manual') {
       const registry = await this.resolveWorkspaceRegistry(true);
       const lockedRegistryUrl = assertLockedRegistryOrigin(registry.url, existing.registryUrl);
       const validDigest = validateOptionalDigest(existing.digest);
       if (validDigest) {
-        const client = new ContainerRegistryClient(
-          { ...registry, url: lockedRegistryUrl },
-          { fetchImpl: options.fetchImpl },
-        );
-        deletedFromRegistry = await client.deleteManifest(existing.repository, validDigest);
+        let hasOtherDigestRef = false;
+        if (typeof this.prisma.openStackContainerImage?.findMany === 'function') {
+          const candidates = await this.prisma.openStackContainerImage.findMany({
+            where: {
+              cloudWorkspaceId: scope.cloudWorkspaceId,
+              repository: existing.repository,
+              digest: validDigest,
+              id: { not: existing.id },
+            },
+            select: { id: true, cloudWorkspaceId: true, repository: true, digest: true },
+          });
+          hasOtherDigestRef = candidates.some(
+            (row) =>
+              row.id !== existing.id &&
+              row.cloudWorkspaceId === scope.cloudWorkspaceId &&
+              row.repository === existing.repository &&
+              row.digest === validDigest,
+          );
+        }
+        if (!hasOtherDigestRef) {
+          const client = new ContainerRegistryClient(
+            { ...registry, url: lockedRegistryUrl },
+            { fetchImpl: options.fetchImpl },
+          );
+          deletedFromRegistry = await client.deleteManifest(existing.repository, validDigest);
+        }
       }
     }
 

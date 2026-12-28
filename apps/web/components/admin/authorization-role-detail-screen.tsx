@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { AdminRoutePlaceholder, ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink, useAdminRouter } from './shared/admin-route-link';
@@ -137,7 +138,7 @@ export function RoleEditor({ mode, role, catalog, token, title, onClose, returnF
     if (mode === 'edit' && (!confirmed || impact?.revision !== baseline?.revision)) return;
     const request = new AbortController(); controller.current = request; setBusy(true); setError(null);
     try {
-      if (mode !== 'edit') operationId.current ??= crypto.randomUUID();
+      if (mode !== 'edit') operationId.current ??= createClientUuid();
       const result = await savePlatformRole(resolveAdminApiBaseUrl(), token, mode === 'edit' ? baseline!.id : null,
         { name: name.trim(), description: description.trim(), permissions, ...(mode === 'edit' ? { expectedVersion: baseline!.revision } : { operationId: operationId.current! }) }, request.signal);
       if (!request.signal.aborted) { saved.current = true; onSaved(result.id); }

@@ -64,24 +64,6 @@ export class LaunchSingleInstanceDto {
   extraMappedPorts?: number[];
 }
 
-export class TriggerSingleInstanceActionDto {
-  @IsOptional()
-  @IsString()
-  displayName?: string;
-
-  @IsOptional()
-  @IsString()
-  defaultHostName?: string;
-
-  @IsOptional()
-  @IsString()
-  defaultPassword?: string;
-
-  @IsOptional()
-  @IsString()
-  description?: string;
-}
-
 export class TriggerSingleInstanceDestroyDto {}
 
 export class TriggerSingleInstanceBatchDestroyDto {}

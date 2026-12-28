@@ -59,7 +59,7 @@ const DEFAULT_PUBLIC_ENTRY_PROTOCOLS = [
   { protocol: 'ssh', port: 22 },
   { protocol: 'http', port: 80 },
 ];
-export const DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR = '10.0.0.0/16';
+const DEFAULT_ALIBABA_CLOUD_PRIMARY_VPC_CIDR = '10.0.0.0/16';
 export const DEFAULT_ALIBABA_CLOUD_SECONDARY_VPC_CIDRS = [
   '172.16.0.0/16',
   '192.168.0.0/16',

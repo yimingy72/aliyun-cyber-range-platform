@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { instanceHistoryJobs } from '@/lib/instance-history';
 
@@ -31,7 +32,7 @@ import {
   fetchInstanceTypeAvailability,
   fetchOpenStackContainerImages,
   fetchOpenStackContainerLeases,
-  fetchOpenStackFlavors,
+  fetchWorkspaceOpenStackFlavors,
   fetchPlatformImages,
   fetchSingleInstances,
   isVncProxySessionEndpoint,
@@ -794,7 +795,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [hasLoadedPlatformImages, setHasLoadedPlatformImages] = useState(Boolean(cachedPlatformImages && (!canReadPrivateImages || cachedMyImages)));
   const [imageLoadError, setImageLoadError] = useState(false);
   const [imageLoadAttempt, setImageLoadAttempt] = useState(0);
-  const [isLoading, setIsLoading] = useState(() => !cachedCurrentRows);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadedListMode, setLoadedListMode] = useState<ListMode | null>(() => (cachedCurrentRows ? listMode : null));
   const [tableContentVersions, setTableContentVersions] = useState<Record<ListMode, number>>({
@@ -963,15 +963,12 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       rowSnapshotRef.current[nextListMode] = JSON.stringify(cachedRows.data);
       loadedListModeRef.current = nextListMode;
       setLoadedListMode(nextListMode);
-      setIsLoading(false);
       setIsRefreshing(false);
       return cachedRows.data;
     }
 
     if (hasCurrentSnapshot && !quiet) {
       setIsRefreshing(true);
-    } else if (!hasCurrentSnapshot) {
-      setIsLoading(true);
     }
 
     try {
@@ -1005,7 +1002,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       throw error;
     } finally {
       if (requestId === listRequestIdRef.current) {
-        setIsLoading(false);
         setIsRefreshing(false);
       }
     }
@@ -1028,7 +1024,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       setTableContentVersions({ active: 0, history: 0 });
       setListErrorMessage(null);
       setErrorMessage(null);
-      setIsLoading(false);
       setIsRefreshing(false);
       return;
     }
@@ -1336,13 +1331,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const activeContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
   const activeContextRegion = workspace?.contexts?.find(c => c.id === activeContextId)?.regionId;
   useEffect(() => {
-    if (!isOpenStack || !isCreateOpen || !session.token || !activeContextId) return;
+    if (!isOpenStack || !isCreateOpen || !session.token) return;
     let live = true;
-    void fetchOpenStackFlavors(apiBaseUrl, session.token, activeContextId, activeContextRegion)
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, session.token, activeContextRegion, workspace?.id ?? undefined)
       .then(items => { if (live) setOpenStackFlavors(items); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [isOpenStack, isCreateOpen, apiBaseUrl, session.token, activeContextId, activeContextRegion]);
+  }, [isOpenStack, isCreateOpen, apiBaseUrl, session.token, activeContextRegion, workspace?.id]);
 
   useEffect(() => {
     if (!isCreateOpen || !useOpenStackFlavorPicker) return;
@@ -1390,7 +1385,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   function setListModeWithUrl(nextMode: ListMode) {
     if (loadedListModeRef.current !== nextMode) {
       setListErrorMessage(null);
-      setIsLoading(true);
     }
 
     setListMode(nextMode);
@@ -1548,7 +1542,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         ...(parsedExtraPorts.ports.length > 0 ? { extraMappedPorts: parsedExtraPorts.ports } : {}),
         remark: createForm.remark.trim() || undefined,
       };
-      launchRequestRef.current = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload };
+      launchRequestRef.current = { fingerprint: launchFingerprint, key: createClientUuid(), payload };
     }
     const request = launchRequestRef.current!;
     launchPendingRef.current = true;
@@ -2382,7 +2376,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             { label: '创建失败', tone: 'red', value: countOverview(instance => instance.status === 'create_failed', lease => lease.status === 'failed') },
           ] }} />
         <WorkbenchResourceContext />
-        {isPageActive && canReadPackTasks && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.token}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={packTasksSourceId} initialTaskId={packTaskId} /> : null}
+        {isPageActive && canReadPackTasks && packTasksOpen ? <PackedImageTasksDialog key={`${session.profile?.id}:${workspace?.id}:${session.sessionGeneration ?? 0}`} apiBaseUrl={apiBaseUrl} token={session.token} open onOpenChange={setPackTasksOpen} sourceRangeInstanceId={packTasksSourceId} initialTaskId={packTaskId} /> : null}
 
         <div className="admin-workbench-list mt-4 flex min-h-0 flex-1 flex-col gap-4">
             <AdminListToolbar
@@ -3475,10 +3469,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         </SingleInstanceDialog>
       ) : null}
 
-      {hostTarget && hostInstance && (classHostRights.credentials || classHostRights.vnc) && <ClassHostDialog key={`${launchScope}:${hostInstance.id}`} {...classHostRights}
+      {isPageActive && hostTarget && hostInstance && (classHostRights.credentials || classHostRights.vnc) && <ClassHostDialog key={`${launchScope}:${hostInstance.id}`} {...classHostRights}
         request={requestManagedInstance} endpoint={`/admin/instances/${encodeURIComponent(hostInstance.id)}`} name={hostInstance.name || hostInstance.id}
         deadline={hostInstance.expiresAt} returnFocusId={hostTarget.triggerId} onClose={() => setHostTarget(null)} />}
-      {rebootTarget?.workspaceReboot && canManageReboot && <AdminDialog open title={`重启 ${rebootTarget.name || rebootTarget.id}`}
+      {isPageActive && rebootTarget?.workspaceReboot && canManageReboot && <AdminDialog open title={`重启 ${rebootTarget.name || rebootTarget.id}`}
         returnFocusId={`single-actions-${rebootTarget.id}`} onOpenChange={open => { if (!open) setRebootTarget(null); }}>
         <div className="grid gap-3">
           <p className="text-sm">重启将短暂中断服务。</p>
@@ -3492,7 +3486,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         </div>
       </AdminDialog>}
 
-      {powerTarget && powerSnapshot && canManagePower && <AdminDialog open
+      {isPageActive && powerTarget && powerSnapshot && canManagePower && <AdminDialog open
         title={`${powerTarget.showReceipt ? '启停回执' : chosenPowerLabel} · ${powerTarget.instance.name || powerTarget.instance.id}`}
         size="compact" returnFocusId={`single-actions-${powerTarget.instance.id}`}
         onOpenChange={open => { if (!open) setPowerTarget(null); }}>
@@ -3503,7 +3497,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
           onCancel={() => setPowerTarget(null)} onRefresh={refreshManagedInstance} />
       </AdminDialog>}
 
-      {releaseTarget && releaseSnapshot && canManageRelease && <AdminDialog open
+      {isPageActive && releaseTarget && releaseSnapshot && canManageRelease && <AdminDialog open
         title={`${releaseTarget.showReceipt ? '回收回执' : '回收实例'} · ${releaseTarget.instance.name || releaseTarget.instance.id}`}
         size="compact" returnFocusId={releaseTarget.triggerId} onOpenChange={open => { if (!open) setReleaseTarget(null); }}>
         <ManagedInstancePower request={requestManagedInstance} instanceId={releaseTarget.instance.id}
@@ -3659,7 +3653,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         />
       ) : null}
 
-      {confirmAction ? (
+      {isPageActive && confirmAction ? (
         <ConfirmActionDialog
           confirmLabel={confirmAction.kind === 'batch-destroy' ? '确认销毁整批' : confirmAction.kind === 'retry' ? '确认重试' : '确认销毁'}
           description={

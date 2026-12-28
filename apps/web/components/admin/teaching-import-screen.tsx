@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { useAdminRouter } from '@/components/admin/shared/admin-route-link';
@@ -39,7 +40,7 @@ const outcomes = { create: ['可创建', 'success'], already_enrolled: ['已在�
 export function TeachingImportScreen() {
   const context = useTeachingWorkspaceScope();
   const params = useSearchParams();
-  const identity = JSON.stringify([context.session.token, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
+  const identity = JSON.stringify([context.session.sessionGeneration ?? 0, context.source, context.profile?.id, context.profile?.role, context.profile?.permissions, context.workspace?.id, context.workspace?.isReadOnly, context.canLoad]);
   return <TeachingImportContent key={`${identity}:${params.get('classId') ?? ''}`} context={context}
     fixedClassId={params.get('classId') ?? ''} returnTo={teachingReturnPath(params.get('returnTo'), 'learners')} />;
 }
@@ -153,7 +154,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
     if (!target || !session.token || busy) return;
     if (!frozen.current) {
       if (!file || !preview || !selected.length || !confirmed) return;
-      frozen.current = { operationId: crypto.randomUUID(), expectedVersion: preview.class.lifecycleVersion, ...file,
+      frozen.current = { operationId: createClientUuid(), expectedVersion: preview.class.lifecycleVersion, ...file,
         createLineNumbers: [...selected], skipLineNumbers: preview.rows.filter(row => !selected.includes(row.lineNumber)).map(row => row.lineNumber) };
     }
     const submission = frozen.current;

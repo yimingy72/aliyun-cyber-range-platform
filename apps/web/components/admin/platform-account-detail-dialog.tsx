@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
 import { AdminRouteLink } from './shared/admin-route-link';
@@ -190,7 +191,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             {!action && (!scope || status === '启用' || status === '有效') ? (
               <div className="grid gap-2 rounded-[var(--radius)] border border-border bg-muted/20 p-3.5">
                 <AccountPasswordRecord
-                  key={`${id}:${token}:${canWrite}:${data.updatedAt}:${data.version}`}
+                  key={`${id}:${canWrite}:${data.updatedAt}:${data.version}`}
                   kind={!scope && data.accountLifecycle === 'class_managed' ? 'learner' : 'account'}
                   id={id}
                   token={token}
@@ -464,7 +465,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   async function submit() {
     if (!ready || busy) return;
     const controller = new AbortController(); request.current = controller; setBusy(true); setError(null);
-    operationId.current ??= crypto.randomUUID();
+    operationId.current ??= createClientUuid();
     if (action !== 'grant') onIntent(operationId.current);
     try {
       const base = resolveAdminApiBaseUrl();
@@ -544,7 +545,7 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
             <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt)} />
             {canReadCredential ? (
               <AccountPasswordRecord
-                key={`${passwordOperation.id}:${token}`}
+                key={`${passwordOperation.id}`}
                 kind="identity-operation"
                 id={passwordOperation.id}
                 token={token}

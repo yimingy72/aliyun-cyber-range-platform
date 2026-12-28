@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -37,7 +38,7 @@ export function TeachingInstanceReboot({ request, instanceId, version, canReboot
   const pendingId = original?.requestId ?? (receipt?.status === 'needs_review' ? receipt.requestId : null);
   async function submit(check: boolean) {
     if (active.current || (!check && (!canReboot || receipt?.status === 'needs_review' || original && !missing))) return;
-    const command = original ?? { requestId: pendingId ?? crypto.randomUUID(), expectedVersion: version };
+    const command = original ?? { requestId: pendingId ?? createClientUuid(), expectedVersion: version };
     if (check && !pendingId) return;
     if (!check) {
       try { sessionStorage.setItem(key, JSON.stringify(command)); } catch { setError('无法保存请求编号，请检查浏览器存储后重试。'); return; }

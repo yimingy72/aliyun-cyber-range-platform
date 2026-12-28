@@ -557,6 +557,48 @@ export function buildOpenStackEstimateFingerprint(input: {
   return createHash('sha256').update(canonical).digest('hex');
 }
 
+export function resolveContainerLeaseQuota(
+  details: Record<string, unknown> | null | undefined,
+): { cpuLimit: number; memoryLimitMb: number } {
+  const safe = details && typeof details === 'object' && !Array.isArray(details) ? details : {};
+  const deployments = Array.isArray(safe.deployments)
+    ? (safe.deployments as Array<Record<string, unknown>>)
+    : [];
+
+  if (deployments.length > 0) {
+    let hasPerDeploymentCpu = false;
+    let hasPerDeploymentMem = false;
+    let summedCpu = 0;
+    let summedMemMb = 0;
+
+    for (const item of deployments) {
+      if (!item || typeof item !== 'object') continue;
+      const spec =
+        item.spec && typeof item.spec === 'object' && !Array.isArray(item.spec)
+          ? (item.spec as Record<string, unknown>)
+          : undefined;
+      const itemCpu = toPositiveNumber(item.cpuLimit) ?? toPositiveNumber(spec?.cpuLimit);
+      const itemMem = toPositiveNumber(item.memoryLimitMb) ?? toPositiveNumber(spec?.memoryLimitMb);
+      if (itemCpu !== null) hasPerDeploymentCpu = true;
+      if (itemMem !== null) hasPerDeploymentMem = true;
+      summedCpu += itemCpu ?? 1;
+      summedMemMb += itemMem ?? 512;
+    }
+
+    const topCpu = toPositiveNumber(safe.cpuLimit);
+    const topMem = toPositiveNumber(safe.memoryLimitMb);
+    return {
+      cpuLimit: hasPerDeploymentCpu ? summedCpu : (topCpu ?? Math.max(1, summedCpu)),
+      memoryLimitMb: hasPerDeploymentMem ? summedMemMb : (topMem ?? Math.max(512, summedMemMb)),
+    };
+  }
+
+  return {
+    cpuLimit: toPositiveNumber(safe.cpuLimit) ?? 1,
+    memoryLimitMb: toPositiveNumber(safe.memoryLimitMb) ?? 512,
+  };
+}
+
 export function estimateOpenStackLedgerDay(input: {
   cloudWorkspaceId: string;
   cloudAccountUid: string;
@@ -568,6 +610,7 @@ export function estimateOpenStackLedgerDay(input: {
   asOf?: Date;
 }): OpenStackDayEstimateResult {
   const { startAt: dayStart, endAt: dayEnd } = billingDayBoundsUtc(input.billingDate);
+  const finalized = !input.asOf || input.asOf.getTime() >= dayEnd.getTime();
   const effectiveEndLimit = input.asOf && input.asOf.getTime() < dayEnd.getTime() ? input.asOf : dayEnd;
   const activeStartMs = Math.max(dayStart.getTime(), input.ledger.billingStartAt.getTime());
   const releasedMs = input.ledger.releasedAt ? input.ledger.releasedAt.getTime() : effectiveEndLimit.getTime();
@@ -671,6 +714,7 @@ export function estimateOpenStackLedgerDay(input: {
         billingSource: OPENSTACK_BILLING_SOURCE,
         billingSourceLabel: OPENSTACK_BILLING_ESTIMATE_LABEL,
         pricingStatus: 'configured',
+        finalized,
         pricingVersion: version.version,
         pricingVersionId: version.id,
         effectiveAt: version.effectiveAt.toISOString(),

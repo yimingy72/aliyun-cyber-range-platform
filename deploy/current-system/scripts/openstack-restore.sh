@@ -28,6 +28,8 @@ COMPOSE_FILES=()
 RESTORE_TS=""
 STAGING_DIR=""
 SWAPPED_DIRS=()
+POSTGRES_SAFETY_DUMP=""
+POSTGRES_RESTORED=0
 RESTORE_SUCCEEDED=0
 
 usage() {
@@ -211,24 +213,40 @@ PY
 
 cleanup_and_rollback() {
   local exit_code=$?
-  if [[ "$RESTORE_SUCCEEDED" -ne 1 && ${#SWAPPED_DIRS[@]} -gt 0 ]]; then
-    log "Restore failed (exit ${exit_code}); rolling back swapped directories..."
-    local idx
-    for (( idx=${#SWAPPED_DIRS[@]}-1; idx>=0; idx-- )); do
-      local name="${SWAPPED_DIRS[$idx]}"
-      local live="${DATA_DIR}/${name}"
-      local prev="${DATA_DIR}/${name}.pre-restore-${RESTORE_TS}"
-      local failed="${DATA_DIR}/${name}.failed-${RESTORE_TS}"
-      if [[ -e "$live" ]]; then
-        mv -- "$live" "$failed" || true
+  local preserve_pg_dump=""
+  if [[ "$RESTORE_SUCCEEDED" -ne 1 ]]; then
+    if [[ "$POSTGRES_RESTORED" -eq 1 && -n "$POSTGRES_SAFETY_DUMP" && -s "$POSTGRES_SAFETY_DUMP" ]]; then
+      log "Restore failed (exit ${exit_code}) after overwriting postgres; rolling back postgres from pre-restore safety snapshot..."
+      if "${COMPOSE_CMD[@]}" exec -T postgres sh -eu -c \
+        'u="${1:-${POSTGRES_USER:-postgres}}"; d="${2:-${POSTGRES_DB:-cyber_range}}"; exec pg_restore -U "$u" -d "$d" --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error' \
+        -- "$POSTGRES_USER_OVERRIDE" "$POSTGRES_DB_OVERRIDE" \
+        < "$POSTGRES_SAFETY_DUMP"; then
+        log "Rolled back postgres from pre-restore safety snapshot."
+      else
+        preserve_pg_dump="${DATA_DIR}/postgres.pre-restore-${RESTORE_TS}.dump"
+        mv -- "$POSTGRES_SAFETY_DUMP" "$preserve_pg_dump" || true
+        log "ERROR: Failed to roll back postgres automatically; preserved pre-restore dump at ${preserve_pg_dump}."
       fi
-      if [[ -e "$prev" ]]; then
-        mv -- "$prev" "$live" && log "Rolled back ${name} from ${prev}"
-      fi
-      if [[ -e "$failed" ]]; then
-        rm -rf -- "$failed" || true
-      fi
-    done
+    fi
+    if [[ ${#SWAPPED_DIRS[@]} -gt 0 ]]; then
+      log "Restore failed (exit ${exit_code}); rolling back swapped directories..."
+      local idx
+      for (( idx=${#SWAPPED_DIRS[@]}-1; idx>=0; idx-- )); do
+        local name="${SWAPPED_DIRS[$idx]}"
+        local live="${DATA_DIR}/${name}"
+        local prev="${DATA_DIR}/${name}.pre-restore-${RESTORE_TS}"
+        local failed="${DATA_DIR}/${name}.failed-${RESTORE_TS}"
+        if [[ -e "$live" ]]; then
+          mv -- "$live" "$failed" || true
+        fi
+        if [[ -e "$prev" ]]; then
+          mv -- "$prev" "$live" && log "Rolled back ${name} from ${prev}"
+        fi
+        if [[ -e "$failed" ]]; then
+          rm -rf -- "$failed" || true
+        fi
+      done
+    fi
   fi
   if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
     rm -rf -- "$STAGING_DIR"
@@ -378,7 +396,7 @@ if [[ "$SKIP_SERVICE_STOP" -eq 0 ]]; then
   RUNNING_WRITERS=()
   while IFS= read -r svc; do
     case "$svc" in
-      api|provisioner-worker|billing-worker|keycloak|web|mcp|caddy-direct)
+      api|provisioner-worker|billing-worker|platform-ingress-gateway|keycloak|web|mcp|caddy-direct)
         RUNNING_WRITERS+=("$svc")
         ;;
     esac
@@ -449,13 +467,22 @@ if [[ "$HAS_CADDY_DATA" -eq 1 ]]; then
   swap_dir "caddy-data"
 fi
 
-# 7. Transactional PostgreSQL restores (failure triggers automatic directory rollback via trap)
+# 7. Transactional PostgreSQL restores (failure triggers automatic DB + directory rollback via trap)
 if [[ "$SKIP_DB" -eq 0 ]]; then
+  POSTGRES_SAFETY_DUMP="${STAGING_DIR}/postgres.pre-restore.dump"
+  log "Capturing pre-restore postgres safety snapshot..."
+  "${COMPOSE_CMD[@]}" exec -T postgres sh -eu -c \
+    'u="${1:-${POSTGRES_USER:-postgres}}"; d="${2:-${POSTGRES_DB:-cyber_range}}"; exec pg_dump -U "$u" -d "$d" -Fc' \
+    -- "$POSTGRES_USER_OVERRIDE" "$POSTGRES_DB_OVERRIDE" \
+    > "$POSTGRES_SAFETY_DUMP"
+  [[ -s "$POSTGRES_SAFETY_DUMP" ]] || die "Pre-restore postgres safety snapshot is empty"
+
   log "Restoring postgres (single-transaction)..."
   "${COMPOSE_CMD[@]}" exec -T postgres sh -eu -c \
     'u="${1:-${POSTGRES_USER:-postgres}}"; d="${2:-${POSTGRES_DB:-cyber_range}}"; exec pg_restore -U "$u" -d "$d" --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error' \
     -- "$POSTGRES_USER_OVERRIDE" "$POSTGRES_DB_OVERRIDE" \
     < "${BACKUP_SOURCE}/postgres.dump"
+  POSTGRES_RESTORED=1
 
   log "Restoring keycloak-postgres (single-transaction)..."
   "${COMPOSE_CMD[@]}" exec -T keycloak-postgres sh -eu -c \

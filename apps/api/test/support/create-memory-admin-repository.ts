@@ -435,9 +435,6 @@ export function createMemoryAdminRepository(): AdminRepository {
 
       return clone(record);
     },
-    async countActiveAdmins() {
-      return platformUsers.filter((user) => !user.isPlatformManager && user.role === 'admin' && user.status === 'active').length;
-    },
     async createOperationConfirmation(input: CreateOperationConfirmationInput) {
       const record: OperationConfirmationRecord = {
         id: nextId(),
@@ -854,11 +851,6 @@ export function createMemoryAdminRepository(): AdminRepository {
       singleInstanceBatches.unshift(record);
 
       return clone(record);
-    },
-    async getSingleInstanceBatchById(id: string) {
-      const record = singleInstanceBatches.find((batch) => batch.id === id);
-
-      return record ? clone(record) : null;
     },
     async listSingleInstanceBatchNames(ids) {
       return singleInstanceBatches.filter(batch => ids.includes(batch.id)).map(({id, name}) => ({id, name}));
@@ -2081,14 +2073,6 @@ export function createMemoryAdminRepository(): AdminRepository {
       if (input.cloudAccountContextId) record.tagsSnapshot = { ...record.tagsSnapshot, CloudAccountContextId: input.cloudAccountContextId };
       return true;
     },
-    async getLatestBillingLineItemDate(cloudAccountUid?: string) {
-      const latest = billingLineItems.filter(item => cloudAccountUid === undefined || item.cloudAccountUid === cloudAccountUid).reduce<Date | null>(
-        (current, item) => (!current || item.billingDate > current ? item.billingDate : current),
-        null,
-      );
-
-      return latest ? new Date(latest) : null;
-    },
     async replaceBillingDay(input) {
       if (input.replacementSyncBatchId !== undefined && (!input.replacementSyncBatchId.startsWith('billing-current:')
         || [...input.lineItems, ...input.anomalies].some(item => item.syncBatchId !== input.replacementSyncBatchId))) throw new Error('Billing replacement scope mismatch');
@@ -2111,13 +2095,6 @@ export function createMemoryAdminRepository(): AdminRepository {
         billingLineItems.push(...oldLines);
         billingAnomalies.push(...oldAnomalies);
         throw error;
-      }
-    },
-    async deleteBillingLineItemsBySyncBatchId(syncBatchId: string) {
-      for (let index = billingLineItems.length - 1; index >= 0; index -= 1) {
-        if (visibleInWorkspace(billingLineItems[index]) && billingLineItems[index]?.syncBatchId === syncBatchId) {
-          billingLineItems.splice(index, 1);
-        }
       }
     },
     async upsertBillingLineItems(input: CreateBillingLineItemInput[]) {
@@ -2232,13 +2209,6 @@ export function createMemoryAdminRepository(): AdminRepository {
       billingAnomalies.unshift(record);
 
       return clone(record);
-    },
-    async deleteBillingAnomaliesBySyncBatchId(syncBatchId: string) {
-      for (let index = billingAnomalies.length - 1; index >= 0; index -= 1) {
-        if (visibleInWorkspace(billingAnomalies[index]) && billingAnomalies[index]?.syncBatchId === syncBatchId) {
-          billingAnomalies.splice(index, 1);
-        }
-      }
     },
     async listBillingAnomalies(filter: ListBillingAnomaliesFilter = {}) {
       return cloneList(billingAnomalies.filter((item) => inDateRange(item.billingDate, filter.startAt, filter.endAt) && (filter.cloudProvider === undefined || (item.cloudProvider ?? 'alibaba_cloud') === filter.cloudProvider) && (filter.cloudAccountUid === undefined || item.cloudAccountUid === filter.cloudAccountUid)));

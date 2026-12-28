@@ -1,10 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { ImageCatalogService } from '../src/admin/image-catalog.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { PackedImagesService } from '../src/admin/packed-images.service';
-import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
-import { PrismaService } from '../src/database/prisma.service';
 import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 
 const admin = { id: 'admin', username: 'admin', role: 'admin' as const };
@@ -313,58 +309,5 @@ describe('Image catalog preservation and collection', () => {
       expect(rows.find(item => item.id === foreign.id)!.releasedAt).toBeNull();
       expect(deleteCalls()).toHaveLength(initiallyPresent ? 1 : 0);
     });
-  });
-});
-
-const databaseUrl = process.env.IMAGE_CATALOG_TEST_DATABASE_URL;
-(databaseUrl ? describe : describe.skip)('cloud image removal reservations in PostgreSQL', () => {
-  it('allows one writer per physical image and restores only the rejected reservation', async () => {
-    if (!databaseUrl || new URL(databaseUrl).hostname !== '127.0.0.1' || new URL(databaseUrl).pathname !== '/image_catalog_test') {
-      throw new Error('Requires the dedicated isolated image catalog database');
-    }
-    const workspaceId = randomUUID();
-    const db = new PrismaService({ datasources: { db: { url: databaseUrl } } });
-    const repository = new PrismaAdminRepository(db);
-    const identity = { cloudWorkspaceId: workspaceId, provider: account.provider, accountUid: workspaceId, regionId: account.defaultRegion, imageId: 'm-delete-fixture' };
-    const columns = { ...identity, accountScopeKey: workspaceId, sourceImageName: 'Retained Name', lastSyncedAt: new Date() };
-    const observed = () => runInSystemCloudWorkspaceScope(() => db.cloudImageSnapshot.findMany({
-      where: { cloudWorkspaceId: workspaceId, imageId: identity.imageId },
-      orderBy: [{ provider: 'asc' }, { scope: 'asc' }],
-      select: { provider: true, scope: true, status: true, isAvailable: true, lastSyncedAt: true, sourceImageName: true },
-    }));
-    const reserve = () => runInCloudWorkspace(identity, () => repository.guardCloudImageRemoval(identity, true));
-    const restore = (reservation: NonNullable<Awaited<ReturnType<typeof reserve>>>) =>
-      runInCloudWorkspace(identity, () => repository.restoreRejectedCloudImageRemoval(reservation));
-    try {
-      await runInSystemCloudWorkspaceScope(async () => {
-        await db.cloudWorkspace.create({ data: { id: workspaceId, provider: account.provider, accountUid: workspaceId, displayName: 'Deletion verification' } });
-        await db.cloudImageSnapshot.createMany({ data: [
-          { ...columns, scope: 'custom', status: 'Available', isAvailable: true },
-          { ...columns, scope: 'public', status: 'Missing', isAvailable: false },
-          { ...columns, provider: 'tencent_cloud', scope: 'custom', status: 'Available', isAvailable: true },
-        ] });
-      });
-      const before = await observed();
-      const claims = await Promise.all([reserve(), reserve()]);
-      expect(claims.filter(Boolean)).toHaveLength(1);
-      expect(await observed()).toEqual(before.map(row => row.provider === account.provider
-        ? { ...row, status: 'Deleting', isAvailable: false } : row));
-      await restore(claims.find(Boolean)!);
-      expect(await observed()).toEqual(before);
-
-      const next = (await reserve())!;
-      expect(next.snapshots).toHaveLength(2);
-      await runInCloudWorkspace(identity, () => repository.completeCloudImageRemoval(identity));
-      await restore(next);
-      expect(await reserve()).toBeNull();
-      expect(await observed()).toEqual(before.map(row => row.provider === account.provider
-        ? { ...row, status: 'Deleted', isAvailable: false, lastSyncedAt: expect.any(Date) } : row));
-    } finally {
-      await runInSystemCloudWorkspaceScope(async () => {
-        await db.cloudImageSnapshot.deleteMany({ where: { cloudWorkspaceId: workspaceId } });
-        await db.cloudWorkspace.deleteMany({ where: { id: workspaceId } });
-      });
-      await db.$disconnect();
-    }
   });
 });

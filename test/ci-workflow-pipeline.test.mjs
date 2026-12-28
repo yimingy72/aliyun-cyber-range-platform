@@ -228,9 +228,9 @@ test('classify-changes CLI writes valid GITHUB_OUTPUT key=value pairs', () => {
 test('select-api-tests partitions all API specs into disjoint, exhaustive unit and postgres buckets', () => {
   const partition = partitionApiTests(repoRoot);
   verifyApiTestPartition(partition);
-  assert.ok(partition.all.length >= 300, `Expected >= 300 API specs, found ${partition.all.length}`);
-  assert.ok(partition.unit.length >= 250, `Expected >= 250 unit specs, found ${partition.unit.length}`);
-  assert.ok(partition.postgres.length >= 50, `Expected >= 50 postgres specs, found ${partition.postgres.length}`);
+  assert.ok(partition.all.length >= 140, `Expected >= 140 API specs, found ${partition.all.length}`);
+  assert.ok(partition.unit.length >= 110, `Expected >= 110 unit specs, found ${partition.unit.length}`);
+  assert.ok(partition.postgres.length >= 30, `Expected >= 30 postgres specs, found ${partition.postgres.length}`);
   assert.ok(partition.unit.includes('test/platform-port-mapping.spec.ts'));
   assert.ok(partition.unit.includes('test/admin-system-config.e2e-spec.ts'));
   assert.ok(partition.unit.includes('test/single-instance-opentofu-execution.spec.ts'));

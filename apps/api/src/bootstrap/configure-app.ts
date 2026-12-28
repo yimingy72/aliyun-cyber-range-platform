@@ -7,8 +7,14 @@ import { resolveNestCorsOrigin } from '../config/platform-public-url';
 
 export function configureApp(app: INestApplication) {
   ensureSelectiveHttpUpgradePolicy(app.getHttpServer?.() as Server | undefined);
+  const expressApp = app as NestExpressApplication;
+  // Enforce case-sensitive routing so mixed-case paths (e.g. /Internal/...) cannot bypass reverse-proxy rules.
+  expressApp.set?.('case sensitive routing', true);
+  // Trust loopback, link-local, and RFC1918/ULA private reverse-proxy hops (e.g. Caddy on Docker bridge)
+  // so req.ip reflects the real client IP without allowing arbitrary public clients to spoof X-Forwarded-For.
+  expressApp.set?.('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
   // Compiled topologies carry the graph, scripts and provision specs together.
-  (app as NestExpressApplication).useBodyParser('json', { limit: 8 * 1024 * 1024 });
+  expressApp.useBodyParser('json', { limit: 8 * 1024 * 1024 });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

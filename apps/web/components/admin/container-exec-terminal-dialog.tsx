@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { issueOpenStackContainerExecToken } from '@/lib/admin-api';
+import { issueOpenStackContainerExecToken, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
 import { AdminDialog } from './shared/admin-dialog';
 import './container-exec-terminal.css';
 
@@ -27,9 +27,10 @@ export function buildContainerExecWsConnection(apiBaseUrl: string, wsPath: strin
   protocols: [string];
 } {
   const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
+  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
   let wsUrl: string;
-  if (/^https?:\/\//i.test(apiBaseUrl)) {
-    const parsed = new URL(apiBaseUrl);
+  if (/^https?:\/\//i.test(effectiveApiBaseUrl)) {
+    const parsed = new URL(effectiveApiBaseUrl);
     const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
     wsUrl = `${protocol}//${parsed.host}${normalizedPath}`;
   } else if (typeof window !== 'undefined' && window.location?.host) {
@@ -93,9 +94,12 @@ export function ContainerExecTerminalDialog({
   const wsRef = useRef<WebSocket | null>(null);
   const terminalFocusRef = useRef<(() => void) | null>(null);
   const connectionStateRef = useRef<ConnectionState>('connecting');
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const hasToken = Boolean(token);
 
   useEffect(() => {
-    if (!open || !mountNode || !token || !instanceId) return;
+    if (!open || !mountNode || !hasToken || !instanceId) return;
 
     let cancelled = false;
     let state: ConnectionState = 'connecting';
@@ -270,9 +274,13 @@ export function ContainerExecTerminalDialog({
         };
 
         try {
+          const activeToken = tokenRef.current;
+          if (!activeToken) {
+            throw new Error('登录状态已失效，请重新登录。');
+          }
           const issued = await issueOpenStackContainerExecToken(
             apiBaseUrl,
-            token,
+            activeToken,
             instanceId,
             {
               ...(nodeKey ? { nodeKey } : {}),
@@ -426,7 +434,7 @@ export function ContainerExecTerminalDialog({
         cleanupTerminal = null;
       }
     };
-  }, [open, mountNode, apiBaseUrl, token, instanceId, nodeKey, execTokenPath]);
+  }, [open, mountNode, apiBaseUrl, hasToken, instanceId, nodeKey, execTokenPath]);
 
   return (
     <AdminDialog

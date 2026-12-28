@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -288,7 +289,7 @@ export function PlatformAccountEditDialog({
     const base = resolveAdminApiBaseUrl();
     try {
       if (basicDirty) {
-        profileOpIdRef.current ??= crypto.randomUUID();
+        profileOpIdRef.current ??= createClientUuid();
         const currentBaselineUsername = baseline?.username ?? account.loginUsername;
         const currentVersion = baseline?.version ?? account.version;
         const payload: { username?: string; displayName: string; expectedVersion?: number; operationId: string } = {

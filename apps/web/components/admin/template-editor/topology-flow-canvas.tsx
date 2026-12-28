@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import './topology-flow-vendor.css';
 import { Button } from '@/components/ui/button';
@@ -650,7 +651,7 @@ function TopologyFlowCanvasInner({
   function createRegion(bounds: TopologyRegionBounds) {
     if (!canEditRegions || regions.length >= MAX_TOPOLOGY_REGIONS) return;
     const region: TopologyRegion = {
-      kind: 'manual', id: crypto.randomUUID(), title: '画布说明',
+      kind: 'manual', id: createClientUuid(), title: '画布说明',
       color: '#1f5fbf', borderStyle: 'dashed', fill: 'tint', ...bounds,
     };
     onRegionsChange?.([...regions, region]);

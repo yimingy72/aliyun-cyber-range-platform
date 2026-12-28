@@ -132,7 +132,15 @@ function SourceDialog({
       setError('端口须为 1 至 65535 之间的不重复整数。');
       return;
     }
-    onConfirm({ ...draft, template: shown }, pickedImage);
+    const unchanged =
+      !pickedImage &&
+      (draft.image?.id ?? null) === (image?.id ?? null) &&
+      (shown?.versionId ?? null) === (template?.versionId ?? null) &&
+      draft.ports === ports &&
+      JSON.stringify(draft.visibleNodes) === JSON.stringify(visibleNodes);
+    if (!unchanged) {
+      onConfirm({ ...draft, template: shown }, pickedImage);
+    }
     close();
   }
   const canClear = draft.image ? canSelectImage : canSelectTemplate;

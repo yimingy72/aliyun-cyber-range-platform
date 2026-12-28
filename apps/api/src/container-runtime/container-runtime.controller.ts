@@ -19,8 +19,24 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 
 import { AdminAuthGuard } from '../admin/admin-auth.guard';
+import { assertPrivateInstanceUse } from '../admin/instance-list-source';
 import {
   PlatformPortMappingService,
   type PlatformAccessEntry,
@@ -32,6 +48,7 @@ import {
   runInCloudWorkspace,
 } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
+import { PrismaService } from '../database/prisma.service';
 import {
   buildDockerRegistryAuth,
   resolveWorkspaceContainerRegistryConfig,
@@ -50,31 +67,338 @@ import {
   sanitizeDockerErrorMessage,
 } from './docker-mtls-client';
 import {
+  extractImageRegistryHost,
+  extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
 
-export type LaunchSingleContainerDto = {
-  instanceId: string;
-  node: OpenStackContainerNodeSpec;
-  internalOnly?: boolean;
-  subnetCidr?: string;
-  pullImage?: boolean;
-};
+export class ContainerPortExposureDto {
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  containerPort!: number;
 
-export type SnapshotSingleContainerDto = {
-  targetRepo: string;
-  targetTag: string;
-  comment?: string;
-  push?: boolean;
-};
+  @IsOptional()
+  @IsIn(['tcp', 'udp'])
+  protocol?: 'tcp' | 'udp';
 
-export type IssueContainerExecTokenDto = {
+  @IsOptional()
+  @IsInt()
+  hostPort?: number;
+
+  @IsOptional()
+  @IsString()
+  hostIp?: string;
+}
+
+export class ContainerPublicAccessDto {
+  @IsIn(['none', 'http_proxy', 'tcp_port_forward', 'reserved_port_floating_ip'])
+  mode!: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  containerPort?: number;
+
+  @IsOptional()
+  @IsIn(['tcp', 'udp'])
+  protocol?: 'tcp' | 'udp';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  pathPrefix?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  externalPort?: number;
+}
+
+export class ContainerSecurityRuleDto {
+  @IsIn(['ingress', 'egress'])
+  direction!: 'ingress' | 'egress';
+
+  @IsIn(['tcp', 'udp', 'icmp', 'all'])
+  protocol!: 'tcp' | 'udp' | 'icmp' | 'all';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  portRangeMin?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  portRangeMax?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  remoteIpPrefix?: string;
+
+  @IsIn(['accept', 'drop'])
+  action!: 'accept' | 'drop';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  description?: string;
+}
+
+export class LaunchSingleContainerNodeDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
   nodeKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  name?: string;
+
+  @IsString()
+  @MaxLength(512)
+  image!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  zoneKey?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  fixedIp?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  subnetCidr?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  gatewayIp?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ContainerPortExposureDto)
+  ports?: ContainerPortExposureDto[];
+
+  @IsOptional()
+  @IsObject()
+  env?: Record<string, string>;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  command?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  entrypoint?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  workingDir?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0.1)
+  @Max(64)
+  cpuLimit?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(64)
+  @Max(262144)
+  memoryLimitMb?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(16)
+  @Max(4096)
+  pidLimit?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  storageQuotaGb?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  diskQuotaGb?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  privileged?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hostNetwork?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hostPid?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  hostIpc?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  bindMounts?: unknown[];
+
+  @IsOptional()
+  @IsArray()
+  devices?: unknown[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  capabilitiesAdd?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  capabilitiesDrop?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  readonlyRootfs?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ContainerSecurityRuleDto)
+  securityRules?: ContainerSecurityRuleDto[];
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ContainerPublicAccessDto)
+  publicAccess?: ContainerPublicAccessDto;
+
+  @IsOptional()
+  @IsObject()
+  labels?: Record<string, string>;
+}
+
+export class LaunchSingleContainerDto {
+  @IsString()
+  @MaxLength(128)
+  instanceId!: string;
+
+  @ValidateNested()
+  @Type(() => LaunchSingleContainerNodeDto)
+  node!: LaunchSingleContainerNodeDto;
+
+  @IsOptional()
+  @IsBoolean()
+  internalOnly?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  subnetCidr?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  pullImage?: boolean;
+}
+
+export class SnapshotSingleContainerDto {
+  @IsString()
+  @MaxLength(255)
+  targetRepo!: string;
+
+  @IsString()
+  @MaxLength(128)
+  targetTag!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  comment?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  push?: boolean;
+}
+
+export class IssueContainerExecTokenDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  nodeKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   shell?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
   user?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(300)
   ttlSeconds?: number;
-};
+}
+
+const OCI_SNAPSHOT_REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
+const OCI_SNAPSHOT_TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
+function sanitizeUserSnapshotNamespace(userId: string): string {
+  const cleaned = userId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  return `users/${cleaned || 'member'}`;
+}
+
+function assertSafeApiContainerNodeSpec(
+  node: LaunchSingleContainerNodeDto,
+  isPlatformManager: boolean,
+): void {
+  if (Array.isArray(node.bindMounts) && node.bindMounts.length > 0) {
+    throw new BadRequestException('禁止在容器实例中挂载宿主机目录（bindMounts）。');
+  }
+  if (Array.isArray(node.devices) && node.devices.length > 0) {
+    throw new BadRequestException('禁止在容器实例中透传宿主机设备（devices）。');
+  }
+  if (node.hostNetwork === true || node.hostPid === true || node.hostIpc === true) {
+    throw new BadRequestException('禁止开启宿主机命名空间共享（hostNetwork / hostPid / hostIpc）。');
+  }
+  if (Array.isArray(node.capabilitiesDrop) && node.capabilitiesDrop.length > 0) {
+    throw new BadRequestException('禁止通过接口覆写默认能力裁剪策略（capabilitiesDrop）。');
+  }
+  if (Array.isArray(node.ports) && node.ports.some((p) => p?.hostIp !== undefined || p?.hostPort !== undefined)) {
+    throw new BadRequestException('禁止指定宿主机端口映射（ports.hostIp / ports.hostPort），请使用平台访问模式配置。');
+  }
+  if (
+    !isPlatformManager &&
+    (node.privileged === true || (Array.isArray(node.capabilitiesAdd) && node.capabilitiesAdd.length > 0))
+  ) {
+    throw new ForbiddenException('仅平台管理员可创建特权模式（privileged）或附加 Linux 能力（capabilitiesAdd）的容器。');
+  }
+}
 
 function requireOpenStackScope() {
   const scope = getCurrentCloudWorkspaceScope();
@@ -132,6 +456,7 @@ export class ContainerRuntimeController {
     @Optional() private readonly proxyAuth?: ContainerProxyAuthService,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
     @Optional() private readonly systemConfig?: SystemConfigService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   private async resolveWorkspaceRegistryRuntime() {
@@ -140,6 +465,7 @@ export class ContainerRuntimeController {
       const resolved = resolveWorkspaceContainerRegistryConfig(account);
       return {
         pullHost: resolved.pullHost || undefined,
+        project: resolved.project || undefined,
         registryAuth: buildDockerRegistryAuth(resolved),
       };
     }
@@ -148,6 +474,7 @@ export class ContainerRuntimeController {
     const serveraddress = resolveRegistryPullHost();
     return {
       pullHost: serveraddress || undefined,
+      project: undefined,
       registryAuth: username && password && serveraddress ? { username, password, serveraddress } : undefined,
     };
   }
@@ -235,6 +562,7 @@ export class ContainerRuntimeController {
     if (!body?.instanceId?.trim() || !body?.node?.image?.trim()) {
       throw new BadRequestException('instanceId 与 node.image 为必填项。');
     }
+    assertSafeApiContainerNodeSpec(body.node, request.adminUser.isPlatformManager === true);
     const singleInstanceId = body.instanceId.trim();
     if (body.node.publicAccess?.mode === 'reserved_port_floating_ip') {
       throw new BadRequestException(
@@ -281,13 +609,44 @@ export class ContainerRuntimeController {
     const normalizedImage = rewritePrivateRegistryImageRef(body.node.image.trim(), {
       pullHost: workspaceRegistry.pullHost,
     });
+    const imageRegistryHost = normalizeRegistryHostForMatch(extractImageRegistryHost(normalizedImage));
+    const configuredPullHost = normalizeRegistryHostForMatch(workspaceRegistry.pullHost);
+    const matchedRegistryAuth =
+      imageRegistryHost && configuredPullHost && imageRegistryHost === configuredPullHost
+        ? workspaceRegistry.registryAuth
+        : undefined;
+    const sanitizedPorts = Array.isArray(body.node.ports)
+      ? body.node.ports.map((p) => ({
+          containerPort: p.containerPort,
+          ...(p.protocol ? { protocol: p.protocol } : {}),
+        }))
+      : undefined;
     const normalizedNode: OpenStackContainerNodeSpec = {
-      ...body.node,
+      nodeKey: body.node.nodeKey || 'single-container',
+      name: body.node.name?.trim() || singleInstanceId,
       image: normalizedImage,
+      zoneKey: body.node.zoneKey || 'single',
+      fixedIp: body.node.fixedIp ?? '',
+      subnetCidr: body.node.subnetCidr ?? '',
+      ...(body.node.gatewayIp ? { gatewayIp: body.node.gatewayIp } : {}),
+      ...(sanitizedPorts ? { ports: sanitizedPorts } : {}),
+      ...(body.node.env ? { env: body.node.env } : {}),
+      ...(body.node.command ? { command: body.node.command } : {}),
+      ...(body.node.entrypoint ? { entrypoint: body.node.entrypoint } : {}),
+      ...(body.node.workingDir ? { workingDir: body.node.workingDir } : {}),
       cpuLimit,
       memoryLimitMb,
+      ...(body.node.pidLimit !== undefined ? { pidLimit: body.node.pidLimit } : {}),
       storageQuotaGb,
       diskQuotaGb: storageQuotaGb,
+      ...(request.adminUser.isPlatformManager === true && body.node.privileged === true ? { privileged: true } : {}),
+      ...(request.adminUser.isPlatformManager === true && body.node.capabilitiesAdd?.length
+        ? { capabilitiesAdd: body.node.capabilitiesAdd }
+        : {}),
+      ...(body.node.readonlyRootfs !== undefined ? { readonlyRootfs: body.node.readonlyRootfs } : {}),
+      ...(body.node.securityRules ? { securityRules: body.node.securityRules } : {}),
+      ...(body.node.publicAccess ? { publicAccess: body.node.publicAccess } : {}),
+      ...(body.node.labels ? { labels: body.node.labels } : {}),
     };
     const sharedCompat = evaluateSharedHostCompatibility(normalizedNode);
     const leaseKind = sharedCompat.allowed ? 'single_isolated' : 'single_dedicated_fallback';
@@ -327,7 +686,7 @@ export class ContainerRuntimeController {
       internalOnly: body.internalOnly,
       subnetCidr: body.subnetCidr,
       pullImage: body.pullImage,
-      registryAuth: workspaceRegistry.registryAuth,
+      registryAuth: matchedRegistryAuth,
     };
 
     if (waitSync) {
@@ -467,6 +826,14 @@ export class ContainerRuntimeController {
     }
   }
 
+  private async ensureDeploymentHydrated(cloudWorkspaceId: string, instanceId: string): Promise<void> {
+    const hasSingle = Boolean(this.poolService.getSingleDeployment?.(instanceId));
+    const hasRange = (this.poolService.listRangeDeployments?.(instanceId)?.length ?? 0) > 0;
+    if (!hasSingle && !hasRange && typeof this.persistence.hydrateLeaseIntoPool === 'function') {
+      await this.persistence.hydrateLeaseIntoPool(cloudWorkspaceId, instanceId).catch(() => false);
+    }
+  }
+
   @Post(':instanceId/start')
   @HttpCode(200)
   async startContainer(
@@ -475,6 +842,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     await this.poolService.startContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active');
     return { ok: true, instanceId: lease.instanceId, status: 'running' };
@@ -488,6 +856,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     await this.poolService.stopContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'stopped');
     return { ok: true, instanceId: lease.instanceId, status: 'stopped' };
@@ -501,6 +870,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     const deployment = await this.poolService.resetContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active', {
       deploymentDetails: {
@@ -519,6 +889,8 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    this.execTerminal.closeSessionsForInstance?.(lease.instanceId, 'container_destroyed');
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     if (lease.leaseKind === 'range_hybrid') {
       await this.poolService.destroyRangeContainers(lease.instanceId);
     } else if (this.poolService.getSingleDeployment?.(lease.instanceId)) {
@@ -611,17 +983,91 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
     @Body() body: SnapshotSingleContainerDto,
   ) {
-    const { lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
-    if (!body?.targetRepo?.trim() || !body?.targetTag?.trim()) {
+    const rawRepo = body?.targetRepo?.trim() ?? '';
+    const rawTag = body?.targetTag?.trim() ?? '';
+    if (!rawRepo || !rawTag) {
       throw new BadRequestException('targetRepo 和 targetTag 为必填项。');
     }
+    if (!OCI_SNAPSHOT_TAG_PATTERN.test(rawTag)) {
+      throw new BadRequestException('容器镜像标签（targetTag）格式无效。');
+    }
+    if (body.push === false && lease.leaseKind === 'single_isolated') {
+      throw new BadRequestException('共享单容器宿主机不允许 push=false 仅本地提交镜像标签。');
+    }
+
+    const isAdmin = request.adminUser.isPlatformManager === true;
     const workspaceRegistry = await this.resolveWorkspaceRegistryRuntime();
+    const configuredPullHost = normalizeRegistryHostForMatch(workspaceRegistry.pullHost);
+
+    let repoPath = rawRepo.replace(/^\/+|\/+$/g, '');
+    const explicitHost = normalizeRegistryHostForMatch(extractImageRegistryHost(repoPath));
+    if (explicitHost) {
+      if (!configuredPullHost || explicitHost !== configuredPullHost) {
+        throw new ForbiddenException('禁止将容器快照推送到工作空间配置之外的外部镜像仓库。');
+      }
+      repoPath = repoPath.slice(repoPath.indexOf('/') + 1);
+    }
+    if (!OCI_SNAPSHOT_REPO_PATTERN.test(repoPath) || repoPath.length > 255 || repoPath.includes('..')) {
+      throw new BadRequestException('容器镜像仓库名（targetRepo）格式无效，仅允许小写字母、数字、/、._-。');
+    }
+
+    const helperImageRaw = (process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20').toLowerCase();
+    const helperNormalized = rewritePrivateRegistryImageRef(helperImageRaw, {
+      pullHost: workspaceRegistry.pullHost,
+    }).toLowerCase();
+    const candidateShort = `${repoPath}:${rawTag}`.toLowerCase();
+    const candidateFull = configuredPullHost
+      ? `${configuredPullHost}/${workspaceRegistry.project && !repoPath.startsWith(`${workspaceRegistry.project}/`) ? `${workspaceRegistry.project}/` : ''}${repoPath}:${rawTag}`.toLowerCase()
+      : candidateShort;
+    if (
+      candidateShort === 'alpine:3.20' ||
+      candidateShort === helperImageRaw ||
+      candidateFull === helperNormalized
+    ) {
+      throw new ForbiddenException('禁止覆盖平台维护辅助镜像标签。');
+    }
+
+    if (!isAdmin) {
+      const userNamespace = sanitizeUserSnapshotNamespace(request.adminUser.id);
+      const projectPrefixedNamespace = workspaceRegistry.project
+        ? `${workspaceRegistry.project}/${userNamespace}`
+        : null;
+      const inOwnNamespace =
+        repoPath.startsWith(`${userNamespace}/`) ||
+        (projectPrefixedNamespace !== null && repoPath.startsWith(`${projectPrefixedNamespace}/`));
+      if (!inOwnNamespace) {
+        throw new ForbiddenException(`非平台管理员仅可将快照保存到个人命名空间（${userNamespace}/...）。`);
+      }
+    }
+
+    if (typeof this.prisma?.openStackContainerImage?.findFirst === 'function') {
+      const repoCandidates = [
+        repoPath,
+        ...(workspaceRegistry.project && !repoPath.startsWith(`${workspaceRegistry.project}/`)
+          ? [`${workspaceRegistry.project}/${repoPath}`]
+          : []),
+      ];
+      const existing = await this.prisma.openStackContainerImage.findFirst({
+        where: {
+          cloudWorkspaceId: scope.cloudWorkspaceId,
+          repository: { in: repoCandidates },
+          tag: rawTag,
+        },
+        select: { id: true, ownerUserId: true, visibility: true },
+      });
+      if (existing && !isAdmin && (existing.visibility === 'platform' || existing.ownerUserId !== request.adminUser.id)) {
+        throw new ForbiddenException('无权覆写平台共享或其他用户的容器镜像标签。');
+      }
+    }
+
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     const snapshot = await this.poolService.snapshotContainerNode(
       { instanceId: lease.instanceId },
       {
-        targetRepo: body.targetRepo.trim(),
-        targetTag: body.targetTag.trim(),
+        targetRepo: repoPath,
+        targetTag: rawTag,
         comment: body.comment,
         author: request.adminUser.username,
         push: body.push,
@@ -639,6 +1085,7 @@ export class ContainerRuntimeController {
     @Body() body: IssueContainerExecTokenDto,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId, body?.nodeKey);
+    this.assertLeaseOperational(lease);
     const deployment =
       this.poolService.getSingleDeployment(lease.instanceId) ??
       (body?.nodeKey
@@ -681,6 +1128,66 @@ export class ContainerRuntimeController {
     };
   }
 
+  private resolveHttpProxyExternalAccess(
+    lease: {
+      leaseKind?: string;
+      externalAccess?: Record<string, unknown>;
+      deploymentDetails?: Record<string, unknown>;
+    },
+    requestedNodeKey?: string,
+  ): { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined {
+    const details = lease.deploymentDetails ?? {};
+    const trimmed = requestedNodeKey?.trim();
+    const top = lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
+    if (trimmed) {
+      const nodeMap =
+        details.nodeExternalAccess &&
+        typeof details.nodeExternalAccess === 'object' &&
+        !Array.isArray(details.nodeExternalAccess)
+          ? (details.nodeExternalAccess as Record<string, { mode?: string; upstreamUrl?: string; nodeKey?: string }>)
+          : undefined;
+      if (nodeMap?.[trimmed]?.mode === 'http_proxy' && nodeMap[trimmed]?.upstreamUrl) {
+        return { ...nodeMap[trimmed], nodeKey: trimmed };
+      }
+      const deployments = Array.isArray(details.deployments)
+        ? (details.deployments as Array<{
+            nodeKey?: string;
+            externalAccess?: { mode?: string; upstreamUrl?: string; nodeKey?: string };
+          }>)
+        : [];
+      const matched = deployments.find((d) => d?.nodeKey === trimmed)?.externalAccess;
+      if (matched?.mode === 'http_proxy' && matched.upstreamUrl) {
+        return { ...matched, nodeKey: trimmed };
+      }
+      // Fail-closed when a specific nodeKey was requested and did not match nodeExternalAccess/deployments:
+      // only fall back to top-level externalAccess if it explicitly belongs to the requested nodeKey
+      // (or on non-hybrid single leases whose details.nodeKey matches).
+      const topNodeKey = typeof top?.nodeKey === 'string' && top.nodeKey.trim() ? top.nodeKey.trim() : undefined;
+      const detailsNodeKey =
+        typeof details.nodeKey === 'string' && details.nodeKey.trim() ? details.nodeKey.trim() : undefined;
+      const deploymentKeys = new Set(
+        deployments
+          .map((d) => (typeof d?.nodeKey === 'string' ? d.nodeKey.trim() : ''))
+          .filter(Boolean),
+      );
+      const hasNodeExternalMap = Boolean(nodeMap && Object.keys(nodeMap).length > 0);
+      const isSoleUnambiguousNode =
+        !topNodeKey &&
+        !hasNodeExternalMap &&
+        ((lease.leaseKind !== 'range_hybrid' && detailsNodeKey === trimmed) ||
+          (deploymentKeys.size === 1 && deploymentKeys.has(trimmed)));
+      if (
+        top?.mode === 'http_proxy' &&
+        top.upstreamUrl &&
+        (topNodeKey === trimmed || isSoleUnambiguousNode)
+      ) {
+        return { ...top, nodeKey: trimmed };
+      }
+      return undefined;
+    }
+    return top;
+  }
+
   /**
    * Issues a short-lived HttpOnly cookie scoped to `/container-proxy/<instanceId>` so browsers can load
    * target web UI pages, CSS/JS/img subresources, and WebSockets through Caddy without 401.
@@ -692,17 +1199,23 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
     @Headers('x-forwarded-proto') forwardedProto: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Query('nodeKey') queryNodeKey?: string,
+    @Query('nodeId') queryNodeId?: string,
+    @Body() body?: { nodeKey?: string; nodeId?: string },
   ) {
-    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
-    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+    const requestedNodeKey = (body?.nodeKey ?? body?.nodeId ?? queryNodeKey ?? queryNodeId)?.trim() || undefined;
+    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId, requestedNodeKey);
+    const external = this.resolveHttpProxyExternalAccess(lease, requestedNodeKey);
     if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
       throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
     }
+    const resolvedNodeKey = requestedNodeKey ?? external.nodeKey;
     const authSvc = this.proxyAuth ?? new ContainerProxyAuthService();
     const issued = authSvc.issueProxyCookieToken({
       userId: request.adminUser.id,
       workspaceId: scope.cloudWorkspaceId,
       instanceId: lease.instanceId,
+      ...(resolvedNodeKey ? { nodeKey: resolvedNodeKey } : {}),
     });
     const proxyPath = `/container-proxy/${encodeURIComponent(lease.instanceId)}`;
     const primaryProto = (forwardedProto ?? 'https').split(',')[0]?.trim().toLowerCase() ?? 'https';
@@ -728,6 +1241,7 @@ export class ContainerRuntimeController {
     return {
       ok: true,
       instanceId: lease.instanceId,
+      ...(resolvedNodeKey ? { nodeKey: resolvedNodeKey } : {}),
       proxyPath: `${proxyPath}/`,
       expiresAt: issued.expiresAt,
     };
@@ -743,14 +1257,15 @@ export class ContainerRuntimeController {
     @Headers('x-forwarded-uri') forwardedUri: string | undefined,
     @Query('instanceId') queryInstanceId: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Query('nodeKey') queryNodeKey?: string,
   ) {
     const match = forwardedUri?.match(/^\/container-proxy\/([A-Za-z0-9_.-]+)(?:\/|$)/);
     const instanceId = (queryInstanceId?.trim() || match?.[1] || '').trim();
     if (!instanceId) {
       throw new BadRequestException('Missing container instanceId for proxy authentication.');
     }
-    const { lease } = await this.requireOwnedOrAdminLease(request, instanceId);
-    const external = lease.externalAccess as { mode?: string; upstreamUrl?: string } | undefined;
+    const { lease } = await this.requireOwnedOrAdminLease(request, instanceId, queryNodeKey);
+    const external = this.resolveHttpProxyExternalAccess(lease, queryNodeKey);
     if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
       throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
     }
@@ -802,6 +1317,17 @@ export class ContainerRuntimeController {
     }
     if (!isAdmin && lease.ownerUserId !== request.adminUser.id) {
       throw new ForbiddenException('无权操作其他用户的容器实例。');
+    }
+    if (!isAdmin && typeof this.prisma?.rangeInstance?.findUnique === 'function') {
+      const linkedInstance = await this.prisma.rangeInstance
+        .findUnique({
+          where: { id: lease.instanceId },
+          select: { teachingAttemptId: true, teachingPaperItemId: true },
+        })
+        .catch(() => null);
+      if (linkedInstance) {
+        assertPrivateInstanceUse(linkedInstance, '从通用容器入口操作');
+      }
     }
     return { scope, lease };
   }

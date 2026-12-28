@@ -9,10 +9,6 @@ const REQUEST_MARGIN_MS = 2 * MINUTE;
 // Conservative three-year bound, including leap years and minute rounding.
 export const ALIBABA_MAX_RELEASE_DELAY_MS = 1095 * 24 * 60 * MINUTE;
 
-export function providerSupportsNativeCloudReleaseDeadline(provider: CloudProvider): boolean {
-  return provider !== 'openstack';
-}
-
 function utcTime(value: string) {
   const time = Date.parse(value);
   if (!Number.isFinite(time) || !/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error('Cloud release deadline requires an explicit timezone');

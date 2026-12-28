@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useAdminEntryQuery } from '../admin-page-cache';
 import { ContentActivity } from '@/components/admin/shared/content-activity';
@@ -369,7 +370,7 @@ function TaskEntry({ id }: { id: string }) {
       refreshError={task.refreshError || attempt.refreshError} retryRefresh={() => { task.retry(); attempt.retry(); }}
       returnTo={listHref(origin, attempt.data.kind)} recordsPath={recordsHref(id, origin, attempt.data.kind)} />;
   function start() {
-    operation.current ??= crypto.randomUUID();
+    operation.current ??= createClientUuid();
     void mutation.run(
       () => api.request<Attempt>(`${address}/attempts`, 'POST', { operationId: operation.current }),
       saved => {

@@ -5,16 +5,6 @@ import type { UserRole, UserStatus } from '../admin.repository';
 const USER_ROLES: UserRole[] = ['admin', 'user'];
 const USER_STATUSES: UserStatus[] = ['active', 'disabled'];
 
-export class LoginAdminSessionDto {
-  @IsString()
-  @IsNotEmpty()
-  username!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  password!: string;
-}
-
 export class CreateAdminUserDto {
   @IsString()
   @IsNotEmpty()

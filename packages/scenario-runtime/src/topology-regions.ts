@@ -3,8 +3,8 @@ export const MIN_REGION_SIZE = 40;
 export const MAX_REGION_SIZE = 12000;
 export const MAX_REGION_COORDINATE = 100000;
 export const MAX_REGION_CONTENT_LENGTH = 4000;
-export const REGION_BORDER_STYLES = ['solid', 'dashed', 'dotted'] as const;
-export const REGION_FILLS = ['none', 'tint'] as const;
+const REGION_BORDER_STYLES = ['solid', 'dashed', 'dotted'] as const;
+const REGION_FILLS = ['none', 'tint'] as const;
 
 export type TopologyRegionAppearance = {
   title: string;

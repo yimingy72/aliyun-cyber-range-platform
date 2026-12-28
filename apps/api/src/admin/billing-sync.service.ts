@@ -35,13 +35,12 @@ import {
   OPENSTACK_BILLING_ESTIMATE_LABEL,
   OPENSTACK_BILLING_SOURCE,
   OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+  resolveContainerLeaseQuota,
   resolvePricingVersionAt,
   type OpenStackPricingStatus,
 } from './openstack-billing-estimator';
 import { OpenStackPricingService } from './openstack-pricing.service';
 import { ContainerHostPoolPersistenceService } from '../container-runtime/container-host-pool-persistence.service';
-
-export const OPENSTACK_BILLING_SYNC_UNSUPPORTED_MESSAGE = '私有云 OpenStack 工作空间不提供公有云账单同步。';
 
 type RawBillLine = Record<string, unknown>;
 
@@ -246,6 +245,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           dates,
           deferredDates,
           cloudAccountUid: cloudConfig.accountUid || (scope && !('system' in scope) ? scope.accountUid ?? 'openstack-local' : 'openstack-local'),
+          defaultRegion: cloudConfig.defaultRegion,
           proof,
         });
       }
@@ -708,6 +708,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     dates: string[];
     deferredDates: string[];
     cloudAccountUid: string;
+    defaultRegion?: string | null;
     proof: PlatformBillingProof;
   }) {
     const versions = this.openStackPricing
@@ -745,51 +746,121 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         (!ledger.cloudAccountUid || ledger.cloudAccountUid === input.cloudAccountUid),
     );
 
-    // P1-3: Also aggregate persisted ContainerHostLease records directly so containers bill reliably
-    // with accurate stopped-state intervals even if BillingLedgerResource was not separately pre-created.
+    // P1-3: Persist real BillingLedgerResource records for ContainerHostLease rows (keyed by container:${lease.id}
+    // with backward-compat matching for legacy container:${lease.instanceId} rows) so platformBillingItems()
+    // never drops container charges on read and multi-host/reused-instanceId leases never collide.
     if (this.containerPersistence && typeof this.containerPersistence.listLeasesForBilling === 'function') {
       const leases = await this.containerPersistence
         .listLeasesForBilling(input.cloudWorkspaceId)
         .catch(() => []);
-      const existingContainerIds = new Set(
+      const containerLedgersByResourceId = new Map(
         activeLedgers
           .filter((l) => l.cloudResourceType === 'container_instance')
-          .map((l) => l.cloudResourceId),
+          .map((l) => [l.cloudResourceId, l] as const),
       );
+      const claimedLegacyResourceIds = new Set<string>();
       for (const lease of leases) {
-        const resourceId = `container:${lease.instanceId}`;
-        if (existingContainerIds.has(resourceId)) continue;
-        existingContainerIds.add(resourceId);
+        const primaryResourceId = `container:${lease.id}`;
+        const legacyResourceId = `container:${lease.instanceId}`;
         const details = lease.deploymentDetails ?? {};
-        const cpuLimit = typeof details.cpuLimit === 'number' ? details.cpuLimit : 1;
-        const memoryLimitMb = typeof details.memoryLimitMb === 'number' ? details.memoryLimitMb : 512;
-        activeLedgers.push({
-          id: `lease:${lease.id}`,
-          cloudWorkspaceId: lease.cloudWorkspaceId,
-          cloudProvider: 'openstack',
-          cloudAccountUid: input.cloudAccountUid,
-          regionId: 'RegionOne',
-          cloudResourceId: resourceId,
-          cloudResourceType: 'container_instance',
-          billingScope: lease.ownerUserId ? 'user' : 'platform',
-          ownerUserId: lease.ownerUserId,
-          rangeInstanceId: null,
-          singleInstanceBatchId: null,
-          platformImageAssetId: null,
-          sourceProvisionJobId: null,
-          billingStartAt: lease.billingStartAt,
-          releasedAt: lease.releasedAt ?? lease.billingEndAt,
-          tagsSnapshot: {
-            PlatformResourceType: 'container_instance',
-            ContainerHostKey: lease.hostKey,
-            ContainerCpuLimit: cpuLimit,
-            ContainerMemoryGb: Number((memoryLimitMb / 1024).toFixed(4)),
-            ContainerStateHistory: Array.isArray(details.stateHistory) ? details.stateHistory : [],
-            ContainerStatus: lease.status,
-          },
-          createdAt: lease.createdAt,
-          updatedAt: lease.updatedAt,
-        });
+        const quota = resolveContainerLeaseQuota(details);
+        const nextTagsSnapshot: Record<string, unknown> = {
+          PlatformResourceType: 'container_instance',
+          ContainerLeaseId: lease.id,
+          ContainerHostKey: lease.hostKey,
+          ContainerLeaseKind: lease.leaseKind,
+          ContainerCpuLimit: quota.cpuLimit,
+          ContainerMemoryGb: Number((quota.memoryLimitMb / 1024).toFixed(4)),
+          ContainerStateHistory: Array.isArray(details.stateHistory) ? details.stateHistory : [],
+          ContainerStatus: lease.status,
+        };
+        const effectiveReleasedAt = lease.releasedAt ?? lease.billingEndAt ?? null;
+
+        let matched = containerLedgersByResourceId.get(primaryResourceId) ?? null;
+        if (!matched && !claimedLegacyResourceIds.has(legacyResourceId)) {
+          const legacyCandidate = containerLedgersByResourceId.get(legacyResourceId) ?? null;
+          if (
+            legacyCandidate &&
+            lease.leaseKind !== 'range_hybrid' &&
+            Math.abs(legacyCandidate.billingStartAt.getTime() - lease.billingStartAt.getTime()) <= 60_000 &&
+            (!legacyCandidate.tagsSnapshot?.ContainerHostKey ||
+              legacyCandidate.tagsSnapshot.ContainerHostKey === lease.hostKey)
+          ) {
+            matched = legacyCandidate;
+            claimedLegacyResourceIds.add(legacyResourceId);
+          }
+        }
+
+        if (matched) {
+          const tagsChanged = JSON.stringify(matched.tagsSnapshot) !== JSON.stringify(nextTagsSnapshot);
+          const releaseChanged =
+            (matched.releasedAt?.getTime() ?? null) !== (effectiveReleasedAt?.getTime() ?? null);
+          if (
+            (tagsChanged || releaseChanged) &&
+            typeof this.adminRepository.updateBillingLedgerResource === 'function'
+          ) {
+            const updated = await this.adminRepository
+              .updateBillingLedgerResource(matched.id, {
+                ...(effectiveReleasedAt ? { releasedAt: effectiveReleasedAt } : {}),
+                tagsSnapshot: nextTagsSnapshot,
+              })
+              .catch(() => null);
+            if (updated) {
+              const idx = activeLedgers.findIndex((l) => l.id === matched!.id);
+              if (idx >= 0) activeLedgers[idx] = updated;
+              containerLedgersByResourceId.set(updated.cloudResourceId, updated);
+            }
+          }
+          continue;
+        }
+
+        if (typeof this.adminRepository.createBillingLedgerResource === 'function') {
+          const linkedInstance = instancesById.get(lease.instanceId) ?? null;
+          const linkedJobs = jobsByInstanceId.get(lease.instanceId) ?? [];
+          const createJob =
+            [...linkedJobs].reverse().find((job) => job.jobType === 'create') ??
+            linkedJobs[0] ??
+            null;
+          const singleCfg =
+            linkedInstance?.singleInstanceConfig && typeof linkedInstance.singleInstanceConfig === 'object'
+              ? (linkedInstance.singleInstanceConfig as Record<string, unknown>)
+              : null;
+          const execCtx =
+            linkedInstance?.resourceSummary &&
+            typeof linkedInstance.resourceSummary === 'object' &&
+            linkedInstance.resourceSummary.executionContext &&
+            typeof linkedInstance.resourceSummary.executionContext === 'object'
+              ? (linkedInstance.resourceSummary.executionContext as Record<string, unknown>)
+              : null;
+          const resolvedRegionId =
+            (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) ||
+            (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
+            input.defaultRegion?.trim() ||
+            'RegionOne';
+          const created = await this.adminRepository.createBillingLedgerResource({
+            cloudProvider: 'openstack',
+            cloudAccountUid: input.cloudAccountUid,
+            regionId: resolvedRegionId,
+            cloudResourceId: primaryResourceId,
+            cloudResourceType: 'container_instance',
+            billingScope: lease.ownerUserId ? 'user' : 'platform',
+            ownerUserId: lease.ownerUserId,
+            rangeInstanceId: linkedInstance
+              ? linkedInstance.id
+              : lease.leaseKind === 'range_hybrid'
+                ? lease.instanceId
+                : null,
+            singleInstanceBatchId: linkedInstance?.singleInstanceBatchId ?? null,
+            sourceProvisionJobId: createJob?.id ?? null,
+            billingStartAt: lease.billingStartAt,
+            releasedAt: effectiveReleasedAt,
+            tagsSnapshot: nextTagsSnapshot,
+          });
+          activeLedgers.push(created);
+          containerLedgersByResourceId.set(primaryResourceId, created);
+          input.proof.ledgers.push(created);
+          input.proof.createdLedgerIds.add(created.id);
+        }
       }
     }
 
@@ -797,8 +868,9 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     let importedLineItems = 0;
 
     for (const billingDate of input.dates) {
-      // P0-6: Preserve already-billed locked historical days (< today) so subsequent pricing changes
-      // can never retroactively overwrite historical billing records.
+      // P0-6: Preserve already-finalized historical days (< today) so subsequent pricing changes
+      // can never retroactively overwrite historical billing records, while still allowing one
+      // clean finalization pass after midnight if only intra-day partial rows (`finalized: false`) exist.
       if (billingDate < todayBillingDate && typeof this.adminRepository.listBillingLineItems === 'function') {
         const dayStart = new Date(`${billingDate}T00:00:00.000Z`);
         const existingItems = await this.adminRepository.listBillingLineItems({
@@ -807,9 +879,12 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           cloudProvider: 'openstack',
           cloudAccountUid: input.cloudAccountUid,
         });
-        const hasLockedDayItems = existingItems.some(
+        const dayExistingItems = existingItems.filter(
           (item) => item.billingDate.toISOString().slice(0, 10) === billingDate,
         );
+        const hasLockedDayItems =
+          dayExistingItems.length > 0 &&
+          dayExistingItems.every((item) => item.rawPayload?.finalized !== false);
         if (hasLockedDayItems) {
           continue;
         }

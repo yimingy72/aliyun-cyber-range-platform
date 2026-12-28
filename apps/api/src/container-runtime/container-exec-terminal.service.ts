@@ -57,6 +57,7 @@ export interface IssueContainerExecTokenInput {
   ttlSeconds?: number;
   shell?: string[];
   user?: string;
+  maxSessionEndAt?: number;
 }
 
 export interface IssuedContainerExecToken {
@@ -163,6 +164,9 @@ export class ContainerExecTerminalService {
       exp: nowSec + ttlSeconds,
       ...(input.shell && input.shell.length > 0 ? { shell: input.shell } : {}),
       ...(input.user ? { user: input.user } : {}),
+      ...(input.maxSessionEndAt !== undefined && Number.isInteger(input.maxSessionEndAt)
+        ? { maxSessionEndAt: input.maxSessionEndAt }
+        : {}),
     };
 
     const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -441,6 +445,7 @@ export class ContainerExecTerminalService {
     const idleTimeoutMs = request.idleTimeoutMs ?? this.defaultIdleTimeoutMs;
     const utf8Decoder = new StringDecoder('utf8');
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
     const sendServerMessage = (msg: ContainerExecServerMessage) => {
       if (closed) return;
@@ -467,6 +472,10 @@ export class ContainerExecTerminalService {
       if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = undefined;
+      }
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
       }
       this.activeSessions.delete(sessionId);
       try {
@@ -607,6 +616,17 @@ export class ContainerExecTerminalService {
 
     this.activeSessions.set(sessionId, sessionHandle);
     resetIdleTimer();
+    if (typeof payload.maxSessionEndAt === 'number' && Number.isFinite(payload.maxSessionEndAt)) {
+      const remainingMs = payload.maxSessionEndAt * 1000 - this.clock().getTime();
+      if (remainingMs <= 0) {
+        cleanup('attempt_deadline_reached', 4008, 'Session deadline reached');
+        return sessionHandle;
+      }
+      deadlineTimer = setTimeout(() => {
+        cleanup('attempt_deadline_reached', 4008, 'Session deadline reached');
+      }, Math.min(remainingMs, 2_147_483_647));
+      deadlineTimer.unref?.();
+    }
     sendServerMessage({
       type: 'ready',
       sessionId,
@@ -619,6 +639,17 @@ export class ContainerExecTerminalService {
 
   listActiveSessions(): ContainerExecSessionPublicInfo[] {
     return [...this.activeSessions.values()].map((session) => ({ ...session.info }));
+  }
+
+  closeSessionsForInstance(instanceId: string, reason = 'instance_closed'): number {
+    let closedCount = 0;
+    for (const session of [...this.activeSessions.values()]) {
+      if (session.info.instanceId === instanceId) {
+        session.close(reason);
+        closedCount += 1;
+      }
+    }
+    return closedCount;
   }
 
   closeAllSessions(reason = 'service_shutdown'): void {

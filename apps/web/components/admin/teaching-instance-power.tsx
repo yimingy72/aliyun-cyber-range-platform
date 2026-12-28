@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -119,7 +120,6 @@ export function TeachingInstancePower({ request, instanceId, version, action, sc
   }
   const selection = confirming && confirming.version === version && allowed.includes(confirming.action) ? confirming.action : null;
   const commandName = command?.action === 'release' ? '销毁' : command?.action === 'reboot' ? '重启' : '电源';
-  const privateInstance = managedInstance && !managedInstance.classInstance;
   const caution = selection === 'release' && workspaceRelease
     ? `回收后实例数据不可恢复。${managedInstance.classInstance ? '已交答案保留。' : ''}`
     : selection === 'release' && range ? '销毁后全部节点数据不可恢复，已交答案保留。'
@@ -145,7 +145,7 @@ export function TeachingInstancePower({ request, instanceId, version, action, sc
           if (onCancel) onCancel();
           else { focusOnCancel.current = selection; setConfirming(null); }
         }}>取消</Button>
-        <Button size="sm" variant={selection === 'release' ? 'destructive' : 'default'} onClick={() => void run({ action: selection, expectedVersion: version, requestId: crypto.randomUUID() }, 'POST')}>确认{label(selection)}</Button>
+        <Button size="sm" variant={selection === 'release' ? 'destructive' : 'default'} onClick={() => void run({ action: selection, expectedVersion: version, requestId: createClientUuid() }, 'POST')}>确认{label(selection)}</Button>
       </> : allowed.filter(next => isNode || receipt?.action !== next || receiptVersion !== version || receipt.status === 'rejected').map(next => <Button key={next} size="sm" variant="outline" ref={button => {
         if (button && focusOnCancel.current === next) { focusOnCancel.current = null; button.focus({ preventScroll: true }); }
       }} onClick={() => { setError(''); setConfirming({ action: next, version }); }}>{label(next)}</Button>))}

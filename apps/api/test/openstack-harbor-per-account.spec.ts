@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
@@ -11,8 +12,10 @@ import {
 } from '../src/admin/openstack-types';
 import { OpenStackContainerImagesService } from '../src/admin/openstack-container-images.service';
 import * as openStackHealthPatrol from '../src/admin/openstack-health-patrol';
+import { PlatformContainerImagesService } from '../src/admin/platform-container-images.service';
 import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { extractRegistryHostPort, rewritePrivateRegistryImageRef } from '../src/container-runtime';
 import {
   ContainerRegistryClient,
   decryptContainerRegistryPassword,
@@ -975,6 +978,53 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
       expect(res.harborUrl).toBe('https://harbor.school.edu.cn');
       expect(res.pullHost).toBe('harbor.school.edu.cn');
       expect(res.project).toBe('cyber-range');
+    });
+
+    it('P0-9: fails closed when list() has no actor, blocks cross-user overwrite, SSRF registryUrl, invalid digest, and validates pull-host rewriting', async () => {
+      const prevUrl = process.env.OPENSTACK_REGISTRY_URL;
+      const prevPull = process.env.OPENSTACK_PRIVATE_REGISTRY_PULL_HOST;
+      process.env.OPENSTACK_REGISTRY_URL = 'https://registry:5000';
+      process.env.OPENSTACK_PRIVATE_REGISTRY_PULL_HOST = '10.37.129.2:5050';
+      try {
+        expect(rewritePrivateRegistryImageRef('registry:5000/lab/alpine-web:v1')).toBe('10.37.129.2:5050/lab/alpine-web:v1');
+        expect(rewritePrivateRegistryImageRef('docker.io/library/nginx:alpine')).toBe('docker.io/library/nginx:alpine');
+        expect(extractRegistryHostPort('10.37.129.2:5050')).toBe('10.37.129.2:5050');
+        expect(extractRegistryHostPort('https://registry.internal:5000/v2')).toBe('registry.internal:5000');
+        expect(extractRegistryHostPort('[::1]:5050')).toBe('[::1]:5050');
+        for (const bad of ['ftp://10.0.0.1:5000', 'user:pass@10.37.129.2:5050', '10.37.129.2:5050?foo=bar', '10.37.129.2:99999', '10.37.129.2:0', 'javascript:alert(1)', '10.37.129.2 5050']) {
+          expect(extractRegistryHostPort(bad)).toBeNull();
+        }
+
+        const admin = { id: 'admin-1', username: 'admin', role: 'admin' as const, isPlatformManager: true };
+        const alice = { id: 'user-a', username: 'alice', role: 'user' as const, isPlatformManager: false };
+        const bob = { id: 'user-b', username: 'bob', role: 'user' as const, isPlatformManager: false };
+        const rows = [
+          { id: 'img-plat', cloudWorkspaceId: 'ws-sec', registryUrl: 'http://registry:5000', repository: 'lab/web', tag: 'v1', imageReference: 'registry:5000/lab/web:v1', digest: 'sha256:' + 'a'.repeat(64), sizeBytes: '100', displayName: 'Platform Web', description: null, sourceType: 'manual', ownerUserId: admin.id, visibility: 'platform', lastSyncedAt: null, createdAt: new Date(), updatedAt: new Date() },
+          { id: 'img-priv-b', cloudWorkspaceId: 'ws-sec', registryUrl: 'http://registry:5000', repository: 'bob/secret', tag: 'latest', imageReference: 'registry:5000/bob/secret:latest', digest: null, sizeBytes: null, displayName: 'Bob Private', description: null, sourceType: 'manual', ownerUserId: bob.id, visibility: 'private', lastSyncedAt: null, createdAt: new Date(), updatedAt: new Date() },
+        ];
+        const prisma = {
+          openStackContainerImage: {
+            findMany: jest.fn(async ({ where }: any) => rows.filter((r) => where.visibility ? r.visibility === where.visibility : where.OR ? where.OR.some((c: any) => (c.visibility && r.visibility === c.visibility) || (c.ownerUserId && r.ownerUserId === c.ownerUserId)) : true)),
+            findUnique: jest.fn(async ({ where }: any) => rows.find((r) => r.repository === where.cloudWorkspaceId_repository_tag.repository && r.tag === where.cloudWorkspaceId_repository_tag.tag) ?? null),
+            upsert: jest.fn(async ({ create }: any) => create),
+          },
+        };
+        await runInCloudWorkspace({ cloudWorkspaceId: 'ws-sec', provider: 'openstack', accountUid: 'sec:proj' }, async () => {
+          const svc = new OpenStackContainerImagesService(prisma as any);
+          expect((await svc.list(undefined)).items.map((i) => i.id)).toEqual(['img-plat']);
+          const platSvc = new PlatformContainerImagesService(prisma as any, undefined, svc);
+          expect((await platSvc.list(alice)).items.map((i) => i.id)).toEqual(['img-plat']);
+          expect((await platSvc.list(bob)).items.map((i) => i.id)).toEqual(['img-plat', 'img-priv-b']);
+          expect((await svc.list(admin)).items[0].imageReference).toBe('10.37.129.2:5050/lab/web:v1');
+          await expect(svc.register({ repository: 'bob/secret', tag: 'latest', visibility: 'private' }, alice)).rejects.toThrow(ForbiddenException);
+          await expect(svc.register({ repository: 'lab/web', tag: 'v1', visibility: 'private' }, alice)).rejects.toThrow(ForbiddenException);
+          await expect(svc.register({ repository: 'alice/app', tag: 'v1', registryUrl: 'https://evil.attacker.tld:5000', visibility: 'private' }, alice)).rejects.toThrow(BadRequestException);
+          await expect(svc.register({ repository: 'alice/app', tag: 'v1', digest: '../etc/passwd', visibility: 'private' }, alice)).rejects.toThrow(BadRequestException);
+        });
+      } finally {
+        if (prevUrl === undefined) delete process.env.OPENSTACK_REGISTRY_URL; else process.env.OPENSTACK_REGISTRY_URL = prevUrl;
+        if (prevPull === undefined) delete process.env.OPENSTACK_PRIVATE_REGISTRY_PULL_HOST; else process.env.OPENSTACK_PRIVATE_REGISTRY_PULL_HOST = prevPull;
+      }
     });
   });
 });

@@ -20,7 +20,12 @@ import type {
   OpenStackContainerNodeSpec,
   OpenStackContainerPortExposure,
 } from './container-runtime.types';
-import { rewritePrivateRegistryImageRef } from './registry-endpoint';
+import {
+  extractImageRegistryHost,
+  extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
+  rewritePrivateRegistryImageRef,
+} from './registry-endpoint';
 
 const DEFAULT_DOCKER_API_VERSION = 'v1.45';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -435,6 +440,24 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     });
   }
 
+  private resolveMatchingRegistryAuth(
+    resolvedImageOrRepo: string,
+    registryAuth?: DockerRegistryAuth,
+  ): DockerRegistryAuth | undefined {
+    if (!registryAuth) return undefined;
+    const imageHost = normalizeRegistryHostForMatch(extractImageRegistryHost(resolvedImageOrRepo));
+    const authHostRaw = extractRegistryHostPort(registryAuth.serveraddress)?.toLowerCase() ?? null;
+    const authHost = normalizeRegistryHostForMatch(authHostRaw);
+    if (!imageHost || !authHost || imageHost !== authHost) {
+      return undefined;
+    }
+    const configuredHost = normalizeRegistryHostForMatch(this.privateRegistryPullHost);
+    if (configuredHost && imageHost !== configuredHost) {
+      return undefined;
+    }
+    return { ...registryAuth, serveraddress: authHostRaw ?? authHost };
+  }
+
   async pullImage(
     image: string,
     registryAuth?: DockerRegistryAuth,
@@ -444,8 +467,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const query = new URLSearchParams({ fromImage, tag }).toString();
     const requestPath = `/images/create?${query}`;
     const headers: Record<string, string> = {};
-    if (registryAuth) {
-      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(registryAuth);
+    const matchedAuth = this.resolveMatchingRegistryAuth(resolvedImage, registryAuth);
+    if (matchedAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(matchedAuth);
     }
 
     const res = await this.requestRaw('POST', requestPath, {
@@ -697,8 +721,9 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     const params = new URLSearchParams({ tag: options.tag }).toString();
     const requestPath = `/images/${encodeURIComponent(resolvedRepo)}/push?${params}`;
     const headers: Record<string, string> = {};
-    if (options.registryAuth) {
-      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(options.registryAuth);
+    const matchedAuth = this.resolveMatchingRegistryAuth(resolvedRepo, options.registryAuth);
+    if (matchedAuth) {
+      headers['X-Registry-Auth'] = encodeRegistryAuthHeader(matchedAuth);
     } else {
       headers['X-Registry-Auth'] = Buffer.from('{}', 'utf8').toString('base64');
     }
@@ -1181,10 +1206,11 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     registryAuth?: DockerRegistryAuth;
     timeoutMs?: number;
   }): Promise<{ exitCode: number; output: string }> {
-    const image = options.image.trim();
-    if (!image) {
+    const rawImage = options.image.trim();
+    if (!rawImage) {
       throw new Error('Host maintenance helper image is required.');
     }
+    const image = this.normalizeImageRef(rawImage);
     try {
       await this.requestRaw('GET', `/images/${encodeURIComponent(image)}/json`);
     } catch {

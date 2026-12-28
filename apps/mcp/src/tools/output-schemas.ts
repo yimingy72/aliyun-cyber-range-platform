@@ -19,13 +19,24 @@ export const nullableResourceOutputSchema = resultOutputSchema(resourceSchema.nu
 export const resourceOutputSchema = resultOutputSchema(resourceSchema);
 export const resourceListOutputSchema = resultOutputSchema(z.array(resourceSchema));
 export const rangeNodeResetPreviewOutputSchema = resultOutputSchema(z.object({
-  version:z.literal(1),rangeInstanceId:nonEmptyString,cloudWorkspaceId:nonEmptyString,ownerUserId:nonEmptyString.nullable(),
+  version:z.literal(1),
+  provider:z.enum(['alibaba_cloud','tencent_cloud','openstack']).optional(),
+  rangeInstanceId:nonEmptyString,cloudWorkspaceId:nonEmptyString,ownerUserId:nonEmptyString.nullable(),
   nodeId:nonEmptyString,nodeName:nonEmptyString,instanceId:nonEmptyString,systemDiskId:nonEmptyString,imageId:nonEmptyString,
   sourceJobId:nonEmptyString,tagJobId:nonEmptyString,cloudAccountContextId:nonEmptyString,accountUid:nonEmptyString,regionId:nonEmptyString,
-  originalPowerState:z.enum(['Running','Stopped']),dataDiskIds:z.array(nonEmptyString),networkDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  originalPowerState:z.enum(['Running','Stopped']),
+  teaching:z.object({
+    workspaceId:nonEmptyString,
+    classId:nonEmptyString,
+    learnerId:nonEmptyString,
+    attemptId:nonEmptyString,
+    paperItemId:nonEmptyString,
+    deadline:z.string(),
+  }).passthrough().optional(),
+  dataDiskIds:z.array(nonEmptyString),networkDigest:z.string().regex(/^[a-f0-9]{64}$/),
   autoReleaseTime:z.string().nullable(),expiresAt:z.string().nullable(),hasDns:z.boolean(),
   planDigest:z.string().regex(/^[a-f0-9]{64}$/),destructive:z.literal(true),
-}).strict());
+}).passthrough());
 const imageTagSchema = z.object({ id: nonEmptyString, name: nonEmptyString });
 export const imageTagOutputSchema = resultOutputSchema(imageTagSchema);
 export const imageTagListOutputSchema = resultOutputSchema(z.array(imageTagSchema));
@@ -213,7 +224,7 @@ function billingPageOutputSchema<T extends z.ZodType>(itemSchema: T) {
 
 export const billingUserListOutputSchema = billingPageOutputSchema(billingUserSummarySchema);
 
-export const billingLineItemSchema = resourceSchema
+const billingLineItemSchema = resourceSchema
   .extend({
     billingDate: nonEmptyString.describe('账单日期。'),
     cloudResourceId: nonEmptyString.describe('云资源 ID。'),
@@ -224,7 +235,7 @@ export const billingLineItemSchema = resourceSchema
   })
   .passthrough();
 
-export const billingGroupSchema = resourceSchema
+const billingGroupSchema = resourceSchema
   .extend({
     kind: z.enum(['range_launch', 'single_launch', 'unmatched']).describe('费用归属分组类型。'),
     title: nonEmptyString.describe('分组显示名称。'),

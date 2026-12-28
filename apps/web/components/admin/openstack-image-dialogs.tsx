@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, History, RefreshCw, Sparkles, XCircle } from 'lucide-react';
 import {
   cancelImageExport,
@@ -277,12 +277,14 @@ export function OpenStackGlancePropertiesDialog({
   const [form, setForm] = useState<GlancePropertyFormValues>(() =>
     glancePropertiesToForm(null, asset.osType === 'windows' ? 'windows' : 'linux'),
   );
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    void fetchPlatformImageOpenStackProperties(apiBaseUrl, token, asset.id)
+    void fetchPlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id)
       .then(result => {
         if (!active) return;
         setForm(glancePropertiesToForm(result.glanceProperties, asset.osType === 'windows' ? 'windows' : 'linux'));
@@ -297,21 +299,21 @@ export function OpenStackGlancePropertiesDialog({
     return () => {
       active = false;
     };
-  }, [apiBaseUrl, token, asset.id, asset.osType]);
+  }, [apiBaseUrl, asset.id, asset.osType]);
 
   async function handleSave() {
     if (saving || loading) return;
     setSaving(true);
     setError('');
     try {
-      const updated = await updatePlatformImageOpenStackProperties(apiBaseUrl, token, asset.id, {
+      const updated = await updatePlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id, {
         compatibilityPreset: form.compatibilityPreset,
-        ...(form.hwDiskBus ? { hwDiskBus: form.hwDiskBus } : {}),
-        ...(form.hwVifModel ? { hwVifModel: form.hwVifModel } : {}),
-        ...(form.hwMachineType ? { hwMachineType: form.hwMachineType } : {}),
-        ...(form.hwVideoModel ? { hwVideoModel: form.hwVideoModel } : {}),
+        hwDiskBus: form.hwDiskBus || null,
+        hwVifModel: form.hwVifModel || null,
+        hwMachineType: form.hwMachineType || null,
+        hwVideoModel: form.hwVideoModel || null,
         ...(form.osType ? { osType: form.osType } : {}),
-        ...(form.hwQemuGuestAgent ? { hwQemuGuestAgent: form.hwQemuGuestAgent } : {}),
+        hwQemuGuestAgent: form.hwQemuGuestAgent || null,
       });
       onSaved(updated);
       onClose();
@@ -508,16 +510,31 @@ export function OpenStackImageExportsDialog({
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   async function loadTasks() {
+    const seq = ++loadSeqRef.current;
     try {
-      const items = await fetchImageExports(apiBaseUrl, token);
+      const items = await fetchImageExports(apiBaseUrl, tokenRef.current);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setTasks(items);
       setError('');
     } catch (failure) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(failure instanceof Error ? failure.message : '加载镜像导出任务失败。');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }
 
@@ -525,7 +542,10 @@ export function OpenStackImageExportsDialog({
     if (!open) return;
     setLoading(true);
     void loadTasks();
-  }, [open, apiBaseUrl, token]);
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [open, apiBaseUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -533,9 +553,9 @@ export function OpenStackImageExportsDialog({
     if (activeTasks.length === 0) return;
     let active = true;
     const cancel = scheduleVisibleTimeout(() => {
-      void Promise.all(activeTasks.map(task => fetchImageExport(apiBaseUrl, token, task.id).catch(() => task))).then(
+      void Promise.all(activeTasks.map(task => fetchImageExport(apiBaseUrl, tokenRef.current, task.id).catch(() => task))).then(
         updated => {
-          if (!active) return;
+          if (!active || !mountedRef.current) return;
           setTasks(prev => prev.map(item => updated.find(next => next.id === item.id) ?? item));
         },
       );
@@ -544,21 +564,22 @@ export function OpenStackImageExportsDialog({
       active = false;
       cancel();
     };
-  }, [open, tasks, apiBaseUrl, token]);
+  }, [open, tasks, apiBaseUrl]);
 
   async function handleStartExport(asset: PlatformImageAsset) {
     if (creating) return;
     setCreating(true);
     setError('');
     try {
-      const created = await createImageExport(apiBaseUrl, token, {
+      const created = await createImageExport(apiBaseUrl, tokenRef.current, {
         platformImageAssetId: asset.id,
       });
+      if (!mountedRef.current) return;
       setTasks(prev => [created, ...prev.filter(item => item.id !== created.id)]);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '发起镜像导出失败。');
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : '发起镜像导出失败。');
     } finally {
-      setCreating(false);
+      if (mountedRef.current) setCreating(false);
     }
   }
 
@@ -566,12 +587,13 @@ export function OpenStackImageExportsDialog({
     setBusyId(task.id);
     setError('');
     try {
-      const updated = await cancelImageExport(apiBaseUrl, token, task.id);
+      const updated = await cancelImageExport(apiBaseUrl, tokenRef.current, task.id);
+      if (!mountedRef.current) return;
       setTasks(prev => prev.map(item => (item.id === updated.id ? updated : item)));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '取消导出任务失败。');
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : '取消导出任务失败。');
     } finally {
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   }
 
@@ -587,7 +609,7 @@ export function OpenStackImageExportsDialog({
     setBusyId(task.id);
     setError('');
     try {
-      const blob = await downloadImageExportStream(apiBaseUrl, token, task.id);
+      const blob = await downloadImageExportStream(apiBaseUrl, tokenRef.current, task.id);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -595,11 +617,11 @@ export function OpenStackImageExportsDialog({
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '流式下载镜像失败。');
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : '流式下载镜像失败。');
     } finally {
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   }
 

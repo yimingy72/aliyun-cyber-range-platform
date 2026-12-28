@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { instanceHistoryJobs } from '@/lib/instance-history';
 
@@ -261,7 +262,9 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const isPageActive = useAdminRouteIsActive('/admin/ranges');
   const actionSession = readAdminSession();
   const actionWorkspaceId = workspace?.id ?? readCloudWorkspaceSelection() ?? '';
-  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authorizationSuffix, session.token, actionSession?.sessionGeneration, isPageActive]);
+  const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authorizationSuffix, session.token ? 1 : 0, session.sessionGeneration ?? actionSession?.sessionGeneration, isPageActive]);
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
   const actionContextRef = useRef({ scope: actionScopeKey });
   if (actionContextRef.current.scope !== actionScopeKey) actionContextRef.current = { scope: actionScopeKey };
   const mountedRef = useRef(true);
@@ -570,9 +573,11 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     try {
       const intent = beginRangeRecoveryIntent(recoveryScope, getActionTrigger(instance));
       persisted = true;
-      const job = (await triggerRangeAction(apiBaseUrl, session.token!, instance.id, intent.trigger, intent.key)) as ExtendedProvisionJob | null;
+      const activeToken = readAdminSession()?.token ?? tokenRef.current;
+      if (!activeToken) return 'unauthorized';
+      const job = (await triggerRangeAction(apiBaseUrl, activeToken, instance.id, intent.trigger, intent.key)) as ExtendedProvisionJob | null;
       if (!isCurrent()) return 'stale';
-      screenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
+      screenCache?.invalidate(apiBaseUrl, readAdminSession()?.token ?? tokenRef.current ?? activeToken, 'range-instances:');
       if (!job?.id || job.rangeInstanceId && job.rangeInstanceId !== instance.id) return 'unknown';
       upsertInstanceInSnapshot({ ...instance, status: 'pending_destroy', lastJobId: job.id });
       upsertJobInSnapshot(job);
@@ -588,7 +593,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     if (!session.token || submittingRef.current || !canDestroyInstance(instance)) return;
     if (readRangeRecoveryIntent(recoveryScopeFor(instance.id))) { handleViewDetail(instance); return; }
     const context = actionContextRef.current;
-    const marker = crypto.randomUUID(); submittingRef.current = marker;
+    const marker = createClientUuid(); submittingRef.current = marker;
     setActionErrorMessage(null); setActionNotice(null); setIsSubmittingAction('destroy');
     try {
       const result = await submitDestroy(instance, () => isCurrentAction(context));
@@ -614,7 +619,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   async function performBatchDestroy() {
     if (!session.token || !batchDestroyTarget || submittingRef.current || !batchDestroyTarget.instances.every(canDestroyInstance)) return;
     const target = batchDestroyTarget, context = actionContextRef.current;
-    const marker = crypto.randomUUID(); submittingRef.current = marker;
+    const marker = createClientUuid(); submittingRef.current = marker;
     setIsSubmittingAction('destroy'); setActionErrorMessage(null); setActionNotice(null);
     let accepted = 0, unknown = 0, processed = 0, skipped = target.skipped, storageFailed = false;
     try {
@@ -654,11 +659,12 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   async function exportInstances() {
     if (!session.token || !canReadInstances || !exportTarget || !exportTarget.instances.every(canUseFullInstance) || exportPendingRef.current || includeCredentials && !exportTarget.instances.every(canExportCredentials)) return;
     const context = actionContextRef.current, target = exportTarget;
-    const marker = crypto.randomUUID(); exportPendingRef.current = marker;
+    const marker = createClientUuid(); exportPendingRef.current = marker;
     setExportPending(true); setExportError(null);
     try {
-      const token = session.token;
       const loadExportItem = async (instance: RangeInstance): Promise<RangeExportItem> => {
+        const token = readAdminSession()?.token ?? tokenRef.current;
+        if (!token) throw new Error('会话已失效，请重新登录。');
         const detail = await fetchRangeInstanceDetail(apiBaseUrl, token, instance.id);
         if (!isCurrentAction(context)) return { detail };
         if (detail.readOnly) throw new Error('当前仅可查看实例摘要。');
@@ -1062,7 +1068,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
         </div>
       </section>
 
-      {confirmDestroyTarget ? (
+      {isPageActive && confirmDestroyTarget ? (
         <ConfirmActionDialog
           confirmLabel={confirmDestroyTarget.status === 'destroy_failed' ? '确认重试' : '确认销毁'}
           description={confirmDestroyTarget.status === 'destroy_failed'

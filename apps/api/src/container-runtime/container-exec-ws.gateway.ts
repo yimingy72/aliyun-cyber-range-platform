@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 
+import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import { platformRbacMode } from '../authorization/permission-catalog';
+import { isPlatformAdmin } from '../authorization/platform-access';
+import { PlatformAccessService } from '../authorization/platform-access.service';
 import {
   ensureSelectiveHttpUpgradePolicy,
   isWebSocketUpgradeRequest,
@@ -300,6 +304,7 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
     @Optional() private readonly httpAdapterHost?: HttpAdapterHost,
     @Optional() private readonly persistence?: ContainerHostPoolPersistenceService,
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly platformAccess?: PlatformAccessService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -315,72 +320,91 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
         return;
       }
-      void this.handleUpgrade(req, socket);
+      void this.handleUpgrade(req, socket).catch((error) => {
+        this.logger.warn(
+          `Unhandled container exec WebSocket upgrade error: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        writeHttpRejection(socket, 400, 'Bad Request');
+      });
     });
   }
 
   async handleUpgrade(req: IncomingMessage, socket: Duplex): Promise<void> {
-    const urlStr = req.url ?? '';
-    const match = urlStr.match(WS_PATH_REGEX);
-    if (!match) {
-      writeHttpRejection(socket, 404, 'Not Found');
-      return;
-    }
-    const instanceId = decodeURIComponent(match[1]!);
-
-    // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
-    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    const allowedOrigins = resolveAllowedContainerWsOrigins(req);
-    let originAllowed = false;
-    if (rawOrigin) {
-      try {
-        const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
-        originAllowed = allowedOrigins.has(normalizedOrigin);
-      } catch {
-        originAllowed = false;
-      }
-    }
-    if (!originAllowed) {
-      writeHttpRejection(socket, 403, 'Forbidden');
-      return;
-    }
-
-    // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
-    const parsedUrl = new URL(urlStr, 'http://localhost');
-    let token = '';
-    let selectedSubprotocol: string | null = null;
-    if (typeof req.headers['sec-websocket-protocol'] === 'string') {
-      const protocols = req.headers['sec-websocket-protocol']
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      for (const proto of protocols) {
-        if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
-          token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
-          selectedSubprotocol = proto;
-          break;
-        }
-        if (proto.startsWith('cexec-v1.')) {
-          token = proto;
-          selectedSubprotocol = proto;
-          break;
-        }
-      }
-    }
-    if (!token) {
-      token = parsedUrl.searchParams.get('token')?.trim() || '';
-    }
-
-    const wsKey = req.headers['sec-websocket-key'];
-    if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
-      writeHttpRejection(socket, 401, 'Unauthorized');
-      return;
-    }
-
     let upgraded = false;
     let transport: ContainerExecBridgeTransport | null = null;
+    let instanceId = 'unknown';
 
     try {
+      const urlStr = req.url ?? '';
+      const match = urlStr.match(WS_PATH_REGEX);
+      if (!match) {
+        writeHttpRejection(socket, 404, 'Not Found');
+        return;
+      }
+      try {
+        instanceId = decodeURIComponent(match[1]!);
+      } catch {
+        writeHttpRejection(socket, 400, 'Bad Request');
+        return;
+      }
+
+      // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
+      const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const allowedOrigins = resolveAllowedContainerWsOrigins(req);
+      let originAllowed = false;
+      if (rawOrigin) {
+        try {
+          const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
+          originAllowed = allowedOrigins.has(normalizedOrigin);
+        } catch {
+          originAllowed = false;
+        }
+      }
+      if (!originAllowed) {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+
+      // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(urlStr, 'http://localhost');
+      } catch {
+        writeHttpRejection(socket, 400, 'Bad Request');
+        return;
+      }
+      let token = '';
+      let selectedSubprotocol: string | null = null;
+      if (typeof req.headers['sec-websocket-protocol'] === 'string') {
+        const protocols = req.headers['sec-websocket-protocol']
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        for (const proto of protocols) {
+          if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
+            token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
+            selectedSubprotocol = proto;
+            break;
+          }
+          if (proto.startsWith('cexec-v1.')) {
+            token = proto;
+            selectedSubprotocol = proto;
+            break;
+          }
+        }
+      }
+      if (!token) {
+        token = parsedUrl.searchParams.get('token')?.trim() || '';
+      }
+
+      const wsKey = req.headers['sec-websocket-key'];
+      if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
+        writeHttpRejection(socket, 401, 'Unauthorized');
+        return;
+      }
+
       // 3. Pre-validate signature, structure, and expiration BEFORE 101.
       const decoded = this.execTerminal.inspectTokenUnconsumed(token);
       if (decoded.instanceId !== instanceId) {
@@ -422,21 +446,148 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
 
         let authorizedUserId: string | null = null;
-        if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
-          authorizedUserId = lease.ownerUserId;
-        } else if (this.prisma?.platformUser?.findUnique) {
+        let isEffectiveAdmin = false;
+        if (this.prisma?.platformUser?.findUnique) {
           const actor = await this.prisma.platformUser
             .findUnique({
               where: { id: decoded.userId },
-              select: { id: true, role: true, isPlatformManager: true },
+              include: accountAccessInclude,
             })
             .catch(() => null);
-          if (actor && (actor.role === 'admin' || actor.isPlatformManager === true)) {
-            authorizedUserId = actor.id;
+          const lifecycleIssue =
+            actor && (actor as { lifecycleType?: string | null }).lifecycleType
+              ? accountAccessIssue(actor as Parameters<typeof accountAccessIssue>[0])
+              : null;
+          const isActive =
+            Boolean(actor) &&
+            !actor!.accountDeletedAt &&
+            (actor!.status === undefined || actor!.status === 'active') &&
+            !(Array.isArray(actor!.accessBlockReasons) && actor!.accessBlockReasons.length > 0) &&
+            !lifecycleIssue;
+          if (!isActive) {
+            return { ok: false as const, status: 403, text: 'Forbidden' };
           }
+          const mode = platformRbacMode();
+          if (mode === 'off') {
+            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
+          } else if (this.platformAccess) {
+            isEffectiveAdmin = await this.platformAccess.platformAdmin({
+              id: actor!.id,
+              role: actor!.role === 'admin' ? 'admin' : 'user',
+              isPlatformManager: actor!.isPlatformManager === true,
+            });
+          } else if (mode === 'enforce') {
+            if (typeof this.prisma.userRoleAssignment?.findMany === 'function') {
+              const [rows, overrides] = await Promise.all([
+                this.prisma.userRoleAssignment.findMany({
+                  where: { userId: actor!.id },
+                  include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
+                }),
+                typeof this.prisma.userPermissionOverride?.findMany === 'function'
+                  ? this.prisma.userPermissionOverride.findMany({
+                      where: { userId: actor!.id },
+                      include: { user: { select: { status: true } } },
+                    })
+                  : Promise.resolve([]),
+              ]);
+              const grants = [
+                ...rows.map((row) => ({
+                  id: row.id,
+                  userId: row.userId,
+                  roleKey: row.role.key,
+                  permissions: row.role.permissions.map((p) => p.permission),
+                  scopeType: row.scopeType,
+                  scopeId: row.scopeId,
+                  status: row.status,
+                  userStatus: row.user.status,
+                })),
+                ...overrides.map((row) => ({
+                  id: `override:${row.id}`,
+                  userId: row.userId,
+                  roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
+                  permissions: [row.permission],
+                  scopeType: row.scopeType,
+                  scopeId: row.scopeId,
+                  status: 'active' as const,
+                  userStatus: row.user.status,
+                  overrideEffect: row.effect,
+                })),
+              ];
+              isEffectiveAdmin = isPlatformAdmin(grants, actor!.id, false, 'enforce');
+            } else {
+              isEffectiveAdmin = false;
+            }
+          } else {
+            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
+          }
+          if ((lease.ownerUserId && lease.ownerUserId === decoded.userId) || isEffectiveAdmin) {
+            authorizedUserId = actor!.id;
+          }
+        } else if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
+          authorizedUserId = lease.ownerUserId;
         }
         if (!authorizedUserId) {
           return { ok: false as const, status: 403, text: 'Forbidden' };
+        }
+
+        // Verify live instance expiry and teaching attempt state before accepting WS upgrade.
+        if (typeof this.prisma?.rangeInstance?.findUnique === 'function') {
+          const instanceRow = await this.prisma.rangeInstance
+            .findUnique({
+              where: { id: lease.instanceId },
+              select: {
+                id: true,
+                status: true,
+                expiresAt: true,
+                teachingAttemptId: true,
+                teachingAttempt: {
+                  select: {
+                    state: true,
+                    deadline: true,
+                    environmentCloseRequestedAt: true,
+                    participant: {
+                      select: {
+                        revokedAt: true,
+                        task: {
+                          select: {
+                            closesAt: true,
+                            class: { select: { expiresAt: true, deletedAt: true } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            })
+            .catch(() => null);
+          if (instanceRow) {
+            const now = Date.now();
+            if (
+              (instanceRow.status && ['destroyed', 'pending_destroy', 'destroying', 'create_failed'].includes(instanceRow.status)) ||
+              (instanceRow.expiresAt && instanceRow.expiresAt.getTime() <= now)
+            ) {
+              return { ok: false as const, status: 403, text: 'Forbidden' };
+            }
+            if (instanceRow.teachingAttemptId && !isEffectiveAdmin) {
+              const attempt = instanceRow.teachingAttempt;
+              const deadline = Math.min(
+                attempt?.deadline?.getTime() ?? Infinity,
+                attempt?.participant?.task?.closesAt?.getTime() ?? Infinity,
+                attempt?.participant?.task?.class?.expiresAt?.getTime() ?? Infinity,
+              );
+              if (
+                !attempt ||
+                attempt.state !== 'in_progress' ||
+                attempt.environmentCloseRequestedAt !== null ||
+                attempt.participant?.revokedAt !== null ||
+                attempt.participant?.task?.class?.deletedAt ||
+                deadline <= now
+              ) {
+                return { ok: false as const, status: 403, text: 'Forbidden' };
+              }
+            }
+          }
         }
 
         // 5. Verify Docker host client exists (hydrating from DB for cross-process worker deployments) and atomically consume single-use JTI BEFORE 101.

@@ -43,7 +43,10 @@ import { isOpenStackIdentifier } from '../admin/openstack-types';
 import type { SystemCloudAccountContext } from '../admin/system-config.service';
 import { renderTencentRangeVariables } from './renderers/tencent-cloud-range-renderer';
 import type { CompiledContainerNode } from '@aliyun-cyber-range/scenario-runtime';
-import { resolveRegistryPullHost } from '../container-runtime/registry-endpoint';
+import {
+  resolveRegistryPullHost,
+  rewritePrivateRegistryImageRef,
+} from '../container-runtime/registry-endpoint';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { selectTencentHostInstanceTypes, assertTencentImagesAvailable } from './tencent-cloud-zone-instance-scheduler';
 import {
@@ -485,7 +488,25 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
 
   private readCompiledContainers(compiledProvisionSpec?: Record<string, unknown> | null): CompiledContainerNode[] {
     const raw = compiledProvisionSpec?.containers;
-    return Array.isArray(raw) ? (raw as CompiledContainerNode[]) : [];
+    if (!Array.isArray(raw)) return [];
+    return (raw as Array<CompiledContainerNode & Record<string, unknown>>).map((entry) => {
+      const sanitizedPorts = Array.isArray(entry.ports)
+        ? entry.ports.map((p) => ({
+            containerPort: p.containerPort,
+            ...(p.protocol ? { protocol: p.protocol } : {}),
+          }))
+        : undefined;
+      return {
+        ...entry,
+        ...(sanitizedPorts ? { ports: sanitizedPorts } : {}),
+        bindMounts: undefined,
+        devices: undefined,
+        hostNetwork: undefined,
+        hostPid: undefined,
+        hostIpc: undefined,
+        capabilitiesDrop: undefined,
+      } as CompiledContainerNode;
+    });
   }
 
   async renderSingleInstanceWorkspace(input: {
@@ -565,6 +586,88 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           stderrExcerpt: command.stderr,
         };
       });
+      const compiledContainers = this.readCompiledContainers(input.compiledProvisionSpec);
+      const containerCloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
+      const containerRegistryPullHost =
+        ((input.runtimeConfig as { providerConfig?: { containerRegistry?: { pullHost?: string } } } | undefined)
+          ?.providerConfig?.containerRegistry?.pullHost?.trim()) ||
+        resolveRegistryPullHost();
+      const buildContainerFingerprint = (spec: {
+        nodeKey?: unknown;
+        zoneKey?: unknown;
+        fixedIp?: unknown;
+        image?: unknown;
+        cpuLimit?: unknown;
+        memoryLimitMb?: unknown;
+        diskQuotaGb?: unknown;
+        privileged?: unknown;
+        capabilitiesAdd?: unknown;
+        command?: unknown;
+        entrypoint?: unknown;
+        env?: unknown;
+        ports?: unknown;
+        externalAccess?: unknown;
+        publicAccess?: unknown;
+      }): string => {
+        const normalizedImage =
+          typeof spec.image === 'string' && spec.image.trim()
+            ? rewritePrivateRegistryImageRef(spec.image.trim(), { pullHost: containerRegistryPullHost })
+            : '';
+        const caps = Array.isArray(spec.capabilitiesAdd)
+          ? [...spec.capabilitiesAdd.map((c) => String(c).trim()).filter(Boolean)].sort()
+          : [];
+        const envEntries =
+          spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)
+            ? Object.entries(spec.env as Record<string, unknown>)
+                .map(([k, v]) => [k, String(v ?? '')] as const)
+                .sort(([a], [b]) => a.localeCompare(b))
+            : [];
+        const ports = Array.isArray(spec.ports)
+          ? spec.ports
+              .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+              .map((p) => ({
+                containerPort: Number(p.containerPort ?? 0),
+                protocol: String(p.protocol ?? 'tcp').toLowerCase(),
+              }))
+              .sort((a, b) => a.containerPort - b.containerPort || a.protocol.localeCompare(b.protocol))
+          : [];
+        const ext =
+          spec.externalAccess && typeof spec.externalAccess === 'object'
+            ? (spec.externalAccess as Record<string, unknown>)
+            : undefined;
+        const pub =
+          spec.publicAccess && typeof spec.publicAccess === 'object'
+            ? (spec.publicAccess as Record<string, unknown>)
+            : undefined;
+        let externalSig: { mode: string; targetPort: number } | null = null;
+        if (ext?.mode === 'http_proxy') {
+          externalSig = { mode: 'http_proxy', targetPort: Number(ext.targetPort ?? ports[0]?.containerPort ?? 80) };
+        } else if (pub?.mode === 'http_proxy') {
+          externalSig = {
+            mode: 'http_proxy',
+            targetPort: Number(pub.containerPort ?? ports[0]?.containerPort ?? 80),
+          };
+        }
+        const canonical = {
+          nodeKey: String(spec.nodeKey ?? ''),
+          zoneKey: String(spec.zoneKey ?? ''),
+          fixedIp: String(spec.fixedIp ?? ''),
+          image: normalizedImage,
+          cpuLimit: Number(spec.cpuLimit ?? 1),
+          memoryLimitMb: Number(spec.memoryLimitMb ?? 512),
+          diskQuotaGb: spec.diskQuotaGb !== undefined && spec.diskQuotaGb !== null ? Number(spec.diskQuotaGb) : null,
+          privileged: spec.privileged === true,
+          capabilitiesAdd: caps,
+          command: Array.isArray(spec.command) ? spec.command.map((v) => String(v)) : null,
+          entrypoint: Array.isArray(spec.entrypoint) ? spec.entrypoint.map((v) => String(v)) : null,
+          env: envEntries,
+          ports,
+          externalAccess: externalSig,
+        };
+        return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+      };
+      let shouldDeployContainers = compiledContainers.length > 0;
+      let preApplyContainersCleaned = false;
       await runProvisionStep(input.reportStep, 'tofu_apply', async () => {
         let planned = await this.runner.showPlan({ workspaceDir: workspace.workspaceDir,
           signal: input.signal, env: workspace.runnerEnv, planFilePath: workspace.planFilePath });
@@ -623,6 +726,108 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
                   knownResourceSummary: { ...input.knownResourceSummary!, ...preparedInventory, executionContext: input.knownResourceSummary!.executionContext } });
               }
               for (const host of added) assertCloudReleaseDeadlineCanCreate(deadlines[host.key]);
+            }
+          }
+        }
+        if (
+          input.runtimeConfig?.provider === 'openstack' &&
+          input.preserveWorkspaceState === true &&
+          this.containerPersistence &&
+          containerCloudWorkspaceId
+        ) {
+          const existingLeases = (
+            await this.containerPersistence
+              .listLeases(containerCloudWorkspaceId, { includeReleased: false })
+              .catch(() => [])
+          ).filter((l) => l.instanceId === input.rangeInstanceId && l.leaseKind === 'range_hybrid');
+
+          if (existingLeases.length > 0) {
+            const desiredSignature = compiledContainers
+              .map((c) => {
+                const extra = c as CompiledContainerNode & {
+                  publicAccess?: OpenStackContainerNodeSpec['publicAccess'];
+                };
+                return buildContainerFingerprint({
+                  nodeKey: c.key,
+                  zoneKey: c.zoneKey,
+                  fixedIp: c.fixedIp,
+                  image: c.image,
+                  cpuLimit: c.cpuLimit,
+                  memoryLimitMb: c.memoryLimitMb,
+                  diskQuotaGb: c.diskQuotaGb,
+                  privileged: c.privileged,
+                  capabilitiesAdd: c.capabilitiesAdd,
+                  command: c.command,
+                  entrypoint: c.entrypoint,
+                  env: c.env,
+                  ports: c.ports,
+                  publicAccess: extra.publicAccess,
+                });
+              })
+              .sort()
+              .join(';');
+            const existingSignature = existingLeases
+              .flatMap((l) =>
+                Array.isArray(l.deploymentDetails.deployments)
+                  ? (l.deploymentDetails.deployments as Array<Record<string, unknown>>)
+                  : [],
+              )
+              .map((d) =>
+                typeof d.specFingerprint === 'string' && d.specFingerprint.trim()
+                  ? d.specFingerprint.trim()
+                  : buildContainerFingerprint(d),
+              )
+              .sort()
+              .join(';');
+
+            if (compiledContainers.length > 0 && existingSignature && existingSignature === desiredSignature) {
+              // Container topology is unchanged during range update; reuse existing active leases without touching container hosts.
+              shouldDeployContainers = false;
+            } else {
+              // Container topology changed or all containers were removed during update:
+              // detach Neutron container_host_ports and release old container leases BEFORE `tofu apply`
+              // while preserving VM/DNAT port mappings (`preserveVmPortMappings: true`).
+              if (typeof this.containerPersistence.hydrateLeaseIntoPool === 'function') {
+                await this.containerPersistence
+                  .hydrateLeaseIntoPool(containerCloudWorkspaceId, input.rangeInstanceId)
+                  .catch(() => false);
+              }
+              const hosts =
+                typeof this.containerPersistence.listHostNodes === 'function'
+                  ? await this.containerPersistence.listHostNodes(containerCloudWorkspaceId).catch(() => [])
+                  : [];
+              const leasedHosts = hosts.filter(
+                (h) =>
+                  h.leasedRangeInstanceId === input.rangeInstanceId ||
+                  existingLeases.some((l) => l.hostKey === h.hostKey),
+              );
+              const preApplyResources = leasedHosts.flatMap((h) => [
+                ...h.attachedPortIds.map((portId) => ({
+                  type: 'openstack_port',
+                  id: portId,
+                  containerPortKind: 'container_host_port',
+                  containerHostPoolId: h.poolId,
+                  attachedInstanceId: h.novaServerId,
+                })),
+                {
+                  type: 'openstack_server',
+                  id: h.novaServerId,
+                  containerPortKind: null,
+                  containerHostPoolId: h.poolId,
+                  attachedInstanceId: null,
+                },
+              ]);
+              await this.containerPersistence.cleanupRangeContainers({
+                rangeInstanceId: input.rangeInstanceId,
+                cloudWorkspaceId: containerCloudWorkspaceId,
+                account: input.runtimeConfig as unknown as Parameters<
+                  ContainerHostPoolPersistenceService['cleanupRangeContainers']
+                >[0]['account'],
+                preserveVmPortMappings: true,
+                resources: preApplyResources,
+              });
+              preApplyContainersCleaned = true;
+              shouldDeployContainers = compiledContainers.length > 0;
             }
           }
         }
@@ -748,128 +953,216 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
 
       // Deploy OpenStack hybrid container workloads onto dedicated container host(s) after OpenTofu creates
       // Neutron networks, reserved container IPAM ports, and no-fixed-IP container_host_ports.
-      const compiledContainers = this.readCompiledContainers(input.compiledProvisionSpec);
       if (
         input.runtimeConfig?.provider === 'openstack' &&
         compiledContainers.length > 0 &&
-        this.containerPool
+        this.containerPool &&
+        shouldDeployContainers
       ) {
+        const cloudWorkspaceId = containerCloudWorkspaceId;
         const rawHostPorts = readOutputValue(outputs.container_host_ports) ?? {};
         const reservedPortIdsMap = readOutputValue(outputs.reserved_port_ids) ?? {};
         const flavorTiers = this.resolveContainerHostFlavorTiers();
         const zoneCidrByKey = new Map((plan?.networkZones ?? []).map((z) => [z.key, z.cidr]));
-        const containerNodeSpecs: OpenStackContainerNodeSpec[] = compiledContainers.map((c) => ({
-          nodeKey: c.key,
-          name: c.name,
-          image: c.image,
-          zoneKey: c.zoneKey,
-          subnetCidr: zoneCidrByKey.get(c.zoneKey) ?? '10.20.1.0/24',
-          fixedIp: c.fixedIp,
-          ports: c.ports,
-          env: c.env,
-          cpuLimit: c.cpuLimit,
-          memoryLimitMb: c.memoryLimitMb,
-          diskQuotaGb: c.diskQuotaGb,
-          privileged: c.privileged,
-          capabilitiesAdd: c.capabilitiesAdd,
-          command: c.command,
-          entrypoint: c.entrypoint,
-        }));
-        const placement = planRangeContainerHostPlacement({
-          rangeInstanceId: input.rangeInstanceId,
-          nodes: containerNodeSpecs,
-          flavorTiers,
-        });
-        const networkZones: OpenStackContainerNetworkZoneSpec[] = (plan?.networkZones ?? []).map((z) => {
-          const subnetId = resourceSummary?.subnet_ids?.[z.key] ?? stateResources?.subnetIds?.[z.key] ?? '';
-          const networkId = resourceSummary?.network_ids?.[z.key] ?? '';
-          const firstHostIp = z.cidr.replace(/\/\d+$/, '').split('.').map(Number);
-          const gateway = firstHostIp.length === 4 ? `${firstHostIp[0]}.${firstHostIp[1]}.${firstHostIp[2]}.${firstHostIp[3] + 1}` : undefined;
+        const containerNodeSpecs: OpenStackContainerNodeSpec[] = compiledContainers.map((c) => {
+          const extra = c as CompiledContainerNode & {
+            publicAccess?: OpenStackContainerNodeSpec['publicAccess'];
+          };
           return {
-            zoneKey: z.key,
-            networkId,
-            subnetId,
-            cidr: z.cidr,
-            gatewayIp: gateway,
+            nodeKey: c.key,
+            name: c.name,
+            image: c.image,
+            zoneKey: c.zoneKey,
+            subnetCidr: zoneCidrByKey.get(c.zoneKey) ?? '10.20.1.0/24',
+            fixedIp: c.fixedIp,
+            ports: c.ports,
+            ...(extra.publicAccess ? { publicAccess: extra.publicAccess } : {}),
+            env: c.env,
+            cpuLimit: c.cpuLimit,
+            memoryLimitMb: c.memoryLimitMb,
+            diskQuotaGb: c.diskQuotaGb,
+            privileged: c.privileged,
+            capabilitiesAdd: c.capabilitiesAdd,
+            command: c.command,
+            entrypoint: c.entrypoint,
           };
         });
-        const slots = placement.hostSlots.map((slot) => {
-          const precreatedHostZonePorts: Record<string, PrecreatedOpenTofuHostZonePort> = {};
-          for (const zp of slot.zonePorts) {
-            const outPort = rawHostPorts[zp.portKey] ?? rawHostPorts[zp.zoneKey];
-            if (!outPort?.port_id) {
-              throw new Error(`OpenTofu output missing container_host_ports entry for "${zp.portKey}".`);
-            }
-            precreatedHostZonePorts[zp.zoneKey] = {
-              zoneKey: zp.zoneKey,
-              networkId: outPort.network_id ?? '',
-              subnetId: outPort.subnet_id ?? '',
-              portId: outPort.port_id,
-              macAddress: outPort.mac_address ?? '',
-              noFixedIp: true,
-              reservedContainerPortIds: zp.nodeKeys
-                .map((nk) => reservedPortIdsMap[nk])
-                .filter((id): id is string => Boolean(id)),
-            };
+
+        // Guard against duplicate leases if pre-apply reconciliation did not run (e.g. non-update callers).
+        if (!preApplyContainersCleaned && input.preserveWorkspaceState === true && this.containerPersistence && cloudWorkspaceId) {
+          const existingLeases = (
+            await this.containerPersistence
+              .listLeases(cloudWorkspaceId, { includeReleased: false })
+              .catch(() => [])
+          ).filter((l) => l.instanceId === input.rangeInstanceId && l.leaseKind === 'range_hybrid');
+          if (existingLeases.length > 0) {
+            shouldDeployContainers = false;
           }
-          return {
-            hostSlotKey: slot.hostSlotKey,
-            flavorTier: {
-              tierKey: slot.flavorTier.tierKey,
-              flavorId: slot.flavorTier.flavorId,
-              flavorName: slot.flavorTier.flavorName,
-            },
-            containerNodes: slot.nodes,
-            precreatedHostZonePorts,
-          };
-        });
+        }
 
-        const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
-        const multiDeployment = await this.containerPool.leaseHostsForRangePlan({
-          rangeInstanceId: input.rangeInstanceId,
-          ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
-          ownerId: input.billingTags?.PlatformUserId || 'platform',
-          networkZones,
-          slots,
-          pullImages: true,
-          // Let ContainerHostPoolService resolve per-workspace Harbor/OCI credentials first,
-          // falling back to env OPENSTACK_REGISTRY_* only when workspace config is absent.
-        });
-
-        if (this.containerPersistence && cloudWorkspaceId) {
-          for (const hostDep of multiDeployment.hostDeployments) {
-            const hostRecord = this.containerPool.getHost(hostDep.hostKey, cloudWorkspaceId);
-            if (hostRecord) {
-              await this.containerPersistence.upsertHostNode(cloudWorkspaceId, hostRecord);
+        if (shouldDeployContainers) {
+          const placement = planRangeContainerHostPlacement({
+            rangeInstanceId: input.rangeInstanceId,
+            nodes: containerNodeSpecs,
+            flavorTiers,
+          });
+          const networkZones: OpenStackContainerNetworkZoneSpec[] = (plan?.networkZones ?? []).map((z) => {
+            const subnetId = resourceSummary?.subnet_ids?.[z.key] ?? stateResources?.subnetIds?.[z.key] ?? '';
+            const networkId = resourceSummary?.network_ids?.[z.key] ?? '';
+            const firstHostIp = z.cidr.replace(/\/\d+$/, '').split('.').map(Number);
+            const gateway = firstHostIp.length === 4 ? `${firstHostIp[0]}.${firstHostIp[1]}.${firstHostIp[2]}.${firstHostIp[3] + 1}` : undefined;
+            return {
+              zoneKey: z.key,
+              networkId,
+              subnetId,
+              cidr: z.cidr,
+              gatewayIp: gateway,
+            };
+          });
+          const slots = placement.hostSlots.map((slot) => {
+            const precreatedHostZonePorts: Record<string, PrecreatedOpenTofuHostZonePort> = {};
+            for (const zp of slot.zonePorts) {
+              const outPort = rawHostPorts[zp.portKey] ?? rawHostPorts[zp.zoneKey];
+              if (!outPort?.port_id) {
+                throw new Error(`OpenTofu output missing container_host_ports entry for "${zp.portKey}".`);
+              }
+              precreatedHostZonePorts[zp.zoneKey] = {
+                zoneKey: zp.zoneKey,
+                networkId: outPort.network_id ?? '',
+                subnetId: outPort.subnet_id ?? '',
+                portId: outPort.port_id,
+                macAddress: outPort.mac_address ?? '',
+                noFixedIp: true,
+                reservedContainerPortIds: zp.nodeKeys
+                  .map((nk) => reservedPortIdsMap[nk])
+                  .filter((id): id is string => Boolean(id)),
+              };
             }
-            const hostReservedPortIds = hostDep.attachedZones.flatMap((z) => z.reservedContainerPortIds);
-            await this.containerPersistence.recordLease({
-              cloudWorkspaceId,
-              hostKey: hostDep.hostKey,
-              leaseKind: 'range_hybrid',
-              instanceId: input.rangeInstanceId,
-              ownerUserId: input.billingTags?.PlatformUserId || null,
-              reservedPortIds: hostReservedPortIds,
-              deploymentDetails: {
-                hostKey: hostDep.hostKey,
-                attachedZones: hostDep.attachedZones.map((z) => ({
-                  zoneKey: z.zoneKey,
-                  portId: z.portId,
-                  linuxInterfaceName: z.linuxInterfaceName,
-                })),
-                deployments: hostDep.containers.map((d) => ({
+            return {
+              hostSlotKey: slot.hostSlotKey,
+              flavorTier: {
+                tierKey: slot.flavorTier.tierKey,
+                flavorId: slot.flavorTier.flavorId,
+                flavorName: slot.flavorTier.flavorName,
+              },
+              containerNodes: slot.nodes,
+              precreatedHostZonePorts,
+            };
+          });
+
+          const multiDeployment = await this.containerPool.leaseHostsForRangePlan({
+            rangeInstanceId: input.rangeInstanceId,
+            ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+            ownerId: input.billingTags?.PlatformUserId || 'platform',
+            networkZones,
+            slots,
+            pullImages: true,
+            // Let ContainerHostPoolService resolve per-workspace Harbor/OCI credentials first,
+            // falling back to env OPENSTACK_REGISTRY_* only when workspace config is absent.
+          });
+
+          if (this.containerPersistence && cloudWorkspaceId) {
+            for (const hostDep of multiDeployment.hostDeployments) {
+              const hostRecord = this.containerPool.getHost(hostDep.hostKey, cloudWorkspaceId);
+              if (hostRecord) {
+                await this.containerPersistence.upsertHostNode(cloudWorkspaceId, hostRecord);
+              }
+              const hostReservedPortIds = hostDep.attachedZones.flatMap((z) => z.reservedContainerPortIds);
+              const totalCpuLimit = hostDep.containers.reduce((sum, d) => sum + (d.spec.cpuLimit ?? 1), 0);
+              const totalMemoryLimitMb = hostDep.containers.reduce((sum, d) => sum + (d.spec.memoryLimitMb ?? 512), 0);
+              const nodeExternalAccess: Record<string, Record<string, unknown>> = {};
+              const serializedDeployments = hostDep.containers.map((d) => {
+                let perNodeExternal: Record<string, unknown> | undefined;
+                if (d.spec.publicAccess?.mode === 'http_proxy') {
+                  const targetPort = d.spec.publicAccess.containerPort ?? d.spec.ports?.[0]?.containerPort ?? 80;
+                  const floatingIp = hostRecord?.managementFloatingIp?.trim();
+                  const useFloatingIp =
+                    Boolean(floatingIp) &&
+                    (this.containerPool!.isExternalPlatformMode?.() === true ||
+                      Boolean(hostRecord?.dockerEndpoint && hostRecord.dockerEndpoint.includes(floatingIp!)));
+                  const hostReachableIp = useFloatingIp ? floatingIp : hostRecord?.managementIp;
+                  const upstreamHost =
+                    d.allocatedProxyPort && hostReachableIp
+                      ? hostReachableIp
+                      : d.fixedIp;
+                  const hostPort = d.allocatedProxyPort ?? targetPort;
+                  if (upstreamHost) {
+                    perNodeExternal = {
+                      nodeKey: d.nodeKey,
+                      mode: 'http_proxy',
+                      targetPort,
+                      hostPort,
+                      upstreamHost,
+                      upstreamUrl: `http://${upstreamHost}:${hostPort}`,
+                    };
+                    nodeExternalAccess[d.nodeKey] = perNodeExternal;
+                  }
+                }
+                const specFingerprint = buildContainerFingerprint({
+                  nodeKey: d.nodeKey,
+                  zoneKey: d.zoneKey,
+                  fixedIp: d.fixedIp,
+                  image: d.spec.image,
+                  cpuLimit: d.spec.cpuLimit,
+                  memoryLimitMb: d.spec.memoryLimitMb,
+                  diskQuotaGb: d.spec.diskQuotaGb,
+                  privileged: d.spec.privileged,
+                  capabilitiesAdd: d.spec.capabilitiesAdd,
+                  command: d.spec.command,
+                  entrypoint: d.spec.entrypoint,
+                  env: d.spec.env,
+                  ports: d.spec.ports,
+                  externalAccess: perNodeExternal,
+                });
+                return {
                   nodeKey: d.nodeKey,
                   zoneKey: d.zoneKey,
                   hostKey: d.hostKey,
                   containerId: d.containerId,
                   containerName: d.containerName,
                   fixedIp: d.fixedIp,
-                  image: d.spec.image,
+                  image: rewritePrivateRegistryImageRef(d.spec.image, { pullHost: containerRegistryPullHost }),
+                  cpuLimit: d.spec.cpuLimit ?? 1,
+                  memoryLimitMb: d.spec.memoryLimitMb ?? 512,
+                  ...(d.spec.diskQuotaGb !== undefined ? { diskQuotaGb: d.spec.diskQuotaGb } : {}),
+                  ...(d.spec.privileged === true ? { privileged: true } : {}),
+                  ...(d.spec.capabilitiesAdd?.length ? { capabilitiesAdd: d.spec.capabilitiesAdd } : {}),
+                  ...(d.spec.command?.length ? { command: d.spec.command } : {}),
+                  ...(d.spec.entrypoint?.length ? { entrypoint: d.spec.entrypoint } : {}),
+                  ...(d.spec.env && Object.keys(d.spec.env).length ? { env: d.spec.env } : {}),
+                  ...(d.spec.ports?.length ? { ports: d.spec.ports } : {}),
+                  specFingerprint,
+                  dockerNetworkName: d.dockerNetworkName,
+                  ...(d.allocatedProxyPort !== undefined ? { allocatedProxyPort: d.allocatedProxyPort } : {}),
+                  ...(perNodeExternal ? { externalAccess: perNodeExternal } : {}),
                   status: d.status,
-                })),
-                containerDnatEndpoints,
-              },
-            });
+                };
+              });
+              const proxyEntries = Object.values(nodeExternalAccess);
+              const topExternalAccess = proxyEntries.length === 1 ? proxyEntries[0] : {};
+              await this.containerPersistence.recordLease({
+                cloudWorkspaceId,
+                hostKey: hostDep.hostKey,
+                leaseKind: 'range_hybrid',
+                instanceId: input.rangeInstanceId,
+                ownerUserId: input.billingTags?.PlatformUserId || null,
+                reservedPortIds: hostReservedPortIds,
+                externalAccess: topExternalAccess,
+                deploymentDetails: {
+                  hostKey: hostDep.hostKey,
+                  cpuLimit: totalCpuLimit,
+                  memoryLimitMb: totalMemoryLimitMb,
+                  attachedZones: hostDep.attachedZones.map((z) => ({
+                    zoneKey: z.zoneKey,
+                    portId: z.portId,
+                    linuxInterfaceName: z.linuxInterfaceName,
+                  })),
+                  deployments: serializedDeployments,
+                  ...(proxyEntries.length > 0 ? { nodeExternalAccess } : {}),
+                  containerDnatEndpoints,
+                },
+              });
+            }
           }
         }
       }
@@ -1041,24 +1334,34 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         // Release OpenStack hybrid range containers, detach hot-attached container_host_ports,
         // and destroy dedicated range container host VMs BEFORE OpenTofu destroys Neutron ports/subnets.
         if (input.runtimeConfig?.provider === 'openstack') {
+          const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
+          if (this.containerPool && this.containerPersistence && cloudWorkspaceId) {
+            const hasInMemory =
+              typeof this.containerPool.listRangeDeployments === 'function' &&
+              this.containerPool.listRangeDeployments(input.rangeInstanceId).length > 0;
+            if (!hasInMemory && typeof this.containerPersistence.hydrateLeaseIntoPool === 'function') {
+              await this.containerPersistence
+                .hydrateLeaseIntoPool(cloudWorkspaceId, input.rangeInstanceId)
+                .catch(() => false);
+            }
+          }
           if (this.containerPool) {
             await this.containerPool.destroyRangeContainers(input.rangeInstanceId).catch(() => undefined);
           }
-          const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
           if (this.containerPersistence && cloudWorkspaceId) {
             const leases = await this.containerPersistence
               .listLeases(cloudWorkspaceId, { includeReleased: false })
               .catch(() => []);
             const rangeLeases = leases.filter((l) => l.instanceId === input.rangeInstanceId);
-            if (rangeLeases.length > 0) {
-              const hosts = await this.containerPersistence
-                .listHostNodes(cloudWorkspaceId)
-                .catch(() => []);
-              const leasedHosts = hosts.filter(
-                (h) =>
-                  h.leasedRangeInstanceId === input.rangeInstanceId ||
-                  rangeLeases.some((l) => l.hostKey === h.hostKey),
-              );
+            const hosts = await this.containerPersistence
+              .listHostNodes(cloudWorkspaceId)
+              .catch(() => []);
+            const leasedHosts = hosts.filter(
+              (h) =>
+                h.leasedRangeInstanceId === input.rangeInstanceId ||
+                rangeLeases.some((l) => l.hostKey === h.hostKey),
+            );
+            if (rangeLeases.length > 0 || leasedHosts.length > 0) {
               const resources = leasedHosts.flatMap((h) => [
                 ...h.attachedPortIds.map((portId) => ({
                   type: 'openstack_port',
@@ -1075,23 +1378,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
                   attachedInstanceId: null,
                 },
               ]);
-              await this.containerPersistence
-                .cleanupRangeContainers({
-                  rangeInstanceId: input.rangeInstanceId,
-                  cloudWorkspaceId,
-                  account: input.runtimeConfig as unknown as Parameters<
-                    ContainerHostPoolPersistenceService['cleanupRangeContainers']
-                  >[0]['account'],
-                  resources,
-                })
-                .catch(() => undefined);
-              for (const h of leasedHosts) {
-                if (this.containerPool) {
-                  await this.containerPersistence.hydrateHostIntoPool(h.hostKey, cloudWorkspaceId);
-                  await this.containerPool.destroyHostByKey(h.hostKey, cloudWorkspaceId).catch(() => undefined);
-                }
-                await this.containerPersistence.markHostDestroyed(cloudWorkspaceId, h.hostKey).catch(() => undefined);
-              }
+              await this.containerPersistence.cleanupRangeContainers({
+                rangeInstanceId: input.rangeInstanceId,
+                cloudWorkspaceId,
+                account: input.runtimeConfig as unknown as Parameters<
+                  ContainerHostPoolPersistenceService['cleanupRangeContainers']
+                >[0]['account'],
+                resources,
+              });
             }
           }
         }

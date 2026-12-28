@@ -370,11 +370,13 @@ else
   OLD_PUBLIC_URL=$(validate_public_url "--old-public-url" "$OLD_PUBLIC_URL")
 fi
 
+OLD_SCHEME=""
 OLD_HOST=""
 OLD_AUTHORITY=""
 OLD_ISSUER=""
 OLD_NOVNC=""
 if [[ -n "$OLD_PUBLIC_URL" ]]; then
+  OLD_SCHEME="${OLD_PUBLIC_URL%%://*}"
   OLD_HOST=$(extract_host_from_url "$OLD_PUBLIC_URL")
   OLD_AUTHORITY=$(extract_authority_from_url "$OLD_PUBLIC_URL")
   OLD_ISSUER="${OLD_PUBLIC_URL}/realms/${REALM}"
@@ -520,6 +522,7 @@ compute_env_updates() {
   NEW_PUBLIC_URL_V="$PUBLIC_URL" \
   OLD_PUBLIC_URL_V="$OLD_PUBLIC_URL" \
   NEW_SCHEME_V="$NEW_SCHEME" \
+  OLD_SCHEME_V="$OLD_SCHEME" \
   NEW_HOST_V="$NEW_HOST" \
   OLD_HOST_V="$OLD_HOST" \
   NEW_AUTHORITY_V="$NEW_AUTHORITY" \
@@ -559,6 +562,7 @@ compute_env_updates() {
       new_url = ENVIRON["NEW_PUBLIC_URL_V"]
       old_url = ENVIRON["OLD_PUBLIC_URL_V"]
       new_scheme = ENVIRON["NEW_SCHEME_V"]
+      old_scheme = ENVIRON["OLD_SCHEME_V"]
       new_host = ENVIRON["NEW_HOST_V"]
       old_host = ENVIRON["OLD_HOST_V"]
       new_auth = ENVIRON["NEW_AUTHORITY_V"]
@@ -626,10 +630,16 @@ compute_env_updates() {
         if (val != "" && old_auth != "") {
           new_val = replace_csv_exact(val, old_auth, new_auth, 0)
         }
+      } else if (key == "CADDY_HTTP_PORT" && val != "") {
+        if (new_scheme == "http") {
+          new_val = (new_port != "" ? new_port : "80")
+        } else if (old_scheme != "" && old_scheme != new_scheme && val != "80") {
+          new_val = "80"
+        }
       } else if (key == "CADDY_HTTPS_PORT" && val != "") {
-        if (new_port != "" && val != new_port) {
-          new_val = new_port
-        } else if (new_port == "" && new_scheme == "https" && val != "443") {
+        if (new_scheme == "https") {
+          new_val = (new_port != "" ? new_port : "443")
+        } else if (old_scheme != "" && old_scheme != new_scheme && val != "443") {
           new_val = "443"
         }
       }

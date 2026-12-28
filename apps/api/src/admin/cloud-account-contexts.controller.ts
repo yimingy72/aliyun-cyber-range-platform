@@ -20,14 +20,27 @@ export class CloudAccountContextsController {
   ) {}
 
   @Get()
-  list(@Req() request: AuthenticatedPlatformRequest, @Query('includeInactive') includeInactive?: string) {
+  async list(@Req() request: AuthenticatedPlatformRequest, @Query('includeInactive') includeInactive?: string) {
     if (includeInactive !== undefined && !['true', 'false'].includes(includeInactive)) {
       throw new BadRequestException('includeInactive 必须为 true 或 false。');
     }
-    if (includeInactive === 'true' && request.adminUser?.role !== 'admin') {
+    const isAdmin =
+      request.adminUser?.isPlatformManager === true ||
+      Boolean(request.adminUser?.permissions?.includes('platform.settings.manage'));
+    if (includeInactive === 'true' && !isAdmin && request.adminUser?.role !== 'admin') {
       throw new ForbiddenException('仅管理员可查看未启用的云账号。');
     }
-    return this.cloudAccountContextsService.list({ includeInactive: includeInactive === 'true' });
+    const contexts = await this.cloudAccountContextsService.list({ includeInactive: includeInactive === 'true' });
+    if (isAdmin) {
+      return contexts;
+    }
+    return contexts.map((ctx) => ({
+      ...ctx,
+      accountUid: '',
+      imageImportBucket: '',
+      providerConfig: null,
+      lastError: null,
+    }));
   }
 
   @Post()

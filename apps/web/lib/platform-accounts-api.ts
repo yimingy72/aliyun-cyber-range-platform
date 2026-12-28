@@ -205,9 +205,6 @@ export function fetchPermissionCatalog(base: string, token: string, signal?: Abo
     ...item, label: item.label.replace('同空间公开', '已公开的').replace('固定空间的', '授权范围内的').replace('授权空间内', '授权范围内'),
   })));
 }
-export function fetchRoleAssignments(base: string, token: string, signal?: AbortSignal) {
-  return request<AccountAssignment[]>(base, token, 'authorization/assignments', {}, signal);
-}
 export function fetchRoleImpact(base: string, token: string, id: string, page = 1, signal?: AbortSignal) {
   return request<PageResult<RoleImpact> & { revision: number }>(base, token, `authorization/roles/${encodeURIComponent(id)}/impact?page=${page}&pageSize=20`, {}, signal);
 }

@@ -1,4 +1,7 @@
 import type { RangeInstanceRecord, ProvisionJobRecord } from "../src/admin/admin.repository";
+import { clearOpenStackTokenCache } from '../src/admin/openstack-client';
+import { buildOpenStackAccountUid } from '../src/admin/openstack-types';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import {
   AliyunEcsResourceClient,
   type AliyunEcsInstanceResource,
@@ -436,5 +439,72 @@ describe('Aliyun ECS disk reconciliation query contract', () => {
     const client=new AliyunEcsResourceClient({} as any);
     jest.spyOn(client as any,'performRequest').mockResolvedValue({TotalCount:1,Instances:{Instance:[{InstanceId:'i-owned',BlockDeviceMappings:{BlockDeviceMapping:[{DiskId:'d-unproven'}]}}]}});
     expect((await client.describeInstances(credentials,['i-owned']))[0].diskIds).toEqual([]);
+  });
+});
+
+describe('#2 PlatformResourceReconciliationService OpenStack support', () => {
+  const AUTH_URL = 'https://keystone.review.local:5000/v3';
+  const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
+  const ACCOUNT_UID = buildOpenStackAccountUid(AUTH_URL, PROJECT_ID);
+  const OS_SCOPE = { cloudWorkspaceId: 'ws-os-review', provider: 'openstack' as const, accountUid: ACCOUNT_UID };
+  const providerConfig = { authUrl: AUTH_URL, authType: 'application_credential' as const, projectId: PROJECT_ID };
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => clearOpenStackTokenCache());
+  afterEach(() => { globalThis.fetch = originalFetch; jest.restoreAllMocks(); });
+
+  it('blocks OpenStack credentials from Aliyun APIs, reconciles Nova metadata, skips protected container hosts, and safely skips missing config / Nova 503', async () => {
+    const fetchMock = jest.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const client = new AliyunEcsResourceClient({} as any);
+    const osCreds = { provider: 'openstack' as const, accessKeyId: 'ak', accessKeySecret: 'sk', regionId: 'RegionOne', accountUid: ACCOUNT_UID, accountUidResolved: true, cloudAccountContextId: 'ctx-1', providerConfig };
+    await expect(client.listPlatformManagedInstances(osCreds)).rejects.toThrow('openstack credentials cannot be sent to the Aliyun resource API');
+    await expect(client.tagResources({ credentials: osCreds, resourceType: 'disk', resourceIds: ['vol-1'], tags: { a: 'b' } })).rejects.toThrow('openstack credentials cannot be sent to the Aliyun resource API');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await runInCloudWorkspace(OS_SCOPE, async () => {
+      const repo = createMemoryAdminRepository();
+      const aligned = '22222222-2222-4222-8222-222222222201';
+      const missingTag = '22222222-2222-4222-8222-222222222202';
+      const orphan = '22222222-2222-4222-8222-222222222203';
+      const zombie = '22222222-2222-4222-8222-222222222204';
+      const warmHost = '22222222-2222-4222-8222-222222222205';
+
+      const running = await repo.createRangeInstance({ name: 'ok', status: 'running', cloudProvider: 'openstack', ownerUserId: 'u1', resourceSummary: { mode: 'opentofu', hostIds: { web: aligned }, executionContext: { provider: 'openstack', cloudAccountContextId: 'ctx-1', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } } });
+      const okJob = await repo.createProvisionJob({ rangeInstanceId: running.id, jobType: 'create', triggeredBy: 'u1' });
+      await repo.updateProvisionJob(okJob.id, { status: 'succeeded' });
+      await repo.updateRangeInstance(running.id, { lastJobId: okJob.id });
+      const destroyed = await repo.createRangeInstance({ name: 'dead', status: 'destroyed', cloudProvider: 'openstack', ownerUserId: 'u1', resourceSummary: { mode: 'opentofu', hostIds: { db: zombie }, executionContext: { provider: 'openstack', cloudAccountContextId: 'ctx-1', cloudAccountUid: ACCOUNT_UID, regionId: 'RegionOne', zoneId: 'nova' } } });
+
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/auth/tokens')) return new Response(JSON.stringify({ token: { expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: PROJECT_ID }, catalog: [{ type: 'compute', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'https://nova.review.local:8774/v2.1' }] }] } }), { status: 201, headers: { 'x-subject-token': 't', 'content-type': 'application/json' } });
+        return new Response(JSON.stringify({ servers: [
+          { id: aligned, name: 'a', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: running.id, PlatformUserId: 'u1' } },
+          { id: missingTag, name: 'm', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', PlatformManaged: 'true' } },
+          { id: orphan, name: 'o', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: 'none' } },
+          { id: zombie, name: 'z', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', RangeInstanceId: destroyed.id, PlatformUserId: 'u1' } },
+          { id: warmHost, name: 'w', status: 'ACTIVE', addresses: {}, metadata: { CreatedBy: 'cyber-range-platform', ContainerHostPoolId: 'pool-1', ContainerHostPoolState: 'idle' } },
+          { id: '22222222-2222-4222-8222-222222222299', name: 'ext', status: 'ACTIVE', addresses: {}, metadata: { team: 'other' } },
+        ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch;
+
+      const ecsClient = { getDefaultCredentials: jest.fn().mockResolvedValue(osCreds), listPlatformManagedInstances: jest.fn(), tagResources: jest.fn() };
+      const upsertSpy = jest.spyOn(repo, 'upsertCloudResourceDrift');
+      const resolveSpy = jest.spyOn(repo, 'resolveCloudResourceDrift');
+      const result = await new PlatformResourceReconciliationService(repo, ecsClient as any).reconcile(new Date(Date.now() + 1000));
+      expect(result).toEqual({ recovered: 0, drifts: 3, skipped: false });
+      expect(resolveSpy).toHaveBeenCalledWith(expect.objectContaining({ cloudProvider: 'openstack', cloudResourceId: aligned }));
+      const drifted = upsertSpy.mock.calls.map((c) => c[0].cloudResourceId);
+      expect(drifted).toEqual(expect.arrayContaining([missingTag, orphan, zombie]));
+      expect(drifted).not.toContain(warmHost);
+
+      // Missing providerConfig & Nova 503 safely skip
+      await expect(new PlatformResourceReconciliationService(repo, { getDefaultCredentials: jest.fn().mockResolvedValue({ ...osCreds, providerConfig: null }), listPlatformManagedInstances: jest.fn() } as any).reconcile()).resolves.toEqual({ recovered: 0, drifts: 0, skipped: true });
+      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => String(input).endsWith('/auth/tokens')
+        ? new Response(JSON.stringify({ token: { expires_at: new Date(Date.now() + 3600_000).toISOString(), project: { id: PROJECT_ID }, catalog: [{ type: 'compute', endpoints: [{ interface: 'public', region_id: 'RegionOne', url: 'https://nova.review.local:8774/v2.1' }] }] } }), { status: 201, headers: { 'x-subject-token': 't', 'content-type': 'application/json' } })
+        : new Response('Down', { status: 503 })) as typeof fetch;
+      await expect(new PlatformResourceReconciliationService(repo, ecsClient as any).reconcile()).resolves.toEqual({ recovered: 0, drifts: 0, skipped: true });
+    });
   });
 });

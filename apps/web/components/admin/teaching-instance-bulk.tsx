@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useEffect, useRef, useState } from 'react';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
@@ -117,7 +118,7 @@ export function TeachingInstanceBulk({ mode, taskId, classId, actions, request, 
   function toggle(item: Target, checked: boolean) {
     setPicked(previous => {
       const next = new Map(previous);
-      if (checked) next.set(item.key, { ...item, requestId: crypto.randomUUID() }); else next.delete(item.key);
+      if (checked) next.set(item.key, { ...item, requestId: createClientUuid() }); else next.delete(item.key);
       return next;
     });
   }
@@ -135,7 +136,7 @@ export function TeachingInstanceBulk({ mode, taskId, classId, actions, request, 
         const target = { kind: 'single' as const, id: item.instanceId, classTiming: true as const };
         try {
           const base = resolveAdminApiBaseUrl();
-          const operation = { idempotencyKey: crypto.randomUUID() };
+          const operation = { idempotencyKey: createClientUuid() };
           if (action === 'cancel_schedule') {
             const view = await fetchInstancePower(base, token, target, controller.signal);
             const schedule = view.instances.find(row => row.id === item.instanceId)?.powerControl?.schedule;

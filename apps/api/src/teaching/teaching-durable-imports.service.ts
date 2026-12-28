@@ -360,7 +360,7 @@ export class TeachingDurableImportsService {
         operationId: row.identityOperationId, stage: op?.stage ?? null, updatedAt: op?.updatedAt ?? batch.createdAt,
         credentialAvailable, credentialState, credentialRecipient: actor(recipientId(delivery)), deliveryOperationId: delivery?.id ?? null, passwordSetAt: delivery?.passwordSetAt ?? null, credentialExpiresAt: null, accountState: user ? !admin && !user.classEnrollments.some(enrollment => enrollment.classId === target.id) ? 'out_of_class' : accountAccessIssue(user) ?? 'active' : null,
         allowedActions: { retry: Boolean(createAllowed && op && retryable(op)), reconcile: Boolean(op && admin && op.state === 'identity_unconfirmed' && !leased(op)),
-          renewCredential: Boolean(createAllowed && op && renewable(op)), resetPassword: Boolean(resetAllowed && op?.state === 'completed' && user && !ordinaryLearnerIssue(user) && !accountAccessIssue(user) && user.classEnrollments[0]?.classId === target.id) },
+          renewCredential: Boolean(createAllowed && op && renewable(op)), resetPassword: Boolean(resetAllowed && op?.state === 'completed' && user && !ordinaryLearnerIssue(user) && !accountAccessIssue(user) && user.classEnrollments.some(enrollment => enrollment.classId === target.id && !enrollment.removedAt && !enrollment.legacyReviewRequired && !enrollment.class.deletedAt)) },
         reconciliation: op && admin && op.state === 'identity_unconfirmed' ? { username: (op.requestData as OperationData).technicalUsername, subject: op.externalSubject, issuer: op.issuer } : null };
     });
     const valid = Boolean(target.expiresAt && new Date(target.expiresAt) > new Date() && !target.deletedAt);

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRow } from '@/components/ui/table';
 import { createAdminHeaders, isVncProxySessionEndpoint, readJson, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
+import { readAdminSession } from '@/lib/admin-auth-storage';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { allowedTheoryPermission, directoryCachePrefix, readTheoryDirectory } from '@/lib/theory-directory-read';
 import { adminMinuteFormatter } from '@/lib/admin-screen';
@@ -41,15 +42,18 @@ export type PageData<T> = { items: T[]; total: number; page: number; pageSize: n
 
 export function useTheoryRequest(learner = false) {
   const { session, workspace, source, profile, writableWorkspace } = useTeachingWorkspaceScope();
-  const token = session.token;
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
+  const sessionKey = session.token ? `${session.profile?.id ?? ''}:${session.sessionGeneration ?? 0}` : '';
   const workspaceId = learner ? null : workspace?.id;
   const cache = useAdminScreenCache();
   const request = useCallback(
     async <T,>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> => {
-      if (!token) throw new Error('登录状态已失效。');
+      const activeToken = readAdminSession()?.token ?? tokenRef.current;
+      if (!activeToken) throw new Error('登录状态已失效。');
       const baseUrl = resolveAdminApiBaseUrl();
-      if (method === 'GET' && body === undefined) return readTheoryDirectory<T>(baseUrl, token, workspaceId ?? null, path, signal);
-      const headers = new Headers(createAdminHeaders(token, workspaceId ?? null));
+      if (method === 'GET' && body === undefined) return readTheoryDirectory<T>(baseUrl, activeToken, workspaceId ?? null, path, signal);
+      const headers = new Headers(createAdminHeaders(activeToken, workspaceId ?? null));
       if (body instanceof FormData) headers.delete('Content-Type');
       const isProxySessionEndpoint = isVncProxySessionEndpoint(path);
       const effectiveBaseUrl = isProxySessionEndpoint ? resolveSameOriginProxyApiBaseUrl(baseUrl) : baseUrl;
@@ -65,15 +69,17 @@ export function useTheoryRequest(learner = false) {
         if (response.status === 204) return undefined as T;
         return await readJson<T>(response);
       } finally {
-        if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, token, directoryCachePrefix[learner ? 'learning' : 'teaching']);
+        const latestToken = readAdminSession()?.token ?? tokenRef.current ?? activeToken;
+        if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, latestToken, directoryCachePrefix[learner ? 'learning' : 'teaching']);
       }
     },
-    [token, workspaceId, source, learner, cache],
+    [sessionKey, workspaceId, source, learner, cache],
   );
   const downloadAttachment = useCallback(async (path: string, name: string, signal?: AbortSignal, method: 'GET' | 'POST' = 'GET') => {
-    if (!token) throw new Error('登录状态已失效。');
+    const activeToken = readAdminSession()?.token ?? tokenRef.current;
+    if (!activeToken) throw new Error('登录状态已失效。');
     const response = await fetch(`${resolveAdminApiBaseUrl()}${path}`, {
-      method, headers: createAdminHeaders(token, workspaceId ?? null), cache: 'no-store', signal,
+      method, headers: createAdminHeaders(activeToken, workspaceId ?? null), cache: 'no-store', signal,
     });
     if (!response.ok) await readJson<never>(response);
     const contents = await response.blob();
@@ -84,7 +90,7 @@ export function useTheoryRequest(learner = false) {
     link.download = name;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [token, workspaceId, source]);
+  }, [sessionKey, workspaceId, source]);
   const allowed = useCallback(
     (permission: string, classId?: string) => allowedTheoryPermission(profile, workspace?.id, permission, classId),
     [profile, workspace?.id],

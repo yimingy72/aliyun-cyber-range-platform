@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { AdminNotice } from './shared/admin-notice';
@@ -136,11 +137,7 @@ function readTemplateView(value: string | null): RangeTemplateView {
 }
 
 function createNewTemplateDraftId() {
-  if (typeof window !== 'undefined' && typeof window.crypto?.randomUUID === 'function') {
-    return window.crypto.randomUUID();
-  }
-
-  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createClientUuid();
 }
 
 function readNodeCount(scenario: Scenario) {
@@ -870,7 +867,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
       if (original) { setActionErrorMessage('当前拓扑有创建请求待核验，请关闭并重新打开此拓扑的创建窗口，继续查询原请求。'); return; }
       const payload = { templateId: launchDraft.templateId, name, expiresAt: new Date(expiresAt).toISOString(),
         ...(launchDraft.usePublishedVersion ? { usePublishedVersion: true } : {}) };
-      request = { fingerprint: launchFingerprint, key: crypto.randomUUID(), payload, templateName: launchDraft.templateName,
+      request = { fingerprint: launchFingerprint, key: createClientUuid(), payload, templateName: launchDraft.templateName,
         quantity, expiresAtInput: launchDraft.expiresAt, accepted: [] };
     }
     if (!request) return;
@@ -1176,7 +1173,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           </>
         }
         initialFocusRef={createNameRef}
-        open={isCreateDialogOpen}
+        open={isPageActive && isCreateDialogOpen}
         pending={isSubmitting}
         title="新建拓扑"
         onOpenChange={(open) => {
@@ -1207,7 +1204,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
           </div>
       </AdminDialog>
 
-      {editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
+      {isPageActive && editingTemplate ? <TemplateMetadataDialog draft={editDraft} onChange={setEditDraft} error={actionErrorMessage}
         returnFocusId={`range-edit-template-menu-${editingTemplateId}`} pending={isSubmitting}
         onClose={closeEditDialog} onSave={() => void handleUpdateTemplate(editingTemplate.id)} /> : null}
 
@@ -1224,7 +1221,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
         title="创建实例"
         confirmLabel="确认创建"
         initialFocusRef={launchNameRef}
-        open={Boolean(launchDraft.templateId)}
+        open={isPageActive && Boolean(launchDraft.templateId)}
         pending={isSubmitting}
         canCreate={canLaunchRange}
         canReplay={canReplayLaunch}
@@ -1248,7 +1245,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
             ? `删除“${getScenarioDisplayName(confirmState.template)}”后不可恢复，需先销毁关联实例。`
             : ''
         }
-        open={confirmState?.type === 'delete'}
+        open={isPageActive && confirmState?.type === 'delete'}
         pending={isSubmitting}
         title="删除拓扑"
         onConfirm={() => confirmState && void handleDeleteTemplate(confirmState.template.id)}

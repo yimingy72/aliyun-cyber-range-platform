@@ -27,7 +27,16 @@ export type OpenStackGlanceHardwareProperties = {
   hw_qemu_guest_agent?: (typeof OPENSTACK_QEMU_GUEST_AGENT_VALUES)[number];
 };
 
-export type OpenStackHardwarePropertiesInput = {
+export type OpenStackGlanceHardwarePropertiesPatch = {
+  hw_disk_bus?: (typeof OPENSTACK_HW_DISK_BUS_VALUES)[number] | null;
+  hw_vif_model?: (typeof OPENSTACK_HW_VIF_MODEL_VALUES)[number] | null;
+  hw_machine_type?: (typeof OPENSTACK_HW_MACHINE_TYPE_VALUES)[number] | null;
+  hw_video_model?: (typeof OPENSTACK_HW_VIDEO_MODEL_VALUES)[number] | null;
+  os_type?: (typeof OPENSTACK_OS_TYPE_VALUES)[number];
+  hw_qemu_guest_agent?: (typeof OPENSTACK_QEMU_GUEST_AGENT_VALUES)[number] | null;
+};
+
+export type OpenStackNonNullHardwarePropertiesInput = {
   compatibilityPreset?: OpenStackCompatibilityPreset;
   osType?: string;
   hwDiskBus?: string;
@@ -35,6 +44,16 @@ export type OpenStackHardwarePropertiesInput = {
   hwMachineType?: string;
   hwVideoModel?: string;
   hwQemuGuestAgent?: string;
+};
+
+export type OpenStackHardwarePropertiesInput = {
+  compatibilityPreset?: OpenStackCompatibilityPreset;
+  osType?: string;
+  hwDiskBus?: string | null;
+  hwVifModel?: string | null;
+  hwMachineType?: string | null;
+  hwVideoModel?: string | null;
+  hwQemuGuestAgent?: string | null;
 };
 
 export const LEGACY_OS_GLANCE_PROPERTIES: Readonly<Pick<
@@ -61,33 +80,58 @@ function assertAllowedProperty<T extends string>(
   return normalized as T;
 }
 
+function assertAllowedNullableProperty<T extends string>(
+  value: string | null | undefined,
+  allowed: readonly T[],
+  fieldName: string,
+): T | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return null;
+  if (!(allowed as readonly string[]).includes(normalized)) {
+    throw new BadRequestException(`无效的 Glance 硬件属性 ${fieldName}：允许值 ${allowed.join(' / ')}。`);
+  }
+  return normalized as T;
+}
+
+export function resolveOpenStackHardwareProperties(
+  input: OpenStackNonNullHardwarePropertiesInput,
+): OpenStackGlanceHardwareProperties;
 export function resolveOpenStackHardwareProperties(
   input: OpenStackHardwarePropertiesInput,
-): OpenStackGlanceHardwareProperties {
-  const result: OpenStackGlanceHardwareProperties = {};
+): OpenStackGlanceHardwarePropertiesPatch;
+export function resolveOpenStackHardwareProperties(
+  input: OpenStackHardwarePropertiesInput,
+): OpenStackGlanceHardwarePropertiesPatch {
+  const result: OpenStackGlanceHardwarePropertiesPatch = {};
   if (input.compatibilityPreset !== undefined) {
     assertAllowedProperty(input.compatibilityPreset, OPENSTACK_COMPATIBILITY_PRESETS, 'compatibilityPreset');
     if (input.compatibilityPreset === 'legacy_os') {
       Object.assign(result, LEGACY_OS_GLANCE_PROPERTIES);
     }
   }
-  const hwDiskBus = assertAllowedProperty(input.hwDiskBus, OPENSTACK_HW_DISK_BUS_VALUES, 'hw_disk_bus');
-  const hwVifModel = assertAllowedProperty(input.hwVifModel, OPENSTACK_HW_VIF_MODEL_VALUES, 'hw_vif_model');
-  const hwMachineType = assertAllowedProperty(input.hwMachineType, OPENSTACK_HW_MACHINE_TYPE_VALUES, 'hw_machine_type');
-  const hwVideoModel = assertAllowedProperty(input.hwVideoModel, OPENSTACK_HW_VIDEO_MODEL_VALUES, 'hw_video_model');
+  const hwDiskBus = assertAllowedNullableProperty(input.hwDiskBus, OPENSTACK_HW_DISK_BUS_VALUES, 'hw_disk_bus');
+  const hwVifModel = assertAllowedNullableProperty(input.hwVifModel, OPENSTACK_HW_VIF_MODEL_VALUES, 'hw_vif_model');
+  const hwMachineType = assertAllowedNullableProperty(
+    input.hwMachineType,
+    OPENSTACK_HW_MACHINE_TYPE_VALUES,
+    'hw_machine_type',
+  );
+  const hwVideoModel = assertAllowedNullableProperty(input.hwVideoModel, OPENSTACK_HW_VIDEO_MODEL_VALUES, 'hw_video_model');
   const osType = assertAllowedProperty(input.osType, OPENSTACK_OS_TYPE_VALUES, 'os_type');
-  const hwQemuGuestAgent = assertAllowedProperty(
+  const hwQemuGuestAgent = assertAllowedNullableProperty(
     input.hwQemuGuestAgent,
     OPENSTACK_QEMU_GUEST_AGENT_VALUES,
     'hw_qemu_guest_agent',
   );
 
-  if (hwDiskBus) result.hw_disk_bus = hwDiskBus;
-  if (hwVifModel) result.hw_vif_model = hwVifModel;
-  if (hwMachineType) result.hw_machine_type = hwMachineType;
-  if (hwVideoModel) result.hw_video_model = hwVideoModel;
-  if (osType) result.os_type = osType;
-  if (hwQemuGuestAgent) result.hw_qemu_guest_agent = hwQemuGuestAgent;
+  if (hwDiskBus !== undefined) result.hw_disk_bus = hwDiskBus;
+  if (hwVifModel !== undefined) result.hw_vif_model = hwVifModel;
+  if (hwMachineType !== undefined) result.hw_machine_type = hwMachineType;
+  if (hwVideoModel !== undefined) result.hw_video_model = hwVideoModel;
+  if (osType !== undefined) result.os_type = osType;
+  if (hwQemuGuestAgent !== undefined) result.hw_qemu_guest_agent = hwQemuGuestAgent;
   return result;
 }
 

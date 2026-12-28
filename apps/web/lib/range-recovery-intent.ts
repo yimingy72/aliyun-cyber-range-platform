@@ -1,3 +1,4 @@
+import { createClientUuid } from './client-uuid';
 export type RangeRecoveryTrigger = 'retry' | 'destroy';
 export type RangeRecoveryIntent = { trigger: RangeRecoveryTrigger; key: string };
 export type RangeRecoveryScope = { apiBaseUrl: string; userId: string; workspaceId: string; rangeId: string };
@@ -19,7 +20,7 @@ export function beginRangeRecoveryIntent(scope: RangeRecoveryScope, trigger: Ran
   if (!scope.userId) throw new Error('登录身份尚未确认，请重新登录后操作。');
   const existing = readRangeRecoveryIntent(scope);
   if (existing) return existing;
-  const intent = { trigger, key: crypto.randomUUID() };
+  const intent = { trigger, key: createClientUuid() };
   // Persist before the first write; reload must query the original receipt.
   window.sessionStorage.setItem(storageKey(scope), JSON.stringify(intent));
   return intent;

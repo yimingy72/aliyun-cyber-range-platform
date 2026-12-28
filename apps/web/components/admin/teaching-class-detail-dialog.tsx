@@ -22,7 +22,7 @@ import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
 import { teachingErrorMessage } from './teaching-workspace-scope';
 import { AdminPageHeader } from './shared/admin-page-header';
-import { localDateTime, teachingClassStatus } from './teaching-display';
+import { localDateTime } from './teaching-display';
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { useUnsavedChanges } from './use-unsaved-changes';
 

@@ -1,6 +1,18 @@
 'use client';
 
 import './topology-workbench.css';
+import { createClientUuid } from '@/lib/client-uuid';
+import {
+  cleanupEdgeReferencesAfterDeletion,
+  cleanupNodeReferencesAfterDeletion,
+  createDefaultEcsNode,
+  createDefaultSwitchNode,
+  createNodePosition,
+  isCompleteIpv4,
+  isIpv4InCidr,
+  readDefaultNodeLabel,
+  syncHostNicsWithLinkedSwitch,
+} from './topology-graph-mutations';
 import { AdminNotice, type AdminNoticeTone } from '../shared/admin-notice';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
@@ -24,7 +36,7 @@ import {
   AdminApiError,
   createRangeTemplate,
   fetchOpenStackContainerImages,
-  fetchOpenStackFlavors,
+  fetchWorkspaceOpenStackFlavors,
   fetchRangeTemplateById,
   fetchInstanceTypeAvailability,
   fetchPlatformImages,
@@ -372,34 +384,6 @@ function readViewportFromTemplate(template: RangeTemplate | null, fallbackTempla
     : null;
 }
 
-function parseIpv4ToNumber(value: string) {
-  const octets = value.split('.').map((item) => Number(item));
-
-  if (octets.length !== 4 || octets.some((item) => !Number.isInteger(item) || item < 0 || item > 255)) {
-    return null;
-  }
-
-  return (((octets[0]! << 24) >>> 0) + ((octets[1]! << 16) >>> 0) + ((octets[2]! << 8) >>> 0) + (octets[3] ?? 0)) >>> 0;
-}
-
-function isIpv4InCidr(ip: string, cidr: string) {
-  const [networkIp = '', prefixText = ''] = cidr.split('/');
-  const ipNumber = parseIpv4ToNumber(ip);
-  const networkNumber = parseIpv4ToNumber(networkIp);
-  const prefix = Number(prefixText);
-
-  if (ipNumber === null || networkNumber === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    return false;
-  }
-
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipNumber & mask) === (networkNumber & mask);
-}
-
-function isCompleteIpv4(value: string) {
-  return parseIpv4ToNumber(value) !== null;
-}
-
 function readStoredPosition(
   value: unknown,
   fallbackPosition: { x: number; y: number },
@@ -413,110 +397,6 @@ function readStoredPosition(
   return {
     x: typeof candidate.x === 'number' ? candidate.x : fallbackPosition.x,
     y: typeof candidate.y === 'number' ? candidate.y : fallbackPosition.y,
-  };
-}
-
-function readDefaultNodeLabel(kind: TemplateNode['kind'], ordinal: number) {
-  if (kind === 'router') {
-    return 'Router';
-  }
-
-  if (kind === 'switch') {
-    return `交换机 ${ordinal}`;
-  }
-
-  if (kind === 'container') {
-    return `容器 ${ordinal}`;
-  }
-
-  return `ECS ${ordinal}`;
-}
-
-function createNodePosition(kind: TemplateNode['kind'], ordinal: number) {
-  const slot = Math.max(ordinal - 1, 0);
-  if (kind === 'router') {
-    return { x: 120, y: 180 + slot * 136 };
-  }
-  if (kind === 'switch') {
-    return { x: 360, y: 156 + slot * 150 };
-  }
-  return {
-    x: 620,
-    y: 156 + slot * 136,
-  };
-}
-
-function createDefaultEcsNode(
-  id: string,
-  label: string,
-  zoneKey: string,
-  privateIp: string,
-  exposePublic: boolean,
-  ordinal: number,
-  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
-): EcsTemplateNode {
-  return {
-    id,
-    kind: 'ecs',
-    label,
-    position: createNodePosition('ecs', ordinal),
-    instanceName: label,
-    hostName: `ecs-${ordinal}`,
-    zoneKey,
-    role: 'host',
-    privateIp,
-    customPassword: '',
-    exposePublic,
-    image: '',
-    imageName: '',
-    imageId: '',
-    cpu: 2,
-    memory: 2,
-    description: '',
-    bootPriority: 1,
-    bootWaitSeconds: 0,
-    dnatMappings: [],
-    networkInterfaces: [{ zoneKey, privateIp }],
-    portGroups: [],
-    nics: [
-      {
-        id: `${id}-nic-1`,
-        switchId: '',
-        privateIp,
-        secondaryIps: [],
-        securityGroupRules: [],
-      },
-    ],
-    initScript: '',
-    imageStrategy: {
-      mode: 'fixed',
-    },
-    ...applyEconomyInstanceType({
-      cpu: 2,
-      memory: 2,
-      instanceTypeStrategy: {
-        mode: 'auto',
-        preferredInstanceTypes: [],
-      },
-    }, { provider }),
-  };
-}
-
-function createDefaultSwitchNode(id: string, label: string, zoneKey: string, cidr: string, ordinal: number): SwitchTemplateNode {
-  return {
-    id,
-    kind: 'switch',
-    label,
-    position: createNodePosition('switch', ordinal),
-    zoneKey,
-    cidr,
-    purpose: 'business-zone',
-    description: '',
-    aclRules: [],
-    nat: {
-      snatEnabled: false,
-      dnatMappings: [],
-    },
   };
 }
 
@@ -657,156 +537,6 @@ function filterPhaseOneNodes(nodes: TemplateNode[]): TemplateNode[] {
   return nodes.filter((node) => isPhaseOneNodeKindTypeGuard(node.kind));
 }
 
-function syncHostNicsWithLinkedSwitch(
-  hostNode: EcsTemplateNode,
-  switchNode: SwitchTemplateNode,
-): EcsTemplateNode {
-  const existingNics = hostNode.nics && hostNode.nics.length > 0
-    ? hostNode.nics
-    : [
-        {
-          id: `${hostNode.id}-nic-1`,
-          switchId: '',
-          privateIp: '',
-          secondaryIps: [],
-          securityGroupRules: [],
-        },
-      ];
-
-  if (existingNics.some((nic) => nic.switchId === switchNode.id)) {
-    return existingNics[0]?.switchId === switchNode.id && hostNode.zoneKey !== switchNode.zoneKey
-      ? {
-          ...hostNode,
-          zoneKey: switchNode.zoneKey,
-        }
-      : hostNode;
-  }
-
-  const emptyNicIndex = existingNics.findIndex((nic) => !nic.switchId);
-
-  if (emptyNicIndex >= 0) {
-    return {
-      ...hostNode,
-      ...(emptyNicIndex === 0 ? { zoneKey: switchNode.zoneKey } : {}),
-      nics: existingNics.map((nic, index) =>
-        index === emptyNicIndex
-          ? {
-              ...nic,
-              switchId: switchNode.id,
-            }
-          : nic,
-      ),
-    };
-  }
-
-  return {
-    ...hostNode,
-    nics: [
-      ...existingNics,
-      {
-        id: nextAvailableGraphId(`${hostNode.id}-nic`, existingNics.map((nic) => nic.id)),
-        switchId: switchNode.id,
-        privateIp: '',
-        secondaryIps: [],
-        securityGroupRules: [],
-      },
-    ],
-  };
-}
-
-function cleanupNodeReferencesAfterDeletion(nodes: TemplateNode[], deletedNode: TemplateNode) {
-  return nodes.map((node) => {
-    if (deletedNode.kind === 'switch' && node.kind === 'ecs') {
-      return {
-        ...node,
-        nics: (node.nics ?? []).map((nic) =>
-          nic.switchId === deletedNode.id
-            ? {
-                ...nic,
-                switchId: '',
-              }
-            : nic,
-        ),
-      } satisfies TemplateNode;
-    }
-
-    if (deletedNode.kind === 'switch' && node.kind === 'container') {
-      return node.switchId === deletedNode.id
-        ? ({
-            ...node,
-            switchId: undefined,
-          } satisfies TemplateNode)
-        : node;
-    }
-
-    if ((deletedNode.kind === 'ecs' || deletedNode.kind === 'container') && node.kind === 'switch') {
-      return {
-        ...node,
-        nat: {
-          snatEnabled: node.nat?.snatEnabled ?? false,
-          dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== deletedNode.id),
-        },
-      } satisfies TemplateNode;
-    }
-
-    return node;
-  });
-}
-
-function cleanupEdgeReferencesAfterDeletion(
-  nodes: TemplateNode[],
-  deletedEdge: TemplateEdge,
-) {
-  const sourceNode = nodes.find((node) => node.id === deletedEdge.fromNodeId) ?? null;
-  const targetNode = nodes.find((node) => node.id === deletedEdge.toNodeId) ?? null;
-
-  const switchNode =
-    sourceNode?.kind === 'switch'
-      ? sourceNode
-      : targetNode?.kind === 'switch'
-        ? targetNode
-        : null;
-  const hostNode =
-    sourceNode?.kind === 'ecs'
-      ? sourceNode
-      : targetNode?.kind === 'ecs'
-        ? targetNode
-        : null;
-  const containerNode =
-    sourceNode?.kind === 'container'
-      ? sourceNode
-      : targetNode?.kind === 'container'
-        ? targetNode
-        : null;
-
-  if (!switchNode || (!hostNode && !containerNode)) {
-    return nodes;
-  }
-
-  return nodes.map((node) => {
-    if (hostNode && node.id === hostNode.id && node.kind === 'ecs') {
-      return {
-        ...node,
-        nics: (node.nics ?? []).map((nic) =>
-          nic.switchId === switchNode.id
-            ? {
-                ...nic,
-                switchId: '',
-              }
-            : nic,
-        ),
-      };
-    }
-    if (containerNode && node.id === containerNode.id && node.kind === 'container' && node.switchId === switchNode.id) {
-      return {
-        ...node,
-        switchId: undefined,
-      };
-    }
-    return node;
-  });
-}
-
 function readPublishErrorMessage(error: unknown) {
   if (error instanceof AdminApiError) {
     const details = error.details;
@@ -867,11 +597,7 @@ function templateProvider(template: RangeTemplate | null | undefined, provider?:
 }
 
 function createNewTemplateDraftId() {
-  if (typeof window !== 'undefined' && typeof window.crypto?.randomUUID === 'function') {
-    return window.crypto.randomUUID();
-  }
-
-  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createClientUuid();
 }
 
 function readNewTemplateSession(): NewTemplateDraft {
@@ -1329,19 +1055,21 @@ function TemplateEditorScreenContent({
   );
   const activeCloudContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;
   const activeCloudContextRegion = workspace?.contexts?.find(item => item.id === activeCloudContextId)?.regionId;
+  const sessionTokenRef = useRef(session.token);
+  sessionTokenRef.current = session.token;
+  const sessionKey = session.token ? `${session.profile?.id ?? ''}:${session.sessionGeneration ?? 0}` : '';
   useEffect(() => {
-    if (!session.token || workspace?.provider !== 'openstack') return;
+    const activeToken = sessionTokenRef.current;
+    if (!activeToken || workspace?.provider !== 'openstack') return;
     let live = true;
-    if (activeCloudContextId) {
-      void fetchOpenStackFlavors(apiBaseUrl, session.token, activeCloudContextId, activeCloudContextRegion)
-        .then(items => { if (live) setOpenStackFlavors(items); })
-        .catch(() => undefined);
-    }
-    void fetchOpenStackContainerImages(apiBaseUrl, session.token)
+    void fetchWorkspaceOpenStackFlavors(apiBaseUrl, activeToken, activeCloudContextRegion, workspace?.id ?? undefined)
+      .then(items => { if (live) setOpenStackFlavors(items); })
+      .catch(() => undefined);
+    void fetchOpenStackContainerImages(apiBaseUrl, activeToken)
       .then(res => { if (live) setOpenStackContainerImages(res.items ?? []); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [apiBaseUrl, session.token, workspace?.provider, activeCloudContextId, activeCloudContextRegion]);
+  }, [apiBaseUrl, sessionKey, workspace?.provider, activeCloudContextRegion, workspace?.id]);
   const topologyCacheKey = useMemo(() => readTopologyCacheKey(template, templateId), [template, templateId]);
   const graphSignature = useMemo(() => readGraphSignature(nodes, edges, regions), [edges, nodes, regions]);
   const savedGraphSignature = useMemo(() => {
@@ -1616,7 +1344,8 @@ function TemplateEditorScreenContent({
   }, [providedTemplate, templateId]);
 
   useEffect(() => {
-    if (providedTemplate || !templateId || templateId === 'new' || !session.isReady || !session.token) {
+    const token = sessionTokenRef.current;
+    if (providedTemplate || !templateId || templateId === 'new' || !session.isReady || !token) {
       return;
     }
 
@@ -1624,7 +1353,6 @@ function TemplateEditorScreenContent({
     applyTemplateState(null);
     setLoadError(null);
 
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       try {
@@ -1645,13 +1373,13 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, providedTemplate, session.isReady, session.token, templateId, loadAttempt]);
+  }, [apiBaseUrl, providedTemplate, session.isReady, sessionKey, templateId, loadAttempt]);
 
   useEffect(() => {
     setPlatformImageAssets([]);
-    if (!session.isReady || !session.token || !canReadImages) return;
+    const token = sessionTokenRef.current;
+    if (!session.isReady || !token || !canReadImages) return;
     let isActive = true;
-    const token = session.token;
     queueMicrotask(async () => {
       if (!isActive) return;
       try {
@@ -1672,7 +1400,7 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, session.isReady, session.token, workspace?.id, canReadImages, canReadMineImages]);
+  }, [apiBaseUrl, session.isReady, sessionKey, workspace?.id, canReadImages, canReadMineImages]);
 
   const selectedNode = useMemo(
     () =>
@@ -1691,7 +1419,8 @@ function TemplateEditorScreenContent({
       return;
     }
 
-    if (!session.isReady || !session.token) {
+    const activeToken = sessionTokenRef.current;
+    if (!session.isReady || !activeToken) {
       return;
     }
 
@@ -1707,7 +1436,7 @@ function TemplateEditorScreenContent({
     const requestId = instanceTypeAvailabilityRequestRef.current + 1;
     instanceTypeAvailabilityRequestRef.current = requestId;
 
-    fetchInstanceTypeAvailability(apiBaseUrl, session.token, cpu, memory, selectedEcsNode.platformImageAssetId)
+    fetchInstanceTypeAvailability(apiBaseUrl, activeToken, cpu, memory, selectedEcsNode.platformImageAssetId)
       .then((payload) => {
         if (!isActive || requestId !== instanceTypeAvailabilityRequestRef.current) {
           return;
@@ -1743,7 +1472,7 @@ function TemplateEditorScreenContent({
     return () => {
       isActive = false;
     };
-  }, [apiBaseUrl, selectedEcsNode, session.isReady, session.token, workspace?.id, canEdit]);
+  }, [apiBaseUrl, selectedEcsNode, session.isReady, sessionKey, workspace?.id, canEdit]);
 
   useEffect(() => {
     if (!canEdit || !topologyCacheKey || !template || discardingRef.current) {

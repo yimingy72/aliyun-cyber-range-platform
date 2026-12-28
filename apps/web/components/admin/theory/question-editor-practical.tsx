@@ -1,3 +1,4 @@
+import { createClientUuid } from '@/lib/client-uuid';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -6,10 +7,10 @@ import styles from './content-catalog.module.css';
 
 export type DraftSubquestion = { id: string; prompt: string; points: string; answers: string[] };
 export const blankSubquestion = (): DraftSubquestion => ({
-  id: crypto.randomUUID(),
+  id: createClientUuid(),
   prompt: '',
   points: '10',
-  answers: [`flag{${crypto.randomUUID()}}`],
+  answers: [`flag{${createClientUuid()}}`],
 });
 
 export function PracticalSubquestions({

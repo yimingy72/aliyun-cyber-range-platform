@@ -97,7 +97,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     } }).compile();
     worker = module.get(TheoryAssessmentWorkerService);
     app = module.createNestApplication();
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
 
   beforeEach(async () => scoped(async () => {
@@ -1657,5 +1657,68 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     await request('post', `${learningTask(exam.id)}/attempts/restart`, 'first').send({
       operationId: randomUUID(), attemptId: examRound.id, expectedRevision: examRound.revision,
     }).expect(409);
+  });
+
+  it('D2-P1-3: isolates multi-class deadline triggers, rosters, practice tasks, and per-class expiry across Class A and Class B', async () => {
+    const classATask = await createTask(1);
+    const classAAttempt = (await start(classATask.id, 'first').expect(200)).body;
+    const originalDeadline = classAAttempt.deadline;
+    expect(new Date(originalDeadline).getTime()).toBeGreaterThan(Date.now() + 20 * 60_000);
+
+    // Enrolling `first` into shorter-lived `other-class` (Class B, +10m) and shortening Class B to +2m
+    // MUST NOT truncate `first`'s active exam in Class A (`class`).
+    await scoped(async () => {
+      await db.classEnrollment.create({ data: {
+        id: id('seat-first-class-b'), classId: id('other-class'), userId: id('first'),
+        username: '学员B-first', normalizedUsername: '学员b-first',
+      } });
+      await db.teachingClass.update({ where: { id: id('other-class') }, data: { expiresAt: later(120_000) } });
+      await db.classTeacher.create({ data: { classId: id('other-class'), userId: id('teacher') } });
+    });
+
+    const afterClassBMutation = (await request('get', attemptPath(classAAttempt.id), 'first').expect(200)).body;
+    expect(afterClassBMutation.state).toBe('in_progress');
+    expect(afterClassBMutation.deadline).toBe(originalDeadline);
+
+    // Publishing assessment and practice in Class B MUST include multi-class learner `first`
+    const classBExamDraft = (await request('post', `${teacherApi}/tasks`, 'teacher').send({
+      operationId: randomUUID(), classId: id('other-class'), paperVersionId: id('paper-v1'), title: '班级B考核',
+      opensAt: later(-60_000).toISOString(), closesAt: later(3_600_000).toISOString(), durationMinutes: 30, maxAttempts: 1,
+    }).expect(201)).body;
+    const classBExam = (await request('post', `${taskPath(classBExamDraft.id)}/publish`, 'teacher')
+      .send({ expectedRevision: 1 }).expect(200)).body;
+    expect(classBExam.participantCount).toBe(2); // outsider + first
+
+    const classBPracticeDraft = (await request('post', `${teacherApi}/tasks`, 'teacher').send({
+      operationId: randomUUID(), kind: 'practice', classId: id('other-class'), paperVersionId: id('paper-v1'), title: '班级B练习',
+      opensAt: later(-60_000).toISOString(), closesAt: later(3_600_000).toISOString(),
+    }).expect(201)).body;
+    await request('post', `${taskPath(classBPracticeDraft.id)}/publish`, 'teacher').send({ expectedRevision: 1 }).expect(200);
+
+    // Multi-class learner sees Class B's practice task and can start & keep it running without spontaneous interruption
+    const practiceList = (await request('get', `${learnerApi}/tasks?kind=practice`, 'first').expect(200)).body;
+    expect(practiceList.items.map((item: { id: string }) => item.id)).toContain(classBPracticeDraft.id);
+    const classBPracticeAttempt = (await start(classBPracticeDraft.id, 'first').expect(200)).body;
+    expect(classBPracticeAttempt.state).toBe('in_progress');
+    await worker.runOnce();
+    const classBPracticeStillActive = (await request('get', attemptPath(classBPracticeAttempt.id), 'first').expect(200)).body;
+    expect(classBPracticeStillActive.state).toBe('in_progress');
+
+    // Expire Class B while Class A stays valid:
+    // - Unexpired Class A must NOT allow starting expired Class B's exam;
+    // - Expired Class B auto-submits Class B's practice attempt without touching Class A's active exam!
+    const classBExpiredAt = later(-2_000);
+    await scoped(() => db.teachingClass.update({ where: { id: id('other-class') }, data: { expiresAt: classBExpiredAt } }));
+
+    const classBExamView = (await request('get', learningTask(classBExam.id), 'first').expect(200)).body;
+    expect(classBExamView).toMatchObject({ canStart: false, unavailableReason: 'class_expired' });
+    await start(classBExam.id, 'first').expect(403);
+
+    await worker.runOnce();
+    const classBPracticeSettled = (await request('get', attemptPath(classBPracticeAttempt.id), 'first').expect(200)).body;
+    expect(classBPracticeSettled).toMatchObject({ state: 'auto_submitted', endReason: 'deadline' });
+
+    const classAStillActive = (await request('get', attemptPath(classAAttempt.id), 'first').expect(200)).body;
+    expect(classAStillActive).toMatchObject({ state: 'in_progress', deadline: originalDeadline });
   });
 });

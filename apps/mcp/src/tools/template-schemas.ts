@@ -125,7 +125,7 @@ const ecsNodeSchema = z.object({
 
 const templateNodeSchema = z.discriminatedUnion('kind', [routerNodeSchema, switchNodeSchema, ecsNodeSchema]);
 
-export const templateEdgeSchema = z.object({
+const templateEdgeSchema = z.object({
   id: identifier,
   fromNodeId: identifier,
   toNodeId: identifier,

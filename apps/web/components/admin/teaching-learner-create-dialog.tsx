@@ -1,4 +1,5 @@
 'use client';
+import { createClientUuid } from '@/lib/client-uuid';
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -69,7 +70,7 @@ export function TeachingLearnerCreateDialog({ classes, initialClassId, fixedClas
   }
   async function submit() {
     if (!ready || busy || operation) return;
-    operationId.current ??= crypto.randomUUID();
+    operationId.current ??= createClientUuid();
     saveRecoveryOperation(operationId.current, true);
     await run(signal => createTeachingLearner(base, token, classId, { operationId: operationId.current!, username: username.trim(), displayName: username.trim(), expectedVersion: target!.lifecycleVersion!,
       ...(password ? { password } : {}) }, { workspaceId, signal }), true);
