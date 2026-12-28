@@ -95,6 +95,7 @@ describe('Audit Track 1: MCP OpenStack Schema, Reset Preview & OAuth Broker Cras
           username: 'robot$cyber-range',
           hasPassword: true,
           insecureSkipVerify: false,
+          futureRegistryViewField: 'preserve-passthrough',
         },
         targetAccessMode: 'platform_port_mapping' as const,
         platformIngressHost: 'ingress.lab.local',

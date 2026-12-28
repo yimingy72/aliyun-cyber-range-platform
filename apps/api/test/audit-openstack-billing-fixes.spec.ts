@@ -382,4 +382,126 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
       sourceProvisionJobId: 'job-create-99',
     });
   });
+
+  it('Review #134 P1-5: BillingSyncService.syncOpenStackDates fallback ledger resolves real regionId, rangeInstanceId, singleInstanceBatchId, and sourceProvisionJobId', async () => {
+    const createdLedgers: any[] = [];
+    const repo = {
+      listBillingLedgerResources: jest.fn(async () => []),
+      listBillingImageImportResources: jest.fn(async () => []),
+      listPackedImageArtifacts: jest.fn(async () => []),
+      listBillingManagedCosBuckets: jest.fn(async () => []),
+      listRangeInstances: jest.fn(async () => [
+        {
+          id: 'inst-single-ctr-1',
+          name: 'Single Teaching Ctr',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          cloudProvider: 'openstack',
+          ownerUserId: 'learner-1',
+          instanceMode: 'single',
+          singleInstanceBatchId: 'batch-fallback-1',
+          singleInstanceConfig: { regionId: 'RegionWest' },
+          templateId: null,
+          status: 'running',
+          expiresAt: null,
+          lastJobId: 'job-create-fallback-1',
+          resourceSummary: null,
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+        },
+      ]),
+      listProvisionJobs: jest.fn(async () => [
+        {
+          id: 'job-create-fallback-1',
+          cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+          rangeInstanceId: 'inst-single-ctr-1',
+          jobType: 'create',
+          status: 'succeeded',
+          createdAt: new Date('2026-12-27T01:00:00.000Z'),
+          startedAt: new Date('2026-12-27T01:00:00.000Z'),
+          finishedAt: new Date('2026-12-27T01:01:00.000Z'),
+          retryCount: 0,
+          topologySnapshot: null,
+        },
+      ]),
+      createBillingLedgerResource: jest.fn(async (input: any) => {
+        const rec = { id: `ledger-${createdLedgers.length + 1}`, ...input };
+        createdLedgers.push(rec);
+        return rec;
+      }),
+      listBillingLineItems: jest.fn(async () => []),
+      replaceBillingDay: jest.fn(async () => undefined),
+      replaceBillingLineItemsForBatch: jest.fn(async () => []),
+      replaceBillingAnomaliesForBatch: jest.fn(async () => []),
+    };
+    const syncService = new BillingSyncService(
+      repo as any,
+      {} as any,
+      {
+        getExecutionAccountContext: jest.fn(async () => ({
+          provider: 'openstack',
+          accountUid: OS_SCOPE.accountUid,
+          accountUidResolved: true,
+          defaultRegion: 'RegionDefault2',
+        })),
+      } as any,
+      undefined,
+      {
+        listVersionsForWorkspace: jest.fn(async () => [
+          makePricingVersion(1, new Date('2026-01-01T00:00:00.000Z'), {
+            containerCpuHourlyPrice: '0.100000',
+            containerMemoryGbHourlyPrice: '0.050000',
+          }),
+        ]),
+      } as any,
+      {
+        listLeasesForBilling: jest.fn(async () => [
+          {
+            id: 'lease-fallback-1',
+            cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+            hostKey: 'single-1',
+            leaseKind: 'single_isolated',
+            instanceId: 'inst-single-ctr-1',
+            ownerUserId: 'learner-1',
+            status: 'active',
+            billingStartAt: new Date('2026-12-27T01:00:00.000Z'),
+            billingEndAt: null,
+            releasedAt: null,
+            deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 },
+          },
+          {
+            id: 'lease-fallback-unlinked',
+            cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
+            hostKey: 'single-2',
+            leaseKind: 'single_isolated',
+            instanceId: 'ctr-unlinked-1',
+            ownerUserId: 'user-2',
+            status: 'active',
+            billingStartAt: new Date('2026-12-27T01:00:00.000Z'),
+            billingEndAt: null,
+            releasedAt: null,
+            deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 },
+          },
+        ]),
+      } as any,
+    );
+
+    await runInCloudWorkspace(OS_SCOPE, () =>
+      syncService.syncRange({ startAt: '2026-12-27', endAt: '2026-12-27' }),
+    );
+
+    expect(createdLedgers).toHaveLength(2);
+    expect(createdLedgers[0]).toMatchObject({
+      cloudResourceId: 'container:lease-fallback-1',
+      regionId: 'RegionWest',
+      rangeInstanceId: 'inst-single-ctr-1',
+      singleInstanceBatchId: 'batch-fallback-1',
+      sourceProvisionJobId: 'job-create-fallback-1',
+    });
+    expect(createdLedgers[1]).toMatchObject({
+      cloudResourceId: 'container:lease-fallback-unlinked',
+      regionId: 'RegionDefault2',
+      rangeInstanceId: null,
+      singleInstanceBatchId: null,
+      sourceProvisionJobId: null,
+    });
+  });
 });

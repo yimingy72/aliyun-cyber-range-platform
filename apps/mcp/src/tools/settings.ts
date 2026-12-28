@@ -69,7 +69,7 @@ const openStackContainerRegistryViewSchema = z.object({
   hasPassword: z.boolean().optional(),
   caCertPem: z.string().max(32768).optional(),
   insecureSkipVerify: z.boolean().optional(),
-});
+}).passthrough();
 
 const openStackProviderConfigBaseFields = {
   authUrl: z.string().trim().min(1).max(512),

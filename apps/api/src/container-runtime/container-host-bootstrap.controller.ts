@@ -139,9 +139,9 @@ async function assertLiveInstanceAndAttemptAccess(
   prisma: PrismaService | undefined,
   instanceId: string | undefined,
   isAdmin: boolean,
-): Promise<void> {
+): Promise<{ instanceMode?: string | null; teachingAttemptId?: string | null } | null> {
   if (!instanceId?.trim() || typeof prisma?.rangeInstance?.findUnique !== 'function') {
-    return;
+    return null;
   }
   const row = await prisma.rangeInstance
     .findUnique({
@@ -149,6 +149,7 @@ async function assertLiveInstanceAndAttemptAccess(
       select: {
         id: true,
         status: true,
+        instanceMode: true,
         expiresAt: true,
         teachingAttemptId: true,
         teachingAttempt: {
@@ -172,7 +173,7 @@ async function assertLiveInstanceAndAttemptAccess(
       },
     })
     .catch(() => null);
-  if (!row) return;
+  if (!row) return null;
   const now = Date.now();
   if (row.status && ['destroyed', 'pending_destroy', 'destroying', 'create_failed'].includes(row.status)) {
     throw new ForbiddenException('环境已回收或不可用。');
@@ -200,13 +201,51 @@ async function assertLiveInstanceAndAttemptAccess(
       throw new ForbiddenException('当前作答已超过截止时间。');
     }
   }
+  return {
+    instanceMode: row.instanceMode ?? null,
+    teachingAttemptId: row.teachingAttemptId ?? null,
+  };
+}
+
+function leaseMatchesNodeKey(
+  lease: { externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> },
+  nodeKey: string,
+): boolean {
+  const details = lease.deploymentDetails ?? {};
+  const nodeMap =
+    details.nodeExternalAccess &&
+    typeof details.nodeExternalAccess === 'object' &&
+    !Array.isArray(details.nodeExternalAccess)
+      ? (details.nodeExternalAccess as Record<string, unknown>)
+      : undefined;
+  if (nodeMap && Object.prototype.hasOwnProperty.call(nodeMap, nodeKey)) {
+    return true;
+  }
+  for (const listKey of ['deployments', 'containers'] as const) {
+    const list = details[listKey];
+    if (
+      Array.isArray(list) &&
+      list.some((item) => item && typeof item === 'object' && (item as { nodeKey?: unknown }).nodeKey === nodeKey)
+    ) {
+      return true;
+    }
+  }
+  if (typeof details.nodeKey === 'string' && details.nodeKey.trim() === nodeKey) {
+    return true;
+  }
+  const top = lease.externalAccess as { nodeKey?: unknown } | undefined;
+  if (typeof top?.nodeKey === 'string' && top.nodeKey.trim() === nodeKey) {
+    return true;
+  }
+  return false;
 }
 
 function resolveLeaseExternalHttpProxy(
-  lease: { externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> },
+  lease: { leaseKind?: string; externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> },
   requestedNodeKey?: string,
 ): { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined {
   const details = lease.deploymentDetails ?? {};
+  const top = lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
   const trimmedNodeKey = requestedNodeKey?.trim();
   if (trimmedNodeKey) {
     const nodeMap =
@@ -214,17 +253,50 @@ function resolveLeaseExternalHttpProxy(
         ? (details.nodeExternalAccess as Record<string, { mode?: string; upstreamUrl?: string; nodeKey?: string }>)
         : undefined;
     if (nodeMap?.[trimmedNodeKey]?.mode === 'http_proxy' && nodeMap[trimmedNodeKey]?.upstreamUrl) {
-      return nodeMap[trimmedNodeKey];
+      return { ...nodeMap[trimmedNodeKey], nodeKey: trimmedNodeKey };
     }
-    const deployments = Array.isArray(details.deployments)
-      ? (details.deployments as Array<{ nodeKey?: string; externalAccess?: { mode?: string; upstreamUrl?: string; nodeKey?: string } }>)
-      : [];
-    const depMatch = deployments.find((d) => d?.nodeKey === trimmedNodeKey)?.externalAccess;
-    if (depMatch?.mode === 'http_proxy' && depMatch.upstreamUrl) {
-      return depMatch;
+    for (const listKey of ['deployments', 'containers'] as const) {
+      const list = Array.isArray(details[listKey])
+        ? (details[listKey] as Array<{
+            nodeKey?: string;
+            externalAccess?: { mode?: string; upstreamUrl?: string; nodeKey?: string };
+          }>)
+        : [];
+      const depMatch = list.find((d) => d?.nodeKey === trimmedNodeKey)?.externalAccess;
+      if (depMatch?.mode === 'http_proxy' && depMatch.upstreamUrl) {
+        return { ...depMatch, nodeKey: trimmedNodeKey };
+      }
     }
+    const topNodeKey = typeof top?.nodeKey === 'string' && top.nodeKey.trim() ? top.nodeKey.trim() : undefined;
+    const detailsNodeKey =
+      typeof details.nodeKey === 'string' && details.nodeKey.trim() ? details.nodeKey.trim() : undefined;
+    const deploymentKeys = new Set<string>();
+    for (const listKey of ['deployments', 'containers'] as const) {
+      const list = Array.isArray(details[listKey])
+        ? (details[listKey] as Array<{ nodeKey?: string }>)
+        : [];
+      for (const item of list) {
+        if (typeof item?.nodeKey === 'string' && item.nodeKey.trim()) {
+          deploymentKeys.add(item.nodeKey.trim());
+        }
+      }
+    }
+    const hasNodeExternalMap = Boolean(nodeMap && Object.keys(nodeMap).length > 0);
+    const isSoleUnambiguousNode =
+      !topNodeKey &&
+      !hasNodeExternalMap &&
+      ((lease.leaseKind !== 'range_hybrid' && detailsNodeKey === trimmedNodeKey) ||
+        (deploymentKeys.size === 1 && deploymentKeys.has(trimmedNodeKey)));
+    if (
+      top?.mode === 'http_proxy' &&
+      top.upstreamUrl &&
+      (topNodeKey === trimmedNodeKey || isSoleUnambiguousNode)
+    ) {
+      return { ...top, nodeKey: trimmedNodeKey };
+    }
+    return undefined;
   }
-  return lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
+  return top;
 }
 
 /**
@@ -357,6 +429,7 @@ export class ContainerHostBootstrapController {
       let userId: string | null = null;
       let workspaceId: string | null = null;
       let cookieNodeKey: string | undefined;
+      let authenticatedViaCookie = false;
       let isAdmin = false;
 
       const cookies = parseCookieHeader(cookieHeader);
@@ -367,6 +440,7 @@ export class ContainerHostBootstrapController {
           userId = verified.userId;
           workspaceId = verified.workspaceId;
           cookieNodeKey = verified.nodeKey;
+          authenticatedViaCookie = true;
         }
       }
 
@@ -418,9 +492,76 @@ export class ContainerHostBootstrapController {
         throw new ForbiddenException('Container lease workspace is required.');
       }
 
-      const lease = workspaceId
-        ? await this.persistence!.findActiveLeaseByInstanceId(workspaceId, instanceId)
-        : await this.persistence!.findActiveLeaseByInstanceIdAnyWorkspace(instanceId);
+      const instanceRow = await assertLiveInstanceAndAttemptAccess(this.prisma, instanceId, isAdmin);
+      const isNonAdminTeachingRange = Boolean(
+        !isAdmin && instanceRow?.teachingAttemptId && instanceRow?.instanceMode === 'range',
+      );
+      if (isNonAdminTeachingRange) {
+        if (!authenticatedViaCookie || !cookieNodeKey?.trim()) {
+          throw new ForbiddenException('教学编排环境容器访问必须通过学员门户签发的代理会话 Cookie。');
+        }
+      }
+
+      const effectiveNodeKey = isNonAdminTeachingRange
+        ? cookieNodeKey?.trim()
+        : (cookieNodeKey?.trim() || queryNodeKey?.trim() || undefined);
+
+      const selectLeaseFromList = <
+        T extends {
+          instanceId: string;
+          status: string;
+          leaseKind?: string;
+          externalAccess?: Record<string, unknown>;
+          deploymentDetails?: Record<string, unknown>;
+        },
+      >(
+        candidates: T[],
+      ): T | null => {
+        const active = candidates.filter((c) => c.instanceId === instanceId && c.status !== 'released');
+        if (active.length === 0) return null;
+        if (effectiveNodeKey) {
+          return (
+            active.find((c) => {
+              const ext = resolveLeaseExternalHttpProxy(c, effectiveNodeKey);
+              return ext?.mode === 'http_proxy' && Boolean(ext.upstreamUrl);
+            }) ??
+            active.find((c) => leaseMatchesNodeKey(c, effectiveNodeKey)) ??
+            active[0]!
+          );
+        }
+        return (
+          active.find((c) => {
+            const ext = resolveLeaseExternalHttpProxy(c);
+            return ext?.mode === 'http_proxy' && Boolean(ext.upstreamUrl);
+          }) ?? active[0]!
+        );
+      };
+
+      let lease = null;
+      if (workspaceId) {
+        if (typeof this.persistence!.listLeases === 'function') {
+          const allLeases = await this.persistence!
+            .listLeases(workspaceId, { includeReleased: false })
+            .catch(() => []);
+          lease = selectLeaseFromList(allLeases);
+        }
+        if (!lease) {
+          lease = await this.persistence!.findActiveLeaseByInstanceId(workspaceId, instanceId);
+        }
+      } else {
+        const firstLease = await this.persistence!.findActiveLeaseByInstanceIdAnyWorkspace(instanceId);
+        lease = firstLease;
+        if (firstLease && typeof this.persistence!.listLeases === 'function') {
+          const allLeases = await this.persistence!
+            .listLeases(firstLease.cloudWorkspaceId, { includeReleased: false })
+            .catch(() => []);
+          const matchedFromList = selectLeaseFromList(allLeases);
+          if (matchedFromList) {
+            lease = matchedFromList;
+          }
+        }
+      }
+
       if (!lease || lease.status === 'released') {
         throw new ForbiddenException('Active container lease not found.');
       }
@@ -431,9 +572,7 @@ export class ContainerHostBootstrapController {
         throw new ForbiddenException('无权访问其他用户的容器代理。');
       }
 
-      await assertLiveInstanceAndAttemptAccess(this.prisma, lease.instanceId, isAdmin);
-
-      const external = resolveLeaseExternalHttpProxy(lease, cookieNodeKey ?? queryNodeKey);
+      const external = resolveLeaseExternalHttpProxy(lease, effectiveNodeKey);
       if (external?.mode !== 'http_proxy' || !external.upstreamUrl) {
         throw new ForbiddenException('该容器实例未开启 HTTP 鉴权反代访问。');
       }

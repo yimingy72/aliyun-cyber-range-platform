@@ -23,6 +23,7 @@ import type {
 import {
   extractImageRegistryHost,
   extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
 
@@ -444,16 +445,17 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     registryAuth?: DockerRegistryAuth,
   ): DockerRegistryAuth | undefined {
     if (!registryAuth) return undefined;
-    const imageHost = extractImageRegistryHost(resolvedImageOrRepo);
-    const authHost = extractRegistryHostPort(registryAuth.serveraddress)?.toLowerCase() ?? null;
+    const imageHost = normalizeRegistryHostForMatch(extractImageRegistryHost(resolvedImageOrRepo));
+    const authHostRaw = extractRegistryHostPort(registryAuth.serveraddress)?.toLowerCase() ?? null;
+    const authHost = normalizeRegistryHostForMatch(authHostRaw);
     if (!imageHost || !authHost || imageHost !== authHost) {
       return undefined;
     }
-    const configuredHost = extractRegistryHostPort(this.privateRegistryPullHost)?.toLowerCase() ?? null;
+    const configuredHost = normalizeRegistryHostForMatch(this.privateRegistryPullHost);
     if (configuredHost && imageHost !== configuredHost) {
       return undefined;
     }
-    return { ...registryAuth, serveraddress: authHost };
+    return { ...registryAuth, serveraddress: authHostRaw ?? authHost };
   }
 
   async pullImage(

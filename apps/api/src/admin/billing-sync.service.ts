@@ -245,6 +245,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           dates,
           deferredDates,
           cloudAccountUid: cloudConfig.accountUid || (scope && !('system' in scope) ? scope.accountUid ?? 'openstack-local' : 'openstack-local'),
+          defaultRegion: cloudConfig.defaultRegion,
           proof,
         });
       }
@@ -707,6 +708,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     dates: string[];
     deferredDates: string[];
     cloudAccountUid: string;
+    defaultRegion?: string | null;
     proof: PlatformBillingProof;
   }) {
     const versions = this.openStackPricing
@@ -813,15 +815,43 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (typeof this.adminRepository.createBillingLedgerResource === 'function') {
+          const linkedInstance = instancesById.get(lease.instanceId) ?? null;
+          const linkedJobs = jobsByInstanceId.get(lease.instanceId) ?? [];
+          const createJob =
+            [...linkedJobs].reverse().find((job) => job.jobType === 'create') ??
+            linkedJobs[0] ??
+            null;
+          const singleCfg =
+            linkedInstance?.singleInstanceConfig && typeof linkedInstance.singleInstanceConfig === 'object'
+              ? (linkedInstance.singleInstanceConfig as Record<string, unknown>)
+              : null;
+          const execCtx =
+            linkedInstance?.resourceSummary &&
+            typeof linkedInstance.resourceSummary === 'object' &&
+            linkedInstance.resourceSummary.executionContext &&
+            typeof linkedInstance.resourceSummary.executionContext === 'object'
+              ? (linkedInstance.resourceSummary.executionContext as Record<string, unknown>)
+              : null;
+          const resolvedRegionId =
+            (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) ||
+            (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
+            input.defaultRegion?.trim() ||
+            'RegionOne';
           const created = await this.adminRepository.createBillingLedgerResource({
             cloudProvider: 'openstack',
             cloudAccountUid: input.cloudAccountUid,
-            regionId: 'RegionOne',
+            regionId: resolvedRegionId,
             cloudResourceId: primaryResourceId,
             cloudResourceType: 'container_instance',
             billingScope: lease.ownerUserId ? 'user' : 'platform',
             ownerUserId: lease.ownerUserId,
-            rangeInstanceId: lease.leaseKind === 'range_hybrid' ? lease.instanceId : null,
+            rangeInstanceId: linkedInstance
+              ? linkedInstance.id
+              : lease.leaseKind === 'range_hybrid'
+                ? lease.instanceId
+                : null,
+            singleInstanceBatchId: linkedInstance?.singleInstanceBatchId ?? null,
+            sourceProvisionJobId: createJob?.id ?? null,
             billingStartAt: lease.billingStartAt,
             releasedAt: effectiveReleasedAt,
             tagsSnapshot: nextTagsSnapshot,

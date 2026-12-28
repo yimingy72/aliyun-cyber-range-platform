@@ -31,6 +31,7 @@ import {
 import {
   extractImageRegistryHost,
   extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
 
@@ -2422,6 +2423,10 @@ export class ContainerHostPoolService {
     return host.cloudWorkspaceId?.trim() === requested;
   }
 
+  isExternalPlatformMode(): boolean {
+    return this.config.infrastructure?.externalPlatformMode === true;
+  }
+
   private alignRegistryAuth(
     auth: DockerRegistryAuth | undefined,
     pullHost: string | null | undefined,
@@ -2430,12 +2435,13 @@ export class ContainerHostPoolService {
     if (!auth) return undefined;
     const normalized = extractRegistryHostPort(pullHost)?.toLowerCase();
     if (imageOrRepo !== undefined) {
-      const imageHost = extractImageRegistryHost(imageOrRepo);
-      const authHost = normalized ?? extractRegistryHostPort(auth.serveraddress)?.toLowerCase() ?? null;
+      const imageHost = normalizeRegistryHostForMatch(extractImageRegistryHost(imageOrRepo));
+      const authHostRaw = normalized ?? extractRegistryHostPort(auth.serveraddress)?.toLowerCase() ?? null;
+      const authHost = normalizeRegistryHostForMatch(authHostRaw);
       if (!imageHost || !authHost || imageHost !== authHost) {
         return undefined;
       }
-      return { ...auth, serveraddress: authHost };
+      return { ...auth, serveraddress: authHostRaw ?? authHost };
     }
     if (!normalized) return auth;
     return { ...auth, serveraddress: normalized };

@@ -69,6 +69,7 @@ import {
 import {
   extractImageRegistryHost,
   extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
@@ -608,8 +609,8 @@ export class ContainerRuntimeController {
     const normalizedImage = rewritePrivateRegistryImageRef(body.node.image.trim(), {
       pullHost: workspaceRegistry.pullHost,
     });
-    const imageRegistryHost = extractImageRegistryHost(normalizedImage);
-    const configuredPullHost = extractRegistryHostPort(workspaceRegistry.pullHost)?.toLowerCase() ?? null;
+    const imageRegistryHost = normalizeRegistryHostForMatch(extractImageRegistryHost(normalizedImage));
+    const configuredPullHost = normalizeRegistryHostForMatch(workspaceRegistry.pullHost);
     const matchedRegistryAuth =
       imageRegistryHost && configuredPullHost && imageRegistryHost === configuredPullHost
         ? workspaceRegistry.registryAuth
@@ -998,10 +999,10 @@ export class ContainerRuntimeController {
 
     const isAdmin = request.adminUser.isPlatformManager === true;
     const workspaceRegistry = await this.resolveWorkspaceRegistryRuntime();
-    const configuredPullHost = extractRegistryHostPort(workspaceRegistry.pullHost)?.toLowerCase() ?? null;
+    const configuredPullHost = normalizeRegistryHostForMatch(workspaceRegistry.pullHost);
 
     let repoPath = rawRepo.replace(/^\/+|\/+$/g, '');
-    const explicitHost = extractImageRegistryHost(repoPath);
+    const explicitHost = normalizeRegistryHostForMatch(extractImageRegistryHost(repoPath));
     if (explicitHost) {
       if (!configuredPullHost || explicitHost !== configuredPullHost) {
         throw new ForbiddenException('禁止将容器快照推送到工作空间配置之外的外部镜像仓库。');
@@ -1128,11 +1129,16 @@ export class ContainerRuntimeController {
   }
 
   private resolveHttpProxyExternalAccess(
-    lease: { externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> },
+    lease: {
+      leaseKind?: string;
+      externalAccess?: Record<string, unknown>;
+      deploymentDetails?: Record<string, unknown>;
+    },
     requestedNodeKey?: string,
   ): { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined {
     const details = lease.deploymentDetails ?? {};
     const trimmed = requestedNodeKey?.trim();
+    const top = lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
     if (trimmed) {
       const nodeMap =
         details.nodeExternalAccess &&
@@ -1141,7 +1147,7 @@ export class ContainerRuntimeController {
           ? (details.nodeExternalAccess as Record<string, { mode?: string; upstreamUrl?: string; nodeKey?: string }>)
           : undefined;
       if (nodeMap?.[trimmed]?.mode === 'http_proxy' && nodeMap[trimmed]?.upstreamUrl) {
-        return nodeMap[trimmed];
+        return { ...nodeMap[trimmed], nodeKey: trimmed };
       }
       const deployments = Array.isArray(details.deployments)
         ? (details.deployments as Array<{
@@ -1151,10 +1157,35 @@ export class ContainerRuntimeController {
         : [];
       const matched = deployments.find((d) => d?.nodeKey === trimmed)?.externalAccess;
       if (matched?.mode === 'http_proxy' && matched.upstreamUrl) {
-        return matched;
+        return { ...matched, nodeKey: trimmed };
       }
+      // Fail-closed when a specific nodeKey was requested and did not match nodeExternalAccess/deployments:
+      // only fall back to top-level externalAccess if it explicitly belongs to the requested nodeKey
+      // (or on non-hybrid single leases whose details.nodeKey matches).
+      const topNodeKey = typeof top?.nodeKey === 'string' && top.nodeKey.trim() ? top.nodeKey.trim() : undefined;
+      const detailsNodeKey =
+        typeof details.nodeKey === 'string' && details.nodeKey.trim() ? details.nodeKey.trim() : undefined;
+      const deploymentKeys = new Set(
+        deployments
+          .map((d) => (typeof d?.nodeKey === 'string' ? d.nodeKey.trim() : ''))
+          .filter(Boolean),
+      );
+      const hasNodeExternalMap = Boolean(nodeMap && Object.keys(nodeMap).length > 0);
+      const isSoleUnambiguousNode =
+        !topNodeKey &&
+        !hasNodeExternalMap &&
+        ((lease.leaseKind !== 'range_hybrid' && detailsNodeKey === trimmed) ||
+          (deploymentKeys.size === 1 && deploymentKeys.has(trimmed)));
+      if (
+        top?.mode === 'http_proxy' &&
+        top.upstreamUrl &&
+        (topNodeKey === trimmed || isSoleUnambiguousNode)
+      ) {
+        return { ...top, nodeKey: trimmed };
+      }
+      return undefined;
     }
-    return lease.externalAccess as { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined;
+    return top;
   }
 
   /**

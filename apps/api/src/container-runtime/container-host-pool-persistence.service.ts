@@ -1325,6 +1325,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     rangeInstanceId: string;
     cloudWorkspaceId: string;
     account: Parameters<typeof createOpenStackClient>[0];
+    preserveVmPortMappings?: boolean;
     resources: Array<{
       type: string;
       id: string;
@@ -1493,9 +1494,15 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         releasedAt: now,
         billingEndAt: now,
       });
-      await this.portMappings
-        ?.releaseAllMappingsForResourceId(input.cloudWorkspaceId, input.rangeInstanceId)
-        .catch(() => undefined);
+      if (input.preserveVmPortMappings === true) {
+        await this.portMappings
+          ?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.rangeInstanceId)
+          .catch(() => undefined);
+      } else {
+        await this.portMappings
+          ?.releaseAllMappingsForResourceId(input.cloudWorkspaceId, input.rangeInstanceId)
+          .catch(() => undefined);
+      }
       // NEVER transition previously leased range hosts back to `warm`; mark destroyed when teardown succeeded.
       if (releasedViaPool.released || persistedLeasedNodes.length === 0) {
         await this.prisma.containerHostPoolNode.updateMany({

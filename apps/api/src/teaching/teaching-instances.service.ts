@@ -62,10 +62,19 @@ type Query = {
   page?: string;
   pageSize?: string;
 };
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function matchesRangeNodePortMapping(entry: PlatformAccessEntry, nodeKey: string): boolean {
   const key = entry.nodeKey?.trim() || '';
-  if (!key) return false;
-  return key === nodeKey || key.startsWith(`dnat-${nodeKey}-`) || key.endsWith(`-${nodeKey}`);
+  const trimmedNodeKey = nodeKey.trim();
+  if (!key || !trimmedNodeKey) return false;
+  if (key === trimmedNodeKey || key === `dnat-${trimmedNodeKey}`) {
+    return true;
+  }
+  const dnatPortPattern = new RegExp(`^dnat-${escapeRegExp(trimmedNodeKey)}-(?:(?:tcp|udp)-)?\\d+$`, 'i');
+  return dnatPortPattern.test(key);
 }
 
 function isAllowedLearnerPortMapping(entry: PlatformAccessEntry, allowedPorts: readonly number[]): boolean {
@@ -79,6 +88,8 @@ function resolveContainerNodeHttpProxy(
 ): { mode?: string; upstreamUrl?: string; nodeKey?: string } | undefined {
   if (!lease) return undefined;
   const details = jsonMap(lease.deploymentDetails as Prisma.JsonValue);
+  const top = jsonMap(lease.externalAccess as Prisma.JsonValue | undefined);
+  const topNodeKey = typeof top.nodeKey === 'string' && top.nodeKey.trim() ? top.nodeKey.trim() : undefined;
   const trimmedNodeKey = nodeKey?.trim();
   if (trimmedNodeKey) {
     const nodeMap = jsonMap(details.nodeExternalAccess as Prisma.JsonValue | undefined);
@@ -98,13 +109,40 @@ function resolveContainerNodeHttpProxy(
         }
       }
     }
+    const detailsNodeKey =
+      typeof details.nodeKey === 'string' && details.nodeKey.trim() ? details.nodeKey.trim() : undefined;
+    const deploymentKeys = new Set<string>();
+    for (const listKey of ['deployments', 'containers'] as const) {
+      const list = details[listKey];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        const rec = jsonMap(item as Prisma.JsonValue);
+        if (typeof rec.nodeKey === 'string' && rec.nodeKey.trim()) {
+          deploymentKeys.add(rec.nodeKey.trim());
+        }
+      }
+    }
+    const hasNodeExternalMap = Object.keys(nodeMap).length > 0;
+    const isSoleUnambiguousNode =
+      !topNodeKey &&
+      !hasNodeExternalMap &&
+      ((lease.leaseKind !== 'range_hybrid' && detailsNodeKey === trimmedNodeKey) ||
+        (deploymentKeys.size === 1 && deploymentKeys.has(trimmedNodeKey)));
+    if (
+      top.mode === 'http_proxy' &&
+      typeof top.upstreamUrl === 'string' &&
+      top.upstreamUrl.trim() &&
+      (topNodeKey === trimmedNodeKey || isSoleUnambiguousNode)
+    ) {
+      return { mode: 'http_proxy', upstreamUrl: top.upstreamUrl.trim(), nodeKey: trimmedNodeKey };
+    }
+    return undefined;
   }
-  const top = jsonMap(lease.externalAccess as Prisma.JsonValue | undefined);
   if (top.mode === 'http_proxy' && typeof top.upstreamUrl === 'string' && top.upstreamUrl.trim()) {
     return {
       mode: 'http_proxy',
       upstreamUrl: top.upstreamUrl.trim(),
-      ...(typeof top.nodeKey === 'string' && top.nodeKey.trim() ? { nodeKey: top.nodeKey.trim() } : {}),
+      ...(topNodeKey ? { nodeKey: topNodeKey } : {}),
     };
   }
   return undefined;
@@ -1021,9 +1059,9 @@ export class TeachingInstancesService {
             (lease ? openStackSingleMappings.get(lease.id) : undefined) ??
             openStackSingleMappings.get(row.id) ??
             [];
-          const containerPortMappings = availability.configured
-            ? rawContainerPortMappings.filter((m) => isAllowedLearnerPortMapping(m, allowedSinglePorts))
-            : rawContainerPortMappings;
+          const containerPortMappings = rawContainerPortMappings.filter((m) =>
+            isAllowedLearnerPortMapping(m, allowedSinglePorts),
+          );
           return {
             ...openStackBase,
             kind: 'container' as const,
@@ -2168,6 +2206,9 @@ export class TeachingInstancesService {
     }
     const resolvedNodeKey = trimmedNodeKey ?? external.nodeKey;
     if (row.instanceMode === 'range') {
+      if (external.nodeKey) {
+        await this.assertVisibleTeachingRangeNode(row, external.nodeKey);
+      }
       if (resolvedNodeKey) {
         await this.assertVisibleTeachingRangeNode(row, resolvedNodeKey);
       } else {
