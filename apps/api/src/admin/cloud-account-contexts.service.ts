@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 
 import { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
@@ -671,6 +671,59 @@ export class CloudAccountContextsService {
       }
       throw error;
     }
+  }
+
+  async listCurrentWorkspaceOpenStackFlavors(
+    regionId?: string,
+  ): Promise<{ provider: 'openstack'; regionId: string; flavors: OpenStackFlavor[] }> {
+    const scope = getCurrentCloudWorkspaceScope();
+    if (!scope || 'system' in scope) {
+      throw new ForbiddenException('Cloud workspace scope is required.');
+    }
+    if (scope.provider !== 'openstack') {
+      throw new BadRequestException('当前工作空间不是 OpenStack 工作空间。');
+    }
+    const contextId = await runInSystemCloudWorkspaceScope(async () => {
+      const workspace = await this.prisma.cloudWorkspace.findUnique({
+        where: { id: scope.cloudWorkspaceId },
+        select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true },
+      });
+      if (!workspace || workspace.archivedAt || workspace.provider !== 'openstack') {
+        throw new BadRequestException('当前 OpenStack 工作空间不可用。');
+      }
+      if (workspace.activeCloudAccountContextId) {
+        const active = await this.prisma.cloudAccountContext.findFirst({
+          where: {
+            id: workspace.activeCloudAccountContextId,
+            cloudWorkspaceId: workspace.id,
+            provider: 'openstack',
+            status: 'ready',
+          },
+          select: { id: true },
+        });
+        if (active) return active.id;
+      }
+      const fallback = await this.prisma.cloudAccountContext.findFirst({
+        where: {
+          cloudWorkspaceId: workspace.id,
+          provider: 'openstack',
+          status: 'ready',
+        },
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+        select: { id: true },
+      });
+      if (!fallback) {
+        throw new BadRequestException('当前 OpenStack 工作空间尚未配置可用的云账号上下文。');
+      }
+      return fallback.id;
+    });
+
+    const result = await this.listOpenStackFlavors(contextId, regionId);
+    return {
+      provider: result.provider,
+      regionId: result.regionId,
+      flavors: result.flavors,
+    };
   }
 
   async listOpenStackFlavors(contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; flavors: OpenStackFlavor[] }> {

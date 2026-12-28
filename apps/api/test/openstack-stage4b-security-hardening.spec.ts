@@ -603,7 +603,7 @@ describe('Stage 4B Security & Integration Review Fixes (P0-1..10, P1-1..7, P2-1.
         );
         expect(yesterdayItems).toHaveLength(1);
         expect(Number(yesterdayItems[0]!.pretaxAmount)).toBeCloseTo(9.99, 4);
-        expect(todayItems.some((item) => item.cloudResourceId === 'container:ctr-inst-1')).toBe(true);
+        expect(todayItems.some((item) => item.cloudResourceId === 'container:lease-c1')).toBe(true);
       });
     });
 

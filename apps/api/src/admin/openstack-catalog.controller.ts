@@ -89,6 +89,11 @@ export class OpenStackCatalogController {
     return this.cloudAccountContextsService.listOpenStackExternalNetworks(contextId, regionId);
   }
 
+  @Get('flavors')
+  listWorkspaceFlavors(@Query('regionId') regionId?: string) {
+    return this.cloudAccountContextsService.listCurrentWorkspaceOpenStackFlavors(regionId);
+  }
+
   @Get('contexts/:contextId/flavors')
   listFlavors(
     @Param('contextId') contextId: string,

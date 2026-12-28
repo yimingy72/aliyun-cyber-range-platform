@@ -29,6 +29,7 @@ export interface VncProxyTokenPayload {
   userId: string;
   workspaceId: string;
   cloudAccountContextId?: string;
+  instanceId?: string;
   upstreamUrl: string;
   scheme: 'http' | 'https';
   hostPort: string;
@@ -111,6 +112,7 @@ export class VncProxyAuthService {
     userId: string;
     workspaceId: string;
     cloudAccountContextId?: string | null;
+    instanceId?: string | null;
     upstreamUrl: string;
     ttlSeconds?: number;
     allowHostDockerInternal?: boolean;
@@ -125,6 +127,7 @@ export class VncProxyAuthService {
     const userId = input.userId?.trim();
     const workspaceId = input.workspaceId?.trim();
     const cloudAccountContextId = input.cloudAccountContextId?.trim() || undefined;
+    const instanceId = input.instanceId?.trim() || undefined;
     if (!userId || !workspaceId) {
       throw new Error('userId and workspaceId are required to issue a noVNC proxy token.');
     }
@@ -133,7 +136,7 @@ export class VncProxyAuthService {
     });
     const ttlSeconds = Math.min(
       MAX_VNC_COOKIE_TTL_SECONDS,
-      Math.max(60, Math.trunc(input.ttlSeconds ?? DEFAULT_VNC_COOKIE_TTL_SECONDS)),
+      Math.max(1, Math.trunc(input.ttlSeconds ?? DEFAULT_VNC_COOKIE_TTL_SECONDS)),
     );
     const nowSec = Math.floor((input.now ?? new Date()).getTime() / 1000);
     const payload: VncProxyTokenPayload = {
@@ -141,6 +144,7 @@ export class VncProxyAuthService {
       userId,
       workspaceId,
       ...(cloudAccountContextId ? { cloudAccountContextId } : {}),
+      ...(instanceId ? { instanceId } : {}),
       upstreamUrl: parsed.normalizedUrl,
       scheme: parsed.scheme,
       hostPort: parsed.hostPort,
@@ -185,6 +189,8 @@ export class VncProxyAuthService {
         !payload.workspaceId ||
         (payload.cloudAccountContextId !== undefined &&
           (typeof payload.cloudAccountContextId !== 'string' || !payload.cloudAccountContextId.trim())) ||
+        (payload.instanceId !== undefined &&
+          (typeof payload.instanceId !== 'string' || !payload.instanceId.trim())) ||
         typeof payload.upstreamUrl !== 'string' ||
         !payload.upstreamUrl ||
         (payload.scheme !== 'http' && payload.scheme !== 'https') ||
@@ -362,6 +368,7 @@ export class VncProxyAuthService {
       workspaceId?: string | null;
       cloudAccountContextId?: string | null;
       instanceId?: string | null;
+      ttlSeconds?: number;
       forwardedProto?: string;
       vncUrl?: string | null;
     },
@@ -398,6 +405,8 @@ export class VncProxyAuthService {
         userId: input.userId,
         workspaceId,
         cloudAccountContextId,
+        instanceId: input.instanceId?.trim() || undefined,
+        ttlSeconds: input.ttlSeconds,
         upstreamUrl: resolved.upstreamUrl,
         allowHostDockerInternal: !resolved.fromWorkspaceConfig,
       });

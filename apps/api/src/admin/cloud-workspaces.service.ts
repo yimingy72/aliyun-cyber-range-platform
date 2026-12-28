@@ -123,7 +123,7 @@ export class CloudWorkspacesService {
         if (!user.isPlatformManager) throw new ForbiddenException('仅管理员可删除云账号绑定。');
         // Existing APIs/workers do not all share one admission service. Protect
         // their ordinary DML too, and fail quickly instead of waiting on jobs.
-        await tx.$executeRaw`LOCK TABLE "CloudWorkspace", "CloudAccountContext", "SystemCloudConfig", "PlatformUser", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob", "PackedImageArtifact", "CloudImageImportBucket", "SingleInstanceNetworkProfile" IN SHARE ROW EXCLUSIVE MODE NOWAIT`;
+        await tx.$executeRaw`LOCK TABLE "CloudWorkspace", "CloudAccountContext", "SystemCloudConfig", "PlatformUser", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob", "PackedImageArtifact", "CloudImageImportBucket", "SingleInstanceNetworkProfile", "ContainerHostPoolNode", "ContainerHostLease", "PlatformPortMapping" IN SHARE ROW EXCLUSIVE MODE NOWAIT`;
         const space = await tx.cloudWorkspace.findUniqueOrThrow({ where: { id } });
         if (space.isReadOnly || !space.accountUid) throw new ConflictException('历史工作空间不能删除。');
         await this.assertNotSelected(tx, user, id);
@@ -259,6 +259,25 @@ export class CloudWorkspacesService {
       db.cloudImageImportBucket.count({ where: { cloudWorkspaceId, OR: [{ status: { not: 'deleted' } }, { deletedAt: null }] } }),
       db.singleInstanceNetworkProfile.count({ where: { cloudWorkspaceId, managedByPlatform: true, status: { not: 'deleted' } } }),
     ]);
+    const [activeHostCount, activeLeaseCount, activePortMappingCount] = await Promise.all([
+      typeof db.containerHostPoolNode?.count === 'function'
+        ? db.containerHostPoolNode.count({ where: { cloudWorkspaceId, state: { not: 'destroyed' } } })
+        : 0,
+      typeof db.containerHostLease?.count === 'function'
+        ? db.containerHostLease.count({ where: { cloudWorkspaceId, status: { not: 'released' } } })
+        : 0,
+      typeof db.platformPortMapping?.count === 'function'
+        ? db.platformPortMapping.count({ where: { cloudWorkspaceId, status: 'active' } })
+        : 0,
+    ]);
+    if (activeHostCount > 0 || activeLeaseCount > 0 || activePortMappingCount > 0) {
+      const details = [
+        ...(activeHostCount > 0 ? [`${activeHostCount} 台活跃容器宿主机`] : []),
+        ...(activeLeaseCount > 0 ? [`${activeLeaseCount} 条未释放容器租约`] : []),
+        ...(activePortMappingCount > 0 ? [`${activePortMappingCount} 条活跃端口映射`] : []),
+      ].join('、');
+      throw new ConflictException(`账号仍有活跃 OpenStack 容器或入口资源（${details}）。请先销毁容器与宿主机并释放端口映射后再删除绑定。`);
+    }
     if (counts.some(count => count > 0)) throw new ConflictException('账号仍有未回收资源、失败实例或待清理任务。请完成回收并关闭资源台账后再删除绑定。');
   }
 

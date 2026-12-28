@@ -157,6 +157,7 @@ export class ResourceAlertReclaimer {
       (row) =>
         confirmed.has(patrolResourceKey(row)) &&
         (row.raw.containerPortKind === 'hotplug' ||
+          row.raw.containerPortKind === 'container_host_port' ||
           row.raw.containerPortKind === 'reserved' ||
           Boolean(row.raw.containerHostPoolId) ||
           Boolean(row.tags.ContainerHook)),
@@ -232,9 +233,10 @@ export class ResourceAlertReclaimer {
     // 3) Detach hot-plugged range NIC ports from container host VMs BEFORE deleting servers/ports
     const hotplugPorts = initial.filter(
       (row) =>
-        row.type === 'eni' &&
+        ((row.type === 'eni' &&
+          (row.raw.containerPortKind === 'hotplug' || row.raw.containerPortKind === 'container_host_port')) ||
+          ((row.type as string) === 'openstack_port' && row.raw.containerPortKind === 'container_host_port')) &&
         confirmed.has(patrolResourceKey(row)) &&
-        row.raw.containerPortKind === 'hotplug' &&
         Boolean(row.attachedInstanceId),
     );
     for (const portRow of hotplugPorts) {

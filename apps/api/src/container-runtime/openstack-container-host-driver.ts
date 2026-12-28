@@ -1097,7 +1097,13 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       if (managementFloatingIpId) {
         await client.deleteFloatingIp(managementFloatingIpId, { ignoreNotFound: true, regionId }).catch(() => undefined);
       }
-      await client.deletePort(mgmtPort.id, { ignoreNotFound: true, regionId }).catch(() => undefined);
+      await this.deletePortWithConflictRetry(client, mgmtPort.id, regionId).catch((err) => {
+        this.logger.warn(
+          `Best-effort delete of container host management port ${mgmtPort.id} failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
     };
 
     const metadata: Record<string, string> = {
@@ -1306,6 +1312,9 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
           }`,
         );
       });
+      if (cleanedUp) {
+        await this.waitForServerDeleted(client, serverId, regionId);
+      }
       await cleanupAllocatedNetwork();
       if (request.onProvisionFailed) {
         try {
@@ -1353,9 +1362,81 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     };
   }
 
+  private isPortConflictError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const record = error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+    if (record.status === 409 || record.statusCode === 409) return true;
+    if (typeof record.code === 'string' && /conflict|port.?in.?use/i.test(record.code)) return true;
+    if (typeof record.message === 'string' && /\b409\b|PortInUse|currently has device_id|conflict/i.test(record.message)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isServerGoneError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const record = error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+    if (record.status === 404 || record.statusCode === 404) return true;
+    if (typeof record.message === 'string' && /\b404\b|not\s+found/i.test(record.message)) return true;
+    return false;
+  }
+
+  private async waitForServerDeleted(
+    client: OpenStackClient,
+    serverId: string,
+    regionId?: string,
+  ): Promise<void> {
+    if (typeof client.getServer !== 'function') return;
+    const stepMs = Math.min(Math.max(this.pollIntervalMs, 1), 1_000);
+    const maxDeleteWaitMs = Math.min(this.maxWaitMs, 30_000);
+    const deadline = Date.now() + maxDeleteWaitMs;
+    while (Date.now() < deadline) {
+      try {
+        const server = await client.getServer(serverId, regionId);
+        if (!server || server.status?.toUpperCase() === 'DELETED') {
+          return;
+        }
+      } catch (error) {
+        if (this.isServerGoneError(error)) {
+          return;
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+    }
+  }
+
+  private async deletePortWithConflictRetry(
+    client: OpenStackClient,
+    portId: string,
+    regionId?: string,
+    maxAttempts = 5,
+  ): Promise<void> {
+    const baseDelayMs = Math.min(Math.max(this.pollIntervalMs, 1), 500);
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await client.deletePort(portId, { ignoreNotFound: true, regionId });
+        return;
+      } catch (error) {
+        lastError = error;
+        if (this.isServerGoneError(error)) {
+          return;
+        }
+        if (!this.isPortConflictError(error) || attempt >= maxAttempts) {
+          throw error;
+        }
+        const delayMs = baseDelayMs * 2 ** (attempt - 1);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    if (lastError) throw lastError;
+  }
+
   async destroyHost(host: ContainerHostRecord): Promise<void> {
     const { client, regionId } = await this.resolveClient(host.cloudWorkspaceId);
     await client.deleteServer(host.instanceId, { ignoreNotFound: true, regionId });
+    await this.waitForServerDeleted(client, host.instanceId, regionId);
     if (host.managementFloatingIpId) {
       await client
         .deleteFloatingIp(host.managementFloatingIpId, { ignoreNotFound: true, regionId })
@@ -1373,15 +1454,13 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       }
     }
     if (host.managementPortId) {
-      await client
-        .deletePort(host.managementPortId, { ignoreNotFound: true, regionId })
-        .catch((error) => {
-          this.logger.warn(
-            `Best-effort delete of container host management port ${host.managementPortId} failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        });
+      await this.deletePortWithConflictRetry(client, host.managementPortId, regionId).catch((error) => {
+        this.logger.warn(
+          `Best-effort delete of container host management port ${host.managementPortId} failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
     }
   }
 

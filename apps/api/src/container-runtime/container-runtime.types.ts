@@ -633,6 +633,7 @@ export interface ContainerExecTokenPayload {
   exp: number;
   shell?: string[];
   user?: string;
+  maxSessionEndAt?: number;
 }
 
 export interface ContainerExecTokenExpectedContext {

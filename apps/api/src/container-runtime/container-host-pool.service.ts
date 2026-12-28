@@ -29,7 +29,9 @@ import {
   type DockerMtlsClientLike,
 } from './docker-mtls-client';
 import {
+  extractImageRegistryHost,
   extractRegistryHostPort,
+  normalizeRegistryHostForMatch,
   rewritePrivateRegistryImageRef,
 } from './registry-endpoint';
 
@@ -269,6 +271,7 @@ export class ContainerHostPoolService {
   private readonly singleDeploymentWorkspaces = new Map<string, string | undefined>();
   private readonly clientCache = new Map<string, DockerMtlsClientLike>();
   private readonly inFlightPullCountByHost = new Map<string, number>();
+  private readonly pendingSingleContainerCountByHost = new Map<string, number>();
   private readonly activeExternalTcpForwards = new Set<string>();
   private readonly reservedHostKeys = new Set<string>();
   private hostSequence = 0;
@@ -340,6 +343,81 @@ export class ContainerHostPoolService {
       if (Number.isInteger(parsedSeq) && parsedSeq > this.hostSequence) {
         this.hostSequence = parsedSeq;
       }
+    }
+  }
+
+  hydrateSingleDeployment(deployment: ManagedContainerDeployment, cloudWorkspaceId?: string): void {
+    if (!deployment.instanceId?.trim() || !deployment.hostKey?.trim() || !deployment.containerId?.trim()) {
+      return;
+    }
+    if (!this.singleDeployments.has(deployment.instanceId)) {
+      this.singleDeployments.set(deployment.instanceId, deployment);
+      this.singleDeploymentWorkspaces.set(deployment.instanceId, cloudWorkspaceId);
+    }
+    const host = this.getHost(deployment.hostKey, cloudWorkspaceId);
+    if (host && !host.activeSingleContainerIds.includes(deployment.containerId)) {
+      host.activeSingleContainerIds.push(deployment.containerId);
+    }
+  }
+
+  hydrateRangeLease(input: {
+    rangeInstanceId: string;
+    cloudWorkspaceId?: string;
+    hostKey: string;
+    attachedZones: AttachedZoneHostInterface[];
+    deployments: ManagedContainerDeployment[];
+  }): void {
+    if (!input.rangeInstanceId?.trim() || !input.hostKey?.trim()) {
+      return;
+    }
+    const deploymentsMap = new Map<string, ManagedContainerDeployment>();
+    for (const dep of input.deployments) {
+      deploymentsMap.set(dep.nodeKey, dep);
+    }
+    const leaseState: RangeLeaseState = {
+      rangeInstanceId: input.rangeInstanceId,
+      cloudWorkspaceId: input.cloudWorkspaceId,
+      hostKey: input.hostKey,
+      attachedZones: input.attachedZones,
+      parentNetdevGuards: [],
+      policiesByNodeKey: new Map(),
+      deployments: deploymentsMap,
+    };
+    const existingMulti = this.multiHostRangeLeases.get(input.rangeInstanceId);
+    if (existingMulti) {
+      if (!existingMulti.some((l) => l.hostKey === input.hostKey)) {
+        existingMulti.push(leaseState);
+      }
+      return;
+    }
+    const existingSingle = this.rangeLeases.get(input.rangeInstanceId);
+    if (existingSingle) {
+      if (existingSingle.hostKey === input.hostKey) {
+        return;
+      }
+      this.multiHostRangeLeases.set(input.rangeInstanceId, [existingSingle, leaseState]);
+      return;
+    }
+    this.rangeLeases.set(input.rangeInstanceId, leaseState);
+  }
+
+  private getHostSingleContainerLoad(host: ContainerHostRecord): number {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    return host.activeSingleContainerIds.length + (this.pendingSingleContainerCountByHost.get(key) ?? 0);
+  }
+
+  private reservePendingSingleContainerSlot(host: ContainerHostRecord): void {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    this.pendingSingleContainerCountByHost.set(key, (this.pendingSingleContainerCountByHost.get(key) ?? 0) + 1);
+  }
+
+  private releasePendingSingleContainerSlot(host: ContainerHostRecord): void {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    const next = (this.pendingSingleContainerCountByHost.get(key) ?? 0) - 1;
+    if (next <= 0) {
+      this.pendingSingleContainerCountByHost.delete(key);
+    } else {
+      this.pendingSingleContainerCountByHost.set(key, next);
     }
   }
 
@@ -549,16 +627,32 @@ export class ContainerHostPoolService {
       }
 
       const pulledImages = new Set<string>();
-      const effectiveRegistryAuth = this.alignRegistryAuth(
-        request.registryAuth ?? workspaceRuntime.registryAuth,
-        effectivePullHost ?? host.registryPullHost,
-      );
+      const baseRegistryAuth = request.registryAuth ?? workspaceRuntime.registryAuth;
+      const targetPullHost = effectivePullHost ?? host.registryPullHost;
       for (const binding of plan.containerBindings) {
         const endPull = this.beginHostPull(host);
         let created: { id: string; warnings: string[] };
+        let allocatedProxyPort: number | undefined;
+        let platformAllocatedPorts: OpenStackContainerPortExposure[] | undefined;
+        if (binding.spec.publicAccess?.mode === 'http_proxy') {
+          const targetPort =
+            binding.spec.publicAccess.containerPort ?? binding.spec.ports?.[0]?.containerPort ?? 80;
+          allocatedProxyPort = this.allocateProxyHighPort(host, `${request.rangeInstanceId}:${binding.nodeKey}`);
+          platformAllocatedPorts = [
+            {
+              containerPort: targetPort,
+              protocol: binding.spec.publicAccess.protocol ?? 'tcp',
+              hostIp: host.managementIp,
+              hostPort: allocatedProxyPort,
+            },
+          ];
+        }
         try {
           if (request.pullImages !== false && !pulledImages.has(binding.spec.image)) {
-            await client.pullImage(binding.spec.image, effectiveRegistryAuth);
+            await client.pullImage(
+              binding.spec.image,
+              this.alignRegistryAuth(baseRegistryAuth, targetPullHost, binding.spec.image),
+            );
             pulledImages.add(binding.spec.image);
           }
 
@@ -572,6 +666,7 @@ export class ContainerHostPoolService {
             networkName: binding.dockerNetworkName,
             fixedIp: binding.fixedIp,
             ports: binding.spec.ports,
+            ...(platformAllocatedPorts ? { platformAllocatedPorts } : {}),
             env: binding.spec.env,
             command: binding.spec.command,
             entrypoint: binding.spec.entrypoint,
@@ -612,6 +707,7 @@ export class ContainerHostPoolService {
           dockerNetworkName: binding.dockerNetworkName,
           dockerNetworkId: networkIdByName.get(binding.dockerNetworkName) ?? '',
           fixedIp: binding.fixedIp,
+          ...(allocatedProxyPort !== undefined ? { allocatedProxyPort } : {}),
           spec: binding.spec,
           status: 'running',
         };
@@ -895,6 +991,7 @@ export class ContainerHostPoolService {
       const effectiveRegistryAuth = this.alignRegistryAuth(
         request.registryAuth ?? workspaceRuntime.registryAuth,
         effectivePullHost ?? host.registryPullHost,
+        plan.spec.image,
       );
       const endPull = this.beginHostPull(host);
       let created: { id: string; warnings: string[] };
@@ -1015,6 +1112,10 @@ export class ContainerHostPoolService {
         await this.notifyHostUpdated(host, request.cloudWorkspaceId);
       }
       throw error;
+    } finally {
+      if (!requiresDedicatedHost) {
+        this.releasePendingSingleContainerSlot(host);
+      }
     }
   }
 
@@ -1111,6 +1212,11 @@ export class ContainerHostPoolService {
     await this.ignoreOnlyNotFound(() =>
       client.removeContainer(oldContainerId, { force: true, removeVolumes: true }),
     );
+    if (deployment.containerName && deployment.containerName !== oldContainerId) {
+      await this.ignoreOnlyNotFound(() =>
+        client.removeContainer(deployment.containerName, { force: true, removeVolumes: true }),
+      );
+    }
 
     const resolvedImage = this.resolvePullImageRef(deployment.spec.image, host.registryPullHost);
     deployment.spec.image = resolvedImage;
@@ -1138,7 +1244,10 @@ export class ContainerHostPoolService {
     let recreated: { id: string; warnings: string[] };
     try {
       if (options?.pullImage) {
-        await client.pullImage(resolvedImage, this.alignRegistryAuth(options.registryAuth, host.registryPullHost));
+        await client.pullImage(
+          resolvedImage,
+          this.alignRegistryAuth(options.registryAuth, host.registryPullHost, resolvedImage),
+        );
       }
 
       recreated = await client.createContainer({
@@ -1178,7 +1287,20 @@ export class ContainerHostPoolService {
     } finally {
       endPull();
     }
-    await client.startContainer(recreated.id);
+    try {
+      await client.startContainer(recreated.id);
+    } catch (err) {
+      await this.bestEffortCleanup(() =>
+        client.removeContainer(recreated.id, { force: true, removeVolumes: true }),
+      );
+      if (deployment.deploymentMode !== 'range_hybrid') {
+        host.activeSingleContainerIds = host.activeSingleContainerIds.filter(
+          (id) => id !== oldContainerId && id !== recreated.id,
+        );
+      }
+      deployment.status = 'stopped';
+      throw err;
+    }
 
     deployment.containerId = recreated.id;
     deployment.status = 'running';
@@ -1191,14 +1313,16 @@ export class ContainerHostPoolService {
         await this.bestEffortCleanup(() =>
           client.removeContainer(recreated.id, { force: true, removeVolumes: true }),
         );
+        deployment.status = 'stopped';
         throw err;
       }
     }
 
     if (deployment.deploymentMode !== 'range_hybrid') {
-      host.activeSingleContainerIds = host.activeSingleContainerIds.map((id) =>
-        id === oldContainerId ? recreated.id : id,
-      );
+      const replaced = host.activeSingleContainerIds.includes(oldContainerId);
+      host.activeSingleContainerIds = replaced
+        ? host.activeSingleContainerIds.map((id) => (id === oldContainerId ? recreated.id : id))
+        : [...host.activeSingleContainerIds.filter((id) => id !== recreated.id), recreated.id];
     }
     host.lastUsedAt = this.clock().toISOString();
 
@@ -1210,18 +1334,47 @@ export class ContainerHostPoolService {
     options: SnapshotContainerOptions,
   ): Promise<ContainerSnapshotResult> {
     const { deployment, host, client } = this.resolveDeployment(ref);
+    const rawTargetRepo = options.targetRepo?.trim() ?? '';
+    const rawTargetTag = options.targetTag?.trim() ?? '';
+    if (
+      !rawTargetRepo ||
+      rawTargetRepo.length > 255 ||
+      rawTargetRepo.includes('..') ||
+      /[\s@#?]/.test(rawTargetRepo)
+    ) {
+      throw new Error('Snapshot targetRepo is invalid.');
+    }
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(rawTargetTag)) {
+      throw new Error('Snapshot targetTag must match OCI tag grammar.');
+    }
+    if (
+      options.push === false &&
+      (host.state === 'shared_single' || deployment.deploymentMode === 'single_isolated')
+    ) {
+      throw new Error('shared_single hosts forbid push=false local tag snapshots to prevent cross-tenant image poisoning.');
+    }
+
     const workspaceRuntime =
       !options.registryAuth || !host.registryPullHost || !host.registryProject
         ? await this.resolveWorkspaceRuntime(host.cloudWorkspaceId)
         : undefined;
     const effectivePullHost = host.registryPullHost ?? workspaceRuntime?.privateRegistryPullHost;
     const effectiveProject = host.registryProject ?? workspaceRuntime?.registryProject;
-    const qualifiedRepo = this.qualifyRegistryRepo(options.targetRepo, effectivePullHost, effectiveProject);
+    const qualifiedRepo = this.qualifyRegistryRepo(rawTargetRepo, effectivePullHost, effectiveProject);
+
+    const helperImage = this.resolvePullImageRef(
+      process.env.OPENSTACK_CONTAINER_HELPER_IMAGE?.trim() || 'alpine:3.20',
+      effectivePullHost,
+    ).toLowerCase();
+    const candidateImageRef = `${qualifiedRepo}:${rawTargetTag}`.toLowerCase();
+    if (candidateImageRef === helperImage || candidateImageRef === 'alpine:3.20') {
+      throw new Error('Snapshot target cannot overwrite the host maintenance helper image.');
+    }
 
     const commit = await client.commitContainer({
       containerId: deployment.containerId,
       repo: qualifiedRepo,
-      tag: options.targetTag,
+      tag: rawTargetTag,
       comment: options.comment ?? `Snapshot for ${deployment.instanceId}/${deployment.nodeKey}`,
       author: options.author ?? 'cyber-range-platform',
       pause: true,
@@ -1231,10 +1384,11 @@ export class ContainerHostPoolService {
     if (options.push !== false) {
       const pushed = await client.pushImage({
         repo: qualifiedRepo,
-        tag: options.targetTag,
+        tag: rawTargetTag,
         registryAuth: this.alignRegistryAuth(
           options.registryAuth ?? workspaceRuntime?.registryAuth,
           effectivePullHost,
+          qualifiedRepo,
         ),
       });
       digest = pushed.digest;
@@ -1909,15 +2063,19 @@ export class ContainerHostPoolService {
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length < this.config.maxSingleContainersPerHost,
+            this.getHostSingleContainerLoad(h) < this.config.maxSingleContainersPerHost,
         )
-        .sort((a, b) => b.activeSingleContainerIds.length - a.activeSingleContainerIds.length);
+        .sort((a, b) => this.getHostSingleContainerLoad(b) - this.getHostSingleContainerLoad(a));
 
       let didAwaitHealthCheck = false;
       for (const candidate of sharedCandidates) {
         didAwaitHealthCheck = true;
         const registryChanged = this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
+          if (this.getHostSingleContainerLoad(candidate) >= this.config.maxSingleContainersPerHost) {
+            continue;
+          }
+          this.reservePendingSingleContainerSlot(candidate);
           if (registryChanged) {
             await this.notifyHostUpdated(candidate, cloudWorkspaceId);
           }
@@ -1938,7 +2096,7 @@ export class ContainerHostPoolService {
             h.state === 'warm' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length === 0,
+            this.getHostSingleContainerLoad(h) === 0,
         )
         .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
@@ -1946,9 +2104,16 @@ export class ContainerHostPoolService {
         didAwaitHealthCheck = true;
         this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
+          if (
+            (candidate.state !== 'warm' && candidate.state !== 'shared_single') ||
+            this.getHostSingleContainerLoad(candidate) >= this.config.maxSingleContainersPerHost
+          ) {
+            continue;
+          }
           candidate.state = 'shared_single';
           candidate.role = 'shared_single';
           candidate.lastUsedAt = this.clock().toISOString();
+          this.reservePendingSingleContainerSlot(candidate);
           await this.notifyHostReady(candidate, cloudWorkspaceId);
           return candidate;
         }
@@ -1965,7 +2130,7 @@ export class ContainerHostPoolService {
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length < this.config.maxSingleContainersPerHost,
+            this.getHostSingleContainerLoad(h) < this.config.maxSingleContainersPerHost,
         );
         if (hasFreshCandidate) {
           continue;
@@ -2054,7 +2219,9 @@ export class ContainerHostPoolService {
 
       this.pendingSharedSingleProvisionByWorkspace.set(wsKey, provisionPromise);
       try {
-        return await provisionPromise;
+        const provisionedHost = await provisionPromise;
+        this.reservePendingSingleContainerSlot(provisionedHost);
+        return provisionedHost;
       } finally {
         if (this.pendingSharedSingleProvisionByWorkspace.get(wsKey) === provisionPromise) {
           this.pendingSharedSingleProvisionByWorkspace.delete(wsKey);
@@ -2256,12 +2423,26 @@ export class ContainerHostPoolService {
     return host.cloudWorkspaceId?.trim() === requested;
   }
 
+  isExternalPlatformMode(): boolean {
+    return this.config.infrastructure?.externalPlatformMode === true;
+  }
+
   private alignRegistryAuth(
     auth: DockerRegistryAuth | undefined,
     pullHost: string | null | undefined,
+    imageOrRepo?: string,
   ): DockerRegistryAuth | undefined {
     if (!auth) return undefined;
-    const normalized = extractRegistryHostPort(pullHost);
+    const normalized = extractRegistryHostPort(pullHost)?.toLowerCase();
+    if (imageOrRepo !== undefined) {
+      const imageHost = normalizeRegistryHostForMatch(extractImageRegistryHost(imageOrRepo));
+      const authHostRaw = normalized ?? extractRegistryHostPort(auth.serveraddress)?.toLowerCase() ?? null;
+      const authHost = normalizeRegistryHostForMatch(authHostRaw);
+      if (!imageHost || !authHost || imageHost !== authHost) {
+        return undefined;
+      }
+      return { ...auth, serveraddress: authHostRaw ?? authHost };
+    }
     if (!normalized) return auth;
     return { ...auth, serveraddress: normalized };
   }

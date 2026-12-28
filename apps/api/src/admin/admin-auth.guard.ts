@@ -260,6 +260,10 @@ export class AdminAuthGuard implements CanActivate {
       return true;
     }
 
+    if (pathname === '/admin/openstack/flavors' && method === 'GET') {
+      return true;
+    }
+
     if (
       (/^\/admin\/openstack\/containers\/(?:leases|proxy-auth)$/.test(pathname) && method === 'GET') ||
       (/^\/admin\/openstack\/containers\/(?:single|[^/]+\/(?:proxy-session|start|stop|reset|snapshot|exec-token|destroy))$/.test(pathname) &&
