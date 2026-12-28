@@ -21,5 +21,9 @@ exports.accountAccessIssue = function accountAccessIssue(account, now = new Date
 };
 
 exports.accountAccessInclude = {
-  classEnrollments: { where: { removedAt: null, legacyReviewRequired: false }, include: { class: { include: { cloudWorkspace: true } } } },
+  classEnrollments: {
+    where: { removedAt: null, legacyReviewRequired: false },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    include: { class: { include: { cloudWorkspace: true } } },
+  },
 };

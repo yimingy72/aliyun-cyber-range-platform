@@ -97,9 +97,10 @@ export class TeachingLearnerAccountsService {
     }
     const normalizedUsername = normalizeLearnerUsername(input.username);
     const existing = await tx.platformUser.findUnique({ where: { id: input.targetUserId }, include: credentialInclude });
+    const existingEnrollment = existing?.classEnrollments.find(e => e.classId === input.classId);
     if (existing && (ordinaryLearnerIssue(existing) || accountAccessIssue(existing) || existing.oidcSubject !== input.subject || existing.oidcIssuer !== this.issuer()
-      || existing.loginUsername !== learnerTechnicalUsername(input.targetUserId) || existing.classEnrollments[0]?.classId !== input.classId
-      || existing.classEnrollments[0]?.normalizedUsername !== normalizedUsername)) throw new ConflictException('原账号、权限或班级与旧行不一致，不能接管。');
+      || existing.loginUsername !== learnerTechnicalUsername(input.targetUserId) || !existingEnrollment
+      || existingEnrollment.normalizedUsername !== normalizedUsername)) throw new ConflictException('原账号、权限或班级与旧行不一致，不能接管。');
     if (await tx.classEnrollment.count({ where: { classId: input.classId, normalizedUsername, removedAt: null, userId: { not: input.targetUserId } } })) throw new ConflictException('本班同名已属于其它账号。');
     if (await tx.identityAccountOperation.count({ where: { targetUserId: input.targetUserId, state: { notIn: terminal } } })) throw new ConflictException('原账号有其它未完成身份操作。');
     const data: Data = { classId: target.id, cloudWorkspaceId: target.cloudWorkspaceId!, username: input.username, normalizedUsername,
@@ -125,7 +126,8 @@ export class TeachingLearnerAccountsService {
       const readAllowed = (await this.access.teaching(request.adminUser, 'teaching.learner.password.read', target.cloudWorkspaceId!, target.id)).ok;
       const createAllowed = (await this.access.teaching(request.adminUser, 'iam.user.create_learner', target.cloudWorkspaceId!, target.id)).ok;
       const credentialAvailable = Boolean(readAllowed && user && latest?.id === op.id
-        && !accountAccessIssue(user) && !ordinaryLearnerIssue(user) && hasReadablePassword(op, user) && user.classEnrollments[0]?.classId === data.classId
+        && !accountAccessIssue(user) && !ordinaryLearnerIssue(user) && hasReadablePassword(op, user)
+        && user.classEnrollments.some(e => e.classId === data.classId && !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt)
         && !await this.prisma.identityAccountOperation.count({ where: { targetUserId: user.id, state: { notIn: terminal } } }));
       return { id: op.id, operationId: op.id, userId: op.targetUserId, state: op.state, status: op.state, stage: op.stage, errorCode: op.errorCode,
         username: data.username, displayName: data.displayName, classId: data.classId, className: target.name, classCode: target.code, createdAt: op.createdAt,
@@ -426,11 +428,24 @@ export class TeachingLearnerAccountsService {
     } else {
       await this.authorize(request, data.classId, workspaceId, tx);
       const user = await tx.platformUser.findUnique({ where: { id: op.targetUserId }, include: credentialInclude });
-      if (user && user.classEnrollments[0]?.classId !== data.classId) {
-        const anchor = user.classEnrollments[0] ?? await tx.classEnrollment.findFirst({ where: { userId: user.id, legacyReviewRequired: false },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
-        if (!anchor) throw new NotFoundException('学员不在可管理范围。');
-        await this.classes.manageable(request.adminUser, anchor.classId, workspaceId, 'teaching.class.read', tx);
+      if (user && !user.classEnrollments.some(e => e.classId === data.classId)) {
+        const anchors = user.classEnrollments.length
+          ? user.classEnrollments
+          : await tx.classEnrollment.findMany({ where: { userId: user.id, legacyReviewRequired: false },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 });
+        if (!anchors.length) throw new NotFoundException('学员不在可管理范围。');
+        let readable = false;
+        let lastError: unknown;
+        for (const anchor of anchors) {
+          try {
+            await this.classes.manageable(request.adminUser, anchor.classId, workspaceId, 'teaching.class.read', tx);
+            readable = true;
+            break;
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        if (!readable) throw lastError ?? new NotFoundException('学员不在可管理范围。');
       }
     }
     return op;

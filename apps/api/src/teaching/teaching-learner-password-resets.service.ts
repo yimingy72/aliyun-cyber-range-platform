@@ -154,7 +154,7 @@ export class TeachingLearnerPasswordResetsService {
       const data = op.requestData as { classId: string; enrollmentId: string };
       const user = users.find(user => user.id === op.targetUserId);
       return allowedClasses.get(data.classId) && user && !ordinaryLearnerIssue(user)
-        && user.classEnrollments[0]?.classId === data.classId && user.classEnrollments[0]?.id === data.enrollmentId
+        && user.classEnrollments.some(e => e.classId === data.classId && e.id === data.enrollmentId)
         && user.oidcIssuer === op.issuer && user.oidcSubject === op.externalSubject;
     });
     return { batch, operations, hasUnavailableItems: operations.length !== rows.length };

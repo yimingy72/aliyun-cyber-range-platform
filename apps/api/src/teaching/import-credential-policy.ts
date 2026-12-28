@@ -10,5 +10,5 @@ export function latestImportCredentialOperation(row: { identityOperation: Identi
 }
 export function importCredentialAvailable(op: IdentityAccountOperation, user: ImportLearner | undefined, _actorId: string, classId: string, now = new Date()) {
   return Boolean(user && hasReadablePassword(op, user, now) && !accountAccessIssue(user) && !ordinaryLearnerIssue(user)
-    && user.classEnrollments[0]?.classId === classId);
+    && user.classEnrollments.some(e => e.classId === classId && !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt));
 }

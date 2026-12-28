@@ -734,7 +734,8 @@ export class TheoryAssessmentService {
     const learners = await readLearnerParticipation(tx, members.map(member => member.userId), now);
     return members.filter(member => {
       const learner = learners.get(member.userId);
-      return learner && !learner.issue && learner.current?.classId === classId;
+      const enrollment = learner?.enrollmentForClass(classId);
+      return Boolean(learner && !learner.issue && enrollment?.class.expiresAt && enrollment.class.expiresAt > now);
     }).map(member => ({ userId: member.userId, username: member.username! }));
   }
 
@@ -840,8 +841,11 @@ export class TheoryAssessmentService {
     const userId = request.adminUser.id;
     const learners = await readLearnerParticipation(tx, [userId], now);
     const learner = learners.get(userId);
-    if (!learner || learner.issue || !learner.current?.class.expiresAt) throw new ForbiddenException('当前账号或班级无有效考核资格。');
-    return { current: { ...learner.current.class, username: learner.current.username }, learners, learner };
+    const active = learner?.enrollments.find(e => e.class.expiresAt && e.class.expiresAt > now) ?? learner?.current;
+    if (!learner || learner.issue || !active?.class.expiresAt || !active.class.cloudWorkspaceId) {
+      throw new ForbiddenException('当前账号或班级无有效考核资格。');
+    }
+    return { current: { ...active.class, username: active.username }, learners, learner };
   }
 
   private async learnerAccess(tx: Tx, request: Request, now: Date) {
@@ -882,14 +886,17 @@ export class TheoryAssessmentService {
     }
     return this.transaction(async tx => {
       const now = new Date();
-      const current = await this.learnerAccess(tx, request, now);
+      const { current, learner } = await this.learnerAccessWithMap(tx, request, now);
       const bounds = await scheduleBounds(tx, window);
       const phaseMatch = phase === 'scheduled' ? { opensAt: { gt: now }, closesAt: { gt: now } }
         : phase === 'open' ? { opensAt: { lte: now }, closesAt: { gt: now } }
         : phase === 'ended' ? { closesAt: { lte: now } } : {};
       const userId = request.adminUser.id;
+      const practiceClassIds = learner.enrollments
+        .filter(e => Boolean(e.username) && e.class.cloudWorkspaceId === current.cloudWorkspaceId)
+        .map(e => e.classId);
       const where: Prisma.TheoryAssessmentTaskWhereInput = { publishedAt: { not: null }, kind,
-        ...(kind === 'practice' ? { classId: current.username ? current.id : '', participants: { none: { userId, revokedAt: { not: null } } } }
+        ...(kind === 'practice' ? { classId: { in: practiceClassIds }, participants: { none: { userId, revokedAt: { not: null } } } }
           : { participants: { some: { userId } } }),
         class: { cloudWorkspaceId: current.cloudWorkspaceId },
         AND: [phaseMatch, ...(bounds ? [{ opensAt: { lt: bounds.last }, closesAt: { gt: bounds.first } }] : [])],
@@ -903,7 +910,11 @@ export class TheoryAssessmentService {
         loadTaskQuestionStats(tx, rows.map(row => row.id)),
       ]);
       return {
-        items: rows.map(row => learnerTaskView(row, now, current.expiresAt!, statsById.get(row.id) ?? formatQuestionStats(0, 0, false), results.get(row.id))),
+        items: rows.map(row => {
+          const matched = learner.enrollmentForClass(row.classId);
+          const classDeadline = matched ? (matched.class.expiresAt ?? new Date(0)) : current.expiresAt!;
+          return learnerTaskView(row, now, classDeadline, statsById.get(row.id) ?? formatQuestionStats(0, 0, false), results.get(row.id));
+        }),
         total, page, pageSize, serverNow: now,
       };
     });
@@ -912,18 +923,20 @@ export class TheoryAssessmentService {
   async learnerTask(request: Request, taskId: string) {
     return this.transaction(async tx => {
       const now = new Date();
-      const current = await this.learnerAccess(tx, request, now);
+      const { current, learner } = await this.learnerAccessWithMap(tx, request, now);
       const userId = request.adminUser.id;
       const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, select: learnerTaskSelect(userId) });
+      const matched = task ? learner.enrollmentForClass(task.classId) : undefined;
       if (!task?.publishedAt || (task.kind === 'practice'
-        ? task.classId !== current.id || !current.username || task.participants[0]?.revokedAt
+        ? !matched || !matched.username || task.participants[0]?.revokedAt
         : !task.participants.length)) throw new NotFoundException('未找到可参加的任务。');
       await this.assertTaskWorkspace(tx, task, current.cloudWorkspaceId);
       const [results, statsById] = await Promise.all([
         this.roundAvailability(tx, [task], userId, now),
         loadTaskQuestionStats(tx, [task.id]),
       ]);
-      return learnerTaskView(task, now, current.expiresAt!, statsById.get(task.id) ?? formatQuestionStats(0, 0, false), results.get(task.id));
+      const classDeadline = matched ? (matched.class.expiresAt ?? new Date(0)) : current.expiresAt!;
+      return learnerTaskView(task, now, classDeadline, statsById.get(task.id) ?? formatQuestionStats(0, 0, false), results.get(task.id));
     });
   }
 
@@ -967,10 +980,11 @@ export class TheoryAssessmentService {
     return this.transaction(async tx => {
       const userId = request.adminUser.id;
       const access = await this.learnerAccessWithMap(tx, request, new Date());
-      const { current } = access;
+      const { current, learner } = access;
       await tx.$queryRaw`SELECT id FROM "TheoryAssessmentTask" WHERE id = ${taskId} FOR SHARE`;
       const task = await tx.theoryAssessmentTask.findUnique({ where: { id: taskId }, select: taskScalarSelect });
-      if (!task?.publishedAt || task.kind === 'practice' && (task.classId !== current.id || !current.username)) {
+      const matched = task ? learner.enrollmentForClass(task.classId) : undefined;
+      if (!task?.publishedAt || task.kind === 'practice' && (!matched || !matched.username)) {
         throw new NotFoundException('未找到可参加的任务。');
       }
       if (restart && task.kind !== 'practice') throw new ConflictException('只有练习允许重新开始当前作答。');
@@ -980,7 +994,7 @@ export class TheoryAssessmentService {
         const hasSeat = await tx.theoryAssessmentParticipant.findUnique({ where: { taskId_userId: { taskId, userId } }, select: { taskId: true } });
         if (!hasSeat && !restart) {
           if (taskPhase(task, new Date()) !== 'open') throw new ConflictException('当前时间不在练习开放窗口内。');
-          await tx.theoryAssessmentParticipant.createMany({ data: { taskId, userId, username: current.username! }, skipDuplicates: true });
+          await tx.theoryAssessmentParticipant.createMany({ data: { taskId, userId, username: matched!.username! }, skipDuplicates: true });
         }
       }
       const seat = await this.participant(tx, taskId, userId, true);
@@ -997,10 +1011,11 @@ export class TheoryAssessmentService {
         [userId, { ...access.learner, ...evaluated }],
       ]);
       const bulk = { learners: bulkLearners, classes: new Map([[originalClass.id, originalClass]]) };
+      const taskClassExpiry = matched ? matched.class.expiresAt : current.expiresAt;
       if (attemptId) {
         const refreshed = await this.settle(tx, await this.readAttempt(tx, attemptId), now, bulk);
         if (previous) return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
-        if (restart && refreshed.state === 'auto_submitted' && (taskPhase(task, now) !== 'open' || !current.expiresAt || current.expiresAt <= now)) {
+        if (restart && refreshed.state === 'auto_submitted' && (taskPhase(task, now) !== 'open' || !taskClassExpiry || taskClassExpiry <= now)) {
           await tx.theoryAssessmentStartRequest.create({ data: { taskId, userId, operationId, attemptId, replacesAttemptId: restart.attemptId } });
           return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
         }
@@ -1016,11 +1031,11 @@ export class TheoryAssessmentService {
           return attemptView(tx, refreshed, now, { cloudWorkspaceId: originalClass.cloudWorkspaceId });
         }
       }
-      if (!current.expiresAt || current.expiresAt <= now) throw new ForbiddenException('当前班级已到期。');
+      if (!taskClassExpiry || taskClassExpiry <= now) throw new ForbiddenException('当前班级已到期。');
       if (taskPhase(task, now) !== 'open') throw new ConflictException('当前时间不在任务开放窗口内。');
       if (task.maxAttempts !== null && seat._count.attempts >= task.maxAttempts) throw new ConflictException('已用完本考核的作答次数。');
       const durationDeadline = task.durationMinutes === null ? Infinity : now.getTime() + task.durationMinutes * 60000;
-      const deadline = new Date(Math.min(durationDeadline, current.expiresAt!.getTime(), task.closesAt.getTime()));
+      const deadline = new Date(Math.min(durationDeadline, taskClassExpiry.getTime(), task.closesAt.getTime()));
       await storeAttemptPaper(tx, taskId, task.revision);
       const created = await tx.theoryAssessmentAttempt.create({
         data: {
@@ -1056,15 +1071,19 @@ export class TheoryAssessmentService {
     const target = bulk ? bulk.classes.get(task.classId) : await tx.teachingClass.findUnique({
       where: { id: task.classId }, select: { id: true, deletedAt: true, cloudWorkspaceId: true },
     });
-    if (!target || target.deletedAt || !learner?.current || learner.current.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
+    const matched = learner?.enrollmentForClass(task.classId);
+    const sameWorkspaceEnrollment = matched
+      ?? learner?.enrollments.find(e => e.class.cloudWorkspaceId === target?.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt > now)
+      ?? learner?.enrollments.find(e => e.class.cloudWorkspaceId === target?.cloudWorkspaceId);
+    if (!target || target.deletedAt || !sameWorkspaceEnrollment || sameWorkspaceEnrollment.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
       return this.finalize(tx, attempt, 'interrupted', 'class_unavailable', now);
     }
-    if (task.kind === 'practice' && learner.current.classId !== task.classId) {
+    if (task.kind === 'practice' && !matched) {
       return this.finalize(tx, attempt, 'interrupted', 'practice_membership_changed', now);
     }
-    const classExpiry = learner.current.class.expiresAt;
+    const classExpiry = (matched ?? sameWorkspaceEnrollment).class.expiresAt;
     const currentDeadline = classExpiry && classExpiry < task.closesAt ? classExpiry : task.closesAt;
-    if (learner.issue && !learner.classOwnedExpiry) return this.finalize(tx, attempt, 'interrupted', 'account_unavailable', now);
+    if (learner!.issue && !learner!.classOwnedExpiry) return this.finalize(tx, attempt, 'interrupted', 'account_unavailable', now);
     if (currentDeadline < attempt.deadline) {
       await tx.theoryAssessmentAttempt.update({ where: { id: attempt.id }, data: { deadline: currentDeadline }, select: { id: true } });
       attempt = { ...attempt, deadline: currentDeadline };
@@ -1497,21 +1516,25 @@ export class TheoryAssessmentService {
         }
         const learner = learners.get(attempt.userId);
         const target = classesById.get(task.classId);
-        if (!target || target.deletedAt || !learner?.current || learner.current.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
+        const matched = learner?.enrollmentForClass(task.classId);
+        const sameWorkspaceEnrollment = matched
+          ?? learner?.enrollments.find(e => e.class.cloudWorkspaceId === target?.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt > now)
+          ?? learner?.enrollments.find(e => e.class.cloudWorkspaceId === target?.cloudWorkspaceId);
+        if (!target || target.deletedAt || !sameWorkspaceEnrollment || sameWorkspaceEnrollment.class.cloudWorkspaceId !== target.cloudWorkspaceId) {
           toFinalize.push({
             id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
             endReason: 'class_unavailable', result: { status: 'needs_review' },
           });
           continue;
         }
-        if (task.kind === 'practice' && learner.current.classId !== task.classId) {
+        if (task.kind === 'practice' && !matched) {
           toFinalize.push({
             id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
             endReason: 'practice_membership_changed', result: { status: 'needs_review' },
           });
           continue;
         }
-        if (learner.issue && !learner.classOwnedExpiry) {
+        if (learner!.issue && !learner!.classOwnedExpiry) {
           toFinalize.push({
             id: attempt.id, state: 'interrupted', deadline: attempt.deadline, endedAt: now,
             endReason: 'account_unavailable', result: { status: 'needs_review' },
@@ -1519,7 +1542,7 @@ export class TheoryAssessmentService {
           continue;
         }
 
-        const classExpiry = learner.current.class.expiresAt;
+        const classExpiry = (matched ?? sameWorkspaceEnrollment).class.expiresAt;
         const currentDeadline = classExpiry && classExpiry < task.closesAt ? classExpiry : task.closesAt;
         const effectiveDeadline = currentDeadline < attempt.deadline ? currentDeadline : attempt.deadline;
 

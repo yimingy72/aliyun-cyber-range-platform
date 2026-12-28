@@ -692,4 +692,49 @@ const databaseUrl = process.env.R04_TEST_DATABASE_URL;
     expect((await read()).accountDeletedAt).not.toBeNull();
   });
 
+  it('D2-P1-3: allows second-class teacher lifecycle operations and deleteAccount closes all active enrollments across classes', async () => {
+    await scoped(() => db.classEnrollment.create({
+      data: {
+        id: id('enrollment-other'),
+        classId: id('other-class'),
+        userId: id('learner'),
+        username: '学员一-二班',
+        normalizedUsername: '学员一-二班',
+      },
+    }));
+
+    // Second-class teacher (`outsider`, managing `other-class`) can inspect actions, disable, and re-enable the multi-class learner
+    const actionsForSecondTeacher = await lifecycle.actions(request('outsider'), id('learner'));
+    expect(actionsForSecondTeacher.allowedActions).toMatchObject({ disable: true, resetPassword: true, delete: true });
+
+    const disabled = await lifecycle.status(request('outsider'), id('learner'), { ...await input('multi-disable'), status: 'disabled' });
+    expect(disabled.state).toBe('completed');
+    expect(disabled.classId).toBe(id('other-class'));
+
+    const enabled = await lifecycle.status(request('outsider'), id('learner'), { ...await input('multi-enable'), status: 'active' });
+    expect(enabled.state).toBe('completed');
+    expect(enabled.classId).toBe(id('other-class'));
+
+    const [classABefore, classBBefore] = await scoped(() => Promise.all([
+      db.teachingClass.findUniqueOrThrow({ where: { id: id('class') }, select: { lifecycleVersion: true } }),
+      db.teachingClass.findUniqueOrThrow({ where: { id: id('other-class') }, select: { lifecycleVersion: true } }),
+    ]));
+
+    // Deleting the learner closes ALL active ClassEnrollment rows and increments lifecycleVersion on every affected class
+    const deleted = await lifecycle.deleteAccount(request('outsider'), id('learner'), await input('multi-delete'));
+    expect(deleted.state).toBe('completed');
+
+    const [remainingActive, allEnrollments, classAAfter, classBAfter] = await scoped(() => Promise.all([
+      db.classEnrollment.count({ where: { userId: id('learner'), removedAt: null } }),
+      db.classEnrollment.findMany({ where: { userId: id('learner') }, select: { id: true, removedAt: true } }),
+      db.teachingClass.findUniqueOrThrow({ where: { id: id('class') }, select: { lifecycleVersion: true } }),
+      db.teachingClass.findUniqueOrThrow({ where: { id: id('other-class') }, select: { lifecycleVersion: true } }),
+    ]));
+    expect(remainingActive).toBe(0);
+    expect(allEnrollments).toHaveLength(2);
+    expect(allEnrollments.every(row => row.removedAt !== null)).toBe(true);
+    expect(classAAfter.lifecycleVersion).toBe(classABefore.lifecycleVersion + 1);
+    expect(classBAfter.lifecycleVersion).toBe(classBBefore.lifecycleVersion + 1);
+  });
+
 });

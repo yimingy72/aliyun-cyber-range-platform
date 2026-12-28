@@ -858,27 +858,38 @@ export class TeachingInstancesService {
                 effectivePermissions(assignment.role.key, assignment.role.permissions.map(item => item.permission))));
               const ok = learner.lifecycleType === 'class_managed' && !blocked.has(learner.id) && hasCurrentOidcIdentity(learner)
                 && !accountAccessIssue(learner) && permissions.has('module.assessment.access') && permissions.has('learning.task.participate');
-              const current = learner.classEnrollments[0];
-              return [learner.id, { issue: ok ? null : 'denied', current }] as const;
+              const enrollments = learner.classEnrollments.filter(
+                e => !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt,
+              );
+              const current = enrollments[0] ?? learner.classEnrollments[0];
+              return [learner.id, {
+                issue: ok ? null : 'denied',
+                enrollments,
+                current,
+                enrollmentForClass: (classId: string) => enrollments.find(e => e.classId === classId),
+              }] as const;
             }));
           })(),
     ]);
-    const currentClass = new Map(
-      [...participationByLearner.entries()].flatMap(([id, snapshot]) =>
-        !snapshot.issue && snapshot.current?.class ? [[id, snapshot.current.class] as const] : [],
-      ),
-    );
     const active = new Set(jobRows.map(row => row.rangeInstanceId));
     const accountById = new Map(accounts.map(account => [account.id, account]));
+    const nowMs = Date.now();
     return new Map(rows.flatMap(row => {
       const account = accountById.get(accountsByInstance.get(row.id) ?? '');
       const { userId, participant } = row.teachingAttempt!;
-      const enrolledClass = currentClass.get(userId);
+      const snapshot = participationByLearner.get(userId);
+      if (!snapshot || snapshot.issue) return [];
+      const matched = snapshot.enrollmentForClass?.(participant.task.classId)
+        ?? snapshot.enrollments?.find(e => e.classId === participant.task.classId);
+      const fallback = snapshot.enrollments?.find(
+        e => e.class.cloudWorkspaceId === row.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt.getTime() > nowMs,
+      ) ?? snapshot.current;
+      const enrolledClass = (matched ?? fallback)?.class;
       if (!enrolledClass?.expiresAt || !matchesAccount(row, account) || active.has(row.id)
         || ((!learnerActor || participant.task.kind === 'practice') && enrolledClass.id !== participant.task.classId)
         || enrolledClass.cloudWorkspaceId !== row.cloudWorkspaceId) return [];
       const deadline = restartBefore(row, learnerActor ? enrolledClass.expiresAt : undefined, action !== 'expiry');
-      if (deadline === null || deadline <= Date.now()) return [];
+      if (deadline === null || deadline <= nowMs) return [];
       return [[row.id, { deadline, account: account! }] as const];
     }));
   }
@@ -1863,7 +1874,15 @@ export class TeachingInstancesService {
     let enrolledClassExpiresAt: Date | undefined;
     if (typeof this.db.$queryRaw === 'function') {
       const snapshot = (await readLearnerParticipation(this.db, [userId], new Date(now))).get(userId);
-      const enrollment = snapshot?.current;
+      const task = row.teachingAttempt?.participant?.task;
+      const matched = task ? snapshot?.enrollmentForClass(task.classId) : undefined;
+      const fallback = snapshot?.enrollments.find(
+        e => e.class.cloudWorkspaceId === row.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt.getTime() > now,
+      ) ?? snapshot?.current;
+      const enrollment = task?.kind === 'practice' ? matched : (matched ?? fallback);
+      if (task?.kind === 'practice' && snapshot && !snapshot.issue && !matched) {
+        throw new ForbiddenException('当前账号不在该练习所属班级内。');
+      }
       if (
         !snapshot ||
         snapshot.issue ||
@@ -1872,12 +1891,6 @@ export class TeachingInstancesService {
         enrollment.class.cloudWorkspaceId !== row.cloudWorkspaceId
       ) {
         throw new ForbiddenException('当前账号或班级无有效学习资格。');
-      }
-      if (
-        row.teachingAttempt?.participant?.task?.kind === 'practice' &&
-        enrollment.classId !== row.teachingAttempt.participant.task.classId
-      ) {
-        throw new ForbiddenException('当前账号不在该练习所属班级内。');
       }
       enrolledClassExpiresAt = enrollment.class.expiresAt;
     }

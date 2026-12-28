@@ -68,6 +68,7 @@ export async function readTaskCredentialRows(tx: Prisma.TransactionClient, scope
   return current.flatMap(instance => {
     const item = byInstance.get(instance.id);
     const learner = item && learners.get(item.learnerId);
-    return item && item.updatedAt === instance.updatedAt.getTime() && learner && !learner.issue && learner.current?.classId === classId ? item.rows : [];
+    const enrollment = learner?.enrollmentForClass(classId);
+    return item && item.updatedAt === instance.updatedAt.getTime() && learner && !learner.issue && enrollment?.class.expiresAt && enrollment.class.expiresAt > now ? item.rows : [];
   });
 }

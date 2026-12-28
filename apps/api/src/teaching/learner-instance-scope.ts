@@ -7,16 +7,21 @@ import { frozenTeachingTemplate } from './teaching-template-source';
 export type LearnerInstanceTarget = { attemptId: string; paperItemId: string };
 
 export async function resolveLearnerInstanceTarget(tx: Prisma.TransactionClient, userId: string, workspace: string | undefined, target: LearnerInstanceTarget) {
-  const learner = (await readLearnerParticipation(tx, [userId], new Date())).get(userId);
-  const enrollment = learner?.current;
-  const workspaceId = enrollment?.class.cloudWorkspaceId;
-  if (!learner || learner.issue || !enrollment || !workspaceId || workspace !== undefined && workspace !== workspaceId)
+  const nowDate = new Date();
+  const learner = (await readLearnerParticipation(tx, [userId], nowDate)).get(userId);
+  const activeEnrollments = learner?.enrollments ?? [];
+  const fallbackEnrollment = activeEnrollments.find(e => e.class.expiresAt && e.class.expiresAt > nowDate) ?? learner?.current;
+  const workspaceId = fallbackEnrollment?.class.cloudWorkspaceId;
+  if (!learner || learner.issue || !fallbackEnrollment || !workspaceId || workspace !== undefined && workspace !== workspaceId)
     throw new ForbiddenException('当前账号或班级无有效学习资格。');
+  const practiceClassIds = activeEnrollments
+    .filter(e => Boolean(e.username) && e.class.cloudWorkspaceId === workspaceId)
+    .map(e => e.classId);
   const attempt = await tx.theoryAssessmentAttempt.findFirst({ where: { id: target.attemptId, userId, state: 'in_progress', environmentCloseRequestedAt: null, participant: {
     revokedAt: null, task: { publishedAt: { not: null }, class: { cloudWorkspaceId: workspaceId, deletedAt: null },
-      OR: [{ kind: 'assessment' }, ...(enrollment.username ? [{ kind: 'practice' as const, classId: enrollment.classId }] : [])] },
+      OR: [{ kind: 'assessment' }, ...(practiceClassIds.length ? [{ kind: 'practice' as const, classId: { in: practiceClassIds } }] : [])] },
   } }, select: { taskId: true, startedAt: true, deadline: true, paperSnapshot: { select: assessmentPaperSelect }, participant: { select: { task: { select: {
-    opensAt: true, closesAt: true, ...assessmentPaperSelect, environmentLimit: true, classId: true,
+    kind: true, opensAt: true, closesAt: true, ...assessmentPaperSelect, environmentLimit: true, classId: true,
     class: { select: { expiresAt: true } },
   } } } } } });
   const task = attempt?.participant.task;
@@ -24,10 +29,12 @@ export async function resolveLearnerInstanceTarget(tx: Prisma.TransactionClient,
   const question = Array.isArray(paper?.questions) ? paper.questions.find(q => q && typeof q === 'object' && !Array.isArray(q)
     && q.id === target.paperItemId && q.type === 'practical') : null;
   const now = Date.now();
-  const classExpiry = enrollment.class.expiresAt;
+  const matchedEnrollment = task ? learner.enrollmentForClass(task.classId) : undefined;
+  const effectiveEnrollment = task?.kind === 'practice' ? matchedEnrollment : (matchedEnrollment ?? fallbackEnrollment);
+  const classExpiry = effectiveEnrollment?.class.expiresAt;
   const deadline = Math.min(attempt?.deadline.valueOf() ?? 0, task?.closesAt.valueOf() ?? 0,
     classExpiry?.valueOf() ?? 0, task?.class.expiresAt?.valueOf() ?? Infinity);
-  if (!attempt || !task || !paper || !classExpiry || attempt.startedAt.valueOf() > now || task.opensAt.valueOf() > now
+  if (!attempt || !task || !paper || !effectiveEnrollment || !classExpiry || attempt.startedAt.valueOf() > now || task.opensAt.valueOf() > now
     || now >= deadline
     || !question)
     throw new NotFoundException('未找到可操作的实操题环境。');

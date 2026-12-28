@@ -66,11 +66,12 @@ export class TeachingImportCredentialRecoveryService {
         const data = op.requestData as Prisma.JsonObject;
         if (op.stage === 'reset_password_requested') continue;
         const target = targets.find(user => user.id === op.targetUserId);
-        if (!materialTargetCurrent(op, target)) {
+        const targetEnrollment = materialTargetEnrollment(op, target);
+        if (!targetEnrollment) {
           await tx.identityAccountOperation.update({ where: { id: op.id }, data: { errorCode: 'authorization_or_class_changed' } });
           continue;
         }
-        data.classVersion = target!.classEnrollments[0].class.lifecycleVersion;
+        data.classVersion = targetEnrollment.class.lifecycleVersion;
         let renewal: Prisma.IdentityAccountOperationUpdateInput = {};
         if (canRegenerateMaterial(op)) {
           if (!input.regenerateExpiredMaterial) continue;
@@ -149,12 +150,16 @@ function canRegenerateMaterial(op: IdentityAccountOperation) {
   return (!op.leaseExpiresAt || op.leaseExpiresAt <= new Date()) && ['awaiting_validation', 'intent'].includes(op.stage) && ['preparing', 'pending', 'queued'].includes(op.state)
     && (!op.encryptedCredential || !op.credentialExpiresAt || (op.credentialMaterialExpiresAt ?? op.credentialExpiresAt) <= new Date() || op.credentialExpiresAt <= new Date());
 }
-function materialTargetCurrent(op: IdentityAccountOperation, user: ImportLearner | undefined) {
+function materialTargetEnrollment(op: IdentityAccountOperation, user: ImportLearner | undefined) {
   if (!user || ordinaryLearnerIssue(user) || accountAccessIssue({ ...user, accessBlockReasons: user.accessBlockReasons.filter(reason => reason !== 'password_reset_pending') })
-    || user.oidcIssuer !== op.issuer || user.oidcSubject !== op.externalSubject) return false;
+    || user.oidcIssuer !== op.issuer || user.oidcSubject !== op.externalSubject) return null;
   const data = op.requestData as { classId: string; enrollmentId: string; aliasVersion: number; expectedIdentityVersion: number; expectedCredentialVersion: number };
-  const enrollment = user.classEnrollments[0];
-  if (enrollment?.classId !== data.classId || enrollment.id !== data.enrollmentId || enrollment.aliasVersion !== data.aliasVersion) return false;
-  return op.stage !== 'awaiting_validation' ? user.identityActiveOperationId === op.id && user.identitySyncVersion === op.accountVersion && user.credentialVersion === op.credentialVersion
+  const enrollment = user.classEnrollments.find(e => e.classId === data.classId && e.id === data.enrollmentId);
+  if (!enrollment || enrollment.aliasVersion !== data.aliasVersion) return null;
+  const versionMatch = op.stage !== 'awaiting_validation' ? user.identityActiveOperationId === op.id && user.identitySyncVersion === op.accountVersion && user.credentialVersion === op.credentialVersion
     : !user.identityActiveOperationId && user.identitySyncVersion === data.expectedIdentityVersion && user.credentialVersion === data.expectedCredentialVersion;
+  return versionMatch ? enrollment : null;
+}
+function materialTargetCurrent(op: IdentityAccountOperation, user: ImportLearner | undefined) {
+  return Boolean(materialTargetEnrollment(op, user));
 }

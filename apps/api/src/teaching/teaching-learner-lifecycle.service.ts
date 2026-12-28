@@ -19,7 +19,7 @@ import { learnerAccountActions, learnerActionPermissions, ordinaryLearnerIssue, 
 
 const include = { ...accountAccessInclude, roleAssignments: { include: { role: { include: { permissions: true } } } }, classTeacherSeats: true } satisfies Prisma.PlatformUserInclude;
 const terminal = ['completed', 'failed', 'superseded'];
-type Input = { operationId: string; expectedVersion: number; password?: string; status?: 'active' | 'disabled' };
+type Input = { operationId: string; expectedVersion: number; password?: string; status?: 'active' | 'disabled'; classId?: string };
 type Data = { classId: string; classVersion: number; enrollmentId: string; aliasVersion: number; cloudWorkspaceId: string;
   username: string; displayName: string; action: LearnerAccountAction; disableOwned: boolean; credentialActorUserId?: string; recoveryActorUserId?: string; importCredentialRecoveryId?: string; importRowId?: string; sourceOperationId?: string; expectedCredentialVersion?: number; expectedIdentityVersion?: number };
 @Injectable()
@@ -30,9 +30,7 @@ export class TeachingLearnerLifecycleService {
   async actions(request: AuthenticatedPlatformRequest, id: string, workspaceId?: string) {
     return this.transaction(async tx => {
       const user = await this.target(tx, id);
-      const current = user.classEnrollments[0];
-      if (!current) throw new NotFoundException('学员不在当前可管理班级。');
-      await this.classes.manageable(request.adminUser, current.classId, workspaceId, 'teaching.class.read', tx);
+      await this.resolveTargetEnrollment(tx, request, user, 'teaching.class.read', workspaceId, false);
       return learnerAccountActions(user, request.adminUser.id, await this.access.grants(request.adminUser.id, tx));
     });
   }
@@ -49,7 +47,7 @@ export class TeachingLearnerLifecycleService {
   private async accept(request: AuthenticatedPlatformRequest, id: string, action: LearnerAccountAction, input: Input, workspaceId?: string) {
     if (!input || typeof input.operationId !== 'string' || !/^[^\s]{8,192}$/.test(input.operationId)
       || !Number.isInteger(input.expectedVersion) || input.expectedVersion < 0 || input.password !== undefined && typeof input.password !== 'string') throw new BadRequestException('操作 ID、版本或密码格式无效。');
-    const requestHash = credentialFingerprint(input.operationId, JSON.stringify({ id, action, password: input.password || null, expectedVersion: input.expectedVersion }));
+    const requestHash = credentialFingerprint(input.operationId, JSON.stringify({ id, action, password: input.password || null, expectedVersion: input.expectedVersion, ...(input.classId ? { classId: input.classId } : {}) }));
     await this.acceptIntent(input.operationId, async tx => {
       const previous = await tx.identityAccountOperation.findUnique({ where: { id: input.operationId } });
       if (previous) {
@@ -67,10 +65,20 @@ export class TeachingLearnerLifecycleService {
   private async prepareAction(request: AuthenticatedPlatformRequest, tx: Prisma.TransactionClient, id: string, action: LearnerAccountAction,
     input: Input, requestHash: string, workspaceId?: string, reserved?: IdentityAccountOperation) {
     const user = await this.target(tx, id);
-    const current = user.classEnrollments[0];
     const issue = ordinaryLearnerIssue(user);
     if (issue) throw new ConflictException(issue);
-    await this.classes.manageable(request.adminUser, current.classId, workspaceId, learnerActionPermissions[action], tx, true);
+    const frozen = reserved?.requestData as unknown as Data | undefined;
+    const current = await this.resolveTargetEnrollment(
+      tx,
+      request,
+      user,
+      learnerActionPermissions[action],
+      workspaceId,
+      true,
+      frozen
+        ? { classId: frozen.classId }
+        : { classId: input.classId, preferEnableReason: action === 'enable' },
+    );
     if (reserved && !reserved.passwordResetBatchId) await this.classes.manageable(request.adminUser, current.classId, workspaceId, 'teaching.class.manage', tx, true);
     if (user.id === request.adminUser.id) throw new ForbiddenException('不能从学员入口操作本人账号。');
     if (user.identitySyncVersion !== input.expectedVersion) throw new ConflictException('账号或身份版本已变化，请刷新后操作。');
@@ -111,11 +119,9 @@ export class TeachingLearnerLifecycleService {
   }
 
   async reservePasswordReset(request: AuthenticatedPlatformRequest, tx: Prisma.TransactionClient, batchId: string,
-    item: { userId: string; expectedIdentityVersion: number; expectedCredentialVersion: number }, password: string, workspaceId?: string) {
+    item: { userId: string; expectedIdentityVersion: number; expectedCredentialVersion: number; classId?: string }, password: string, workspaceId?: string) {
     const user = await this.target(tx, item.userId);
-    const current = user.classEnrollments[0];
-    if (!current) throw new NotFoundException('学员不在当前可管理班级。');
-    await this.classes.manageable(request.adminUser, current.classId, workspaceId, 'teaching.learner.reset_password', tx, true);
+    const current = await this.resolveTargetEnrollment(tx, request, user, 'teaching.learner.reset_password', workspaceId, true, { classId: item.classId });
     const issue = ordinaryLearnerIssue(user);
     if (issue) throw new ConflictException(issue);
     if (user.id === request.adminUser.id) throw new ForbiddenException('不能从学员入口操作本人账号。');
@@ -264,7 +270,8 @@ export class TeachingLearnerLifecycleService {
       const data = op.requestData as unknown as Data;
       const user = await this.assertCurrent(tx, request, op, workspaceId);
       // The original subject is immutable. A new identity can never be adopted by recovery.
-      const current = user.classEnrollments[0];
+      const current = user.classEnrollments.find(e => e.classId === data.classId && e.id === data.enrollmentId);
+      if (!current) throw new NotFoundException('学员已离开原班级，原教师不能继续操作。');
       data.recoveryActorUserId = request.adminUser.id;
       const expired = op.type === 'learner_password' && ['reset_password_requested', 'intent', 'password_reapply_confirmed'].includes(op.stage)
         && (!op.encryptedCredential || !op.credentialExpiresAt || (op.credentialMaterialExpiresAt ?? op.credentialExpiresAt) <= new Date() || op.credentialExpiresAt <= new Date());
@@ -339,13 +346,19 @@ export class TeachingLearnerLifecycleService {
           if (external) await this.directory.deleteUser(subject);
           try { await this.directory.getUser(subject); throw new ConflictException('身份服务尚未确认删除，请核验原操作。'); }
           catch (error) { if (!(error instanceof NotFoundException)) throw error; }
+          const deletedAt = new Date();
+          const activeEnrollments = await tx.classEnrollment.findMany({
+            where: { userId: user.id, removedAt: null },
+            select: { classId: true },
+          });
+          const affectedClassIds = [...new Set([data.classId, ...activeEnrollments.map(row => row.classId)])];
           // Close the operation before changing the fenced enrollment, within this same transaction.
           await tx.identityAccountOperation.update({ where: { id }, data: { state: 'completed' } });
-          await tx.platformUser.update({ where: { id: user.id }, data: { accountDeletedAt: new Date(), status: 'disabled',
+          await tx.platformUser.update({ where: { id: user.id }, data: { accountDeletedAt: deletedAt, status: 'disabled',
             accessBlockReasons: [...new Set([...user.accessBlockReasons.filter(reason => reason !== 'account_delete_pending'), 'account_deleted'])],
             identityActiveOperationId: null, lifecycleVersion: { increment: 1 } } });
-          await tx.classEnrollment.updateMany({ where: { id: data.enrollmentId, userId: user.id, removedAt: null }, data: { removedAt: new Date(), aliasVersion: { increment: 1 } } });
-          await tx.teachingClass.update({ where: { id: data.classId }, data: { lifecycleVersion: { increment: 1 } } });
+          await tx.classEnrollment.updateMany({ where: { userId: user.id, removedAt: null }, data: { removedAt: deletedAt, aliasVersion: { increment: 1 } } });
+          await tx.teachingClass.updateMany({ where: { id: { in: affectedClassIds } }, data: { lifecycleVersion: { increment: 1 } } });
           await tx.learnerLoginContext.deleteMany({ where: { userId: user.id } });
         } else if (data.action === 'disable') {
           const reasons = user.accessBlockReasons.filter(reason => reason !== 'identity_sync_pending');
@@ -518,10 +531,55 @@ export class TeachingLearnerLifecycleService {
     const user = await this.target(tx, op.targetUserId);
     if (user.oidcIssuer !== op.issuer || user.oidcSubject !== op.externalSubject) throw new ConflictException('原身份关联已变化，请交管理员核验。');
     if (!user.accountDeletedAt) {
-      const current = user.classEnrollments[0];
-      if (current?.classId !== data.classId || current.id !== data.enrollmentId) throw new NotFoundException('学员已离开原班级，原教师不能继续操作。');
+      const current = user.classEnrollments.find(e => e.classId === data.classId && e.id === data.enrollmentId);
+      if (!current) throw new NotFoundException('学员已离开原班级，原教师不能继续操作。');
     }
     return op;
+  }
+  private async resolveTargetEnrollment(
+    tx: Prisma.TransactionClient,
+    request: AuthenticatedPlatformRequest,
+    user: Awaited<ReturnType<TeachingLearnerLifecycleService['target']>>,
+    permission: Parameters<TeachingClassService['manageable']>[3],
+    workspaceId: string | undefined,
+    write: boolean,
+    options?: { classId?: string; enrollmentId?: string; preferEnableReason?: boolean },
+  ) {
+    const active = user.classEnrollments.filter(e => !e.removedAt && !e.legacyReviewRequired && !e.class.deletedAt);
+    if (!active.length) throw new NotFoundException('学员不在当前可管理班级。');
+    if (options?.classId || options?.enrollmentId) {
+      const matched = active.find(e =>
+        (!options.classId || e.classId === options.classId)
+        && (!options.enrollmentId || e.id === options.enrollmentId),
+      );
+      if (!matched) throw new NotFoundException('学员不在当前可管理班级。');
+      await this.classes.manageable(request.adminUser, matched.classId, workspaceId, permission, tx, write);
+      return matched;
+    }
+    const now = new Date();
+    const ordered = [...active].sort((a, b) => {
+      if (options?.preferEnableReason) {
+        const aDisabled = user.accessBlockReasons.includes(teacherDisableReason(a.classId)) ? 0 : 1;
+        const bDisabled = user.accessBlockReasons.includes(teacherDisableReason(b.classId)) ? 0 : 1;
+        if (aDisabled !== bDisabled) return aDisabled - bDisabled;
+      }
+      const aUnexpired = a.class.expiresAt && a.class.expiresAt > now ? 0 : 1;
+      const bUnexpired = b.class.expiresAt && b.class.expiresAt > now ? 0 : 1;
+      return aUnexpired - bUnexpired;
+    });
+    let firstError: unknown;
+    let forbiddenError: unknown;
+    for (const candidate of ordered) {
+      try {
+        await this.classes.manageable(request.adminUser, candidate.classId, workspaceId, permission, tx, write);
+        return candidate;
+      } catch (error) {
+        if (!(error instanceof HttpException) || error.getStatus() >= 500) throw error;
+        if (firstError === undefined) firstError = error;
+        if (error instanceof ForbiddenException && forbiddenError === undefined) forbiddenError = error;
+      }
+    }
+    throw forbiddenError ?? firstError ?? new NotFoundException('学员不在当前可管理班级。');
   }
   private async assertCurrent(tx: Prisma.TransactionClient, request: AuthenticatedPlatformRequest, op: IdentityAccountOperation, workspaceId?: string, checkEnableState = true) {
     await this.load(request, op.id, workspaceId, tx);
@@ -529,7 +587,8 @@ export class TeachingLearnerLifecycleService {
     const issue = ordinaryLearnerIssue(user);
     if (issue) throw new ConflictException(issue);
     this.assertRecoveryAccountActive(op, user);
-    const current = user.classEnrollments[0];
+    const current = user.classEnrollments.find(e => e.classId === data.classId && e.id === data.enrollmentId);
+    if (!current) throw new NotFoundException('学员已离开原班级，原教师不能继续操作。');
     await this.classes.manageable(request.adminUser, data.classId, workspaceId, learnerActionPermissions[data.action], tx, true);
     if (user.identitySyncVersion !== op.accountVersion || user.identityActiveOperationId !== op.id || current.aliasVersion !== data.aliasVersion) throw new ConflictException('账号、班级或身份版本已变化，请核验原操作。');
     if (data.action === 'enable' && checkEnableState) this.enableable(user, data.classId, true);
@@ -541,7 +600,8 @@ export class TeachingLearnerLifecycleService {
     if (issue) throw new ConflictException('账号、班级有效期或业务空间已变化，请核验原操作。');
   }
   private enablePermitted(user: Awaited<ReturnType<TeachingLearnerLifecycleService['target']>>, classId: string, pending = false) {
-    const reason = teacherDisableReason(classId), current = user.classEnrollments[0];
+    const reason = teacherDisableReason(classId);
+    const current = user.classEnrollments.find(e => e.classId === classId);
     return Boolean(current?.class.expiresAt && current.class.expiresAt > new Date() && user.identityDisabledByOperationId
       && user.accessBlockReasons.includes(reason) && user.accessBlockReasons.every(item => item === reason || pending && item === 'identity_sync_pending'));
   }
@@ -551,7 +611,8 @@ export class TeachingLearnerLifecycleService {
   private credentialAvailable(op: IdentityAccountOperation, user: Awaited<ReturnType<TeachingLearnerLifecycleService['target']>>) {
     const data = op.requestData as unknown as Data;
     return op.type === 'learner_password' && hasReadablePassword(op, user)
-      && !accountAccessIssue(user) && !ordinaryLearnerIssue(user) && user.classEnrollments[0]?.id === data.enrollmentId;
+      && !accountAccessIssue(user) && !ordinaryLearnerIssue(user)
+      && user.classEnrollments.some(e => e.classId === data.classId && e.id === data.enrollmentId);
   }
   private async noPending(tx: Prisma.TransactionClient, userId: string, excludeOperationId?: string) {
     if (await tx.identityAccountOperation.count({ where: { targetUserId: userId, ...(excludeOperationId ? { id: { not: excludeOperationId } } : {}), state: { notIn: terminal } } })
