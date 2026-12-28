@@ -515,10 +515,13 @@ test('preflight-check.sh flags placeholder secrets & SAN mismatch and passes cle
   });
 });
 
-test('install-offline-bundle.sh splits custom port in --public-host cleanly between Caddy :443 and CADDY_HTTPS_PORT', () => {
+test('install-offline-bundle.sh splits custom port in --public-host cleanly between HTTP and HTTPS ports', () => {
   const installer = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh'), 'utf8');
   assert.match(installer, /CADDY_PUBLIC_HOST=\$\{PUBLIC_HOST_ONLY\}/);
-  assert.match(installer, /CADDY_HTTPS_PORT=\$\{PUBLIC_PORT:-443\}/);
+  assert.match(installer, /CADDY_HTTP_PORT_VAL="\$\{PUBLIC_PORT:-80\}"/);
+  assert.match(installer, /CADDY_HTTPS_PORT_VAL="\$\{PUBLIC_PORT:-443\}"/);
+  assert.match(installer, /CADDY_HTTP_PORT=\$\{CADDY_HTTP_PORT_VAL\}/);
+  assert.match(installer, /CADDY_HTTPS_PORT=\$\{CADDY_HTTPS_PORT_VAL\}/);
   assert.match(installer, /https:\/\/\$\{PUBLIC_HOST_ONLY\} \{/);
   assert.match(installer, /https_redir_target="https:\/\/\$\{PUBLIC_HOST_ONLY\}:\$\{PUBLIC_PORT\}\{uri\}"/);
 });
@@ -855,4 +858,341 @@ test('sync-keycloak-realm.sh idempotently configures platform-browser-login flow
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('all 4 Caddyfiles block /api/internal/* and /internal/* case-insensitively and strip container-proxy credentials', () => {
+  const allCaddy = [
+    'deploy/current-system/Caddyfile',
+    'deploy/current-system/Caddyfile.direct',
+    'deploy/current-system/Caddyfile.openstack',
+    'deploy/current-system/Caddyfile.openstack.http',
+  ];
+  for (const rel of allCaddy) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const internalBlockIdx = content.indexOf('@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)');
+    const handleApiIdx = content.indexOf('handle_path /api/*');
+    assert.ok(internalBlockIdx > -1, `${rel} must define case-insensitive @internal_block`);
+    assert.ok(handleApiIdx > internalBlockIdx, `${rel} must evaluate @internal_block before handle_path /api/*`);
+  }
+
+  for (const rel of ['deploy/current-system/Caddyfile.openstack', 'deploy/current-system/Caddyfile.openstack.http']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const bootstrapIdx = content.indexOf('path_regexp (?i)^/api/internal/openstack/container-hosts/bootstrap-tls$');
+    const internalBlockIdx = content.indexOf('@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)');
+    assert.ok(bootstrapIdx > -1, `${rel} must match @bootstrap_tls case-insensitively`);
+    assert.ok(internalBlockIdx > bootstrapIdx, `${rel} must match @bootstrap_tls before @internal_block`);
+    assert.match(content, /request_header -Authorization/);
+    assert.match(content, /header_up -Authorization/);
+    assert.match(content, /request_header Cookie `\(\?:[\^]|;\\s\*\)\(\?:cr_cproxy\|cr_vproxy\)=\[\^;\]\*` ""/);
+    assert.match(content, /header_up -X-Container-Upstream/);
+    assert.match(content, /header_up -X-Container-Owner-Id/);
+  }
+
+  const compose = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/docker-compose.openstack.yml'), 'utf8');
+  assert.match(
+    compose,
+    /OPENSTACK_VNC_PROXY_REQUIRE_AUTH:\s*\$\{OPENSTACK_VNC_PROXY_REQUIRE_AUTH:-true\}/,
+  );
+  assert.match(
+    compose,
+    /OPENSTACK_PROVIDER_ZIP_PATH:\s*\$\{OPENSTACK_PROVIDER_ZIP_PATH:-\/var\/lib\/cyber-range\/provider-mirror\/registry\.opentofu\.org\/terraform-provider-openstack\/openstack\/terraform-provider-openstack_\$\{OPENSTACK_PROVIDER_VERSION:-3\.5\.1\}_linux_amd64\.zip\}/,
+  );
+  assert.match(
+    compose,
+    /\$\{TLS_CERT_DIR:-\$\{CYBER_RANGE_DATA_DIR:-\/data\/cyber-range\}\/tls\}:\/etc\/caddy\/tls:ro/,
+  );
+});
+
+test('rebind-public-url.sh maps custom HTTP port to CADDY_HTTP_PORT and resets CADDY_HTTPS_PORT', () => {
+  withTempDir((tmp) => {
+    const envFile = path.join(tmp, '.env');
+    fs.writeFileSync(
+      envFile,
+      [
+        'PLATFORM_PUBLIC_URL=https://10.10.10.1:8443',
+        'CADDY_PUBLIC_HOST=10.10.10.1',
+        'CADDY_HTTP_PORT=80',
+        'CADDY_HTTPS_PORT=8443',
+      ].join('\n') + '\n',
+      { mode: 0o600 },
+    );
+
+    const toHttp = spawnSync(
+      'bash',
+      [
+        REBIND_SCRIPT,
+        '--public-url', 'http://10.20.30.40:8080',
+        '--env-file', envFile,
+        '--skip-tls',
+        '--skip-restart',
+        '--skip-keycloak-sync',
+        '--skip-db-sync',
+        '--skip-verify',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(toHttp.status, 0, toHttp.stderr);
+    const httpEnv = fs.readFileSync(envFile, 'utf8');
+    assert.match(httpEnv, /^CADDY_HTTP_PORT=8080$/m);
+    assert.match(httpEnv, /^CADDY_HTTPS_PORT=443$/m);
+
+    const backToHttps = spawnSync(
+      'bash',
+      [
+        REBIND_SCRIPT,
+        '--public-url', 'https://10.20.30.40:9443',
+        '--env-file', envFile,
+        '--skip-tls',
+        '--skip-restart',
+        '--skip-keycloak-sync',
+        '--skip-db-sync',
+        '--skip-verify',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(backToHttps.status, 0, backToHttps.stderr);
+    const httpsEnv = fs.readFileSync(envFile, 'utf8');
+    assert.match(httpsEnv, /^CADDY_HTTP_PORT=80$/m);
+    assert.match(httpsEnv, /^CADDY_HTTPS_PORT=9443$/m);
+  });
+});
+
+test('install-offline-bundle.sh generates container-side storage paths, provider env vars, CADDY_OPENSTACK_CONFIG, and canonical Caddyfile parity', () => {
+  withTempDir((tmp) => {
+    const bundleDir = path.join(tmp, 'bundle');
+    const dataDir = path.join(tmp, 'data');
+    const deployDir = path.join(tmp, 'deploy');
+    const providerRel = 'provider-mirror/registry.opentofu.org/terraform-provider-openstack/openstack/terraform-provider-openstack_3.5.1_linux_amd64.zip';
+    const providerSha = 'e31fae8fcdef7df26dd64a079f2436f67c53bf879b8ad53f324ec8251879267b';
+
+    fs.mkdirSync(path.join(bundleDir, 'images'), { recursive: true });
+    fs.mkdirSync(path.join(bundleDir, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(bundleDir, 'templates'), { recursive: true });
+    fs.mkdirSync(path.join(bundleDir, path.dirname(providerRel)), { recursive: true });
+
+    fs.copyFileSync(TLS_SCRIPT, path.join(bundleDir, 'scripts/generate-internal-tls.sh'));
+    fs.chmodSync(path.join(bundleDir, 'scripts/generate-internal-tls.sh'), 0o755);
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'scripts/openstack/.env.openstack.example'),
+      path.join(bundleDir, 'templates/.env.openstack.example'),
+    );
+    fs.writeFileSync(path.join(bundleDir, 'images/cyber-range-api.tar'), 'dummy-tar');
+    fs.writeFileSync(path.join(bundleDir, providerRel), 'dummy-zip');
+    fs.writeFileSync(
+      path.join(bundleDir, 'bundle-manifest.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          imageTag: 'openstack-release',
+          keycloakTag: '26.8.2',
+          openstackProvider: {
+            version: '3.5.1',
+            sha256: providerSha,
+          },
+          goldenImage: {
+            mode: 'omitted',
+            sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+
+    const files = [
+      'bundle-manifest.json',
+      'images/cyber-range-api.tar',
+      providerRel,
+      'scripts/generate-internal-tls.sh',
+      'templates/.env.openstack.example',
+    ].sort();
+    const sums = files.map((rel) => {
+      const hash = execFileSync('shasum', ['-a', '256', path.join(bundleDir, rel)], { encoding: 'utf8' })
+        .trim()
+        .split(/\s+/)[0];
+      return `${hash}  ${rel}`;
+    });
+    fs.writeFileSync(path.join(bundleDir, 'SHA256SUMS'), sums.join('\n') + '\n');
+
+    const installScript = path.join(REPO_ROOT, 'scripts/openstack/install-offline-bundle.sh');
+
+    // 1. HTTPS install with --swift-enabled true & custom port 8443
+    const httpsRes = spawnSync(
+      'bash',
+      [
+        installScript,
+        '--bundle-dir', bundleDir,
+        '--data-dir', dataDir,
+        '--deploy-dir', deployDir,
+        '--public-host', 'range.internal:8443',
+        '--tls-mode', 'internal-ca',
+        '--swift-enabled', 'true',
+        '--non-interactive',
+        '--skip-docker-load',
+        '--skip-seed-push',
+        '--skip-start',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(httpsRes.status, 0, `${httpsRes.stdout}\n${httpsRes.stderr}`);
+
+    for (const sub of [
+      'teaching-attachments',
+      'backups',
+      'opentofu-workspaces',
+      'postgres',
+      'keycloak-postgres',
+      'caddy-data',
+      'caddy-config',
+      'tls',
+    ]) {
+      assert.ok(fs.existsSync(path.join(dataDir, sub)), `installer must create ${sub} host directory`);
+    }
+
+    const envContent = fs.readFileSync(path.join(deployDir, '.env'), 'utf8');
+    assert.match(envContent, new RegExp(`^OPENSTACK_PROVIDER_MIRROR_HOST_PATH=${dataDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/provider-mirror$`, 'm'));
+    assert.match(envContent, /^OPENSTACK_PROVIDER_VERSION=3\.5\.1$/m);
+    assert.match(envContent, new RegExp(`^OPENSTACK_PROVIDER_SHA256=${providerSha}$`, 'm'));
+    assert.match(
+      envContent,
+      /^OPENSTACK_PROVIDER_ZIP_PATH=\/var\/lib\/cyber-range\/provider-mirror\/registry\.opentofu\.org\/terraform-provider-openstack\/openstack\/terraform-provider-openstack_3\.5\.1_linux_amd64\.zip$/m,
+    );
+    assert.doesNotMatch(envContent, /^OPENTOFU_OPENSTACK_PROVIDER_/m);
+    assert.match(envContent, /^TEACHING_ATTACHMENT_STORAGE=local$/m);
+    assert.match(envContent, /^TEACHING_ATTACHMENT_LOCAL_ROOT=\/var\/lib\/cyber-range\/teaching-attachments$/m);
+    assert.match(envContent, /^PLATFORM_BACKUP_LOCAL_DIR=\/var\/lib\/cyber-range\/backups$/m);
+    assert.match(envContent, /^CADDY_HTTP_PORT=80$/m);
+    assert.match(envContent, /^CADDY_HTTPS_PORT=8443$/m);
+    assert.match(envContent, new RegExp(`^CADDY_OPENSTACK_CONFIG=${dataDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/caddy/Caddyfile\\.internal-tls$`, 'm'));
+    assert.doesNotMatch(envContent, /^CADDY_CONFIG_PATH=/m);
+
+    const renderedHttpsCaddy = fs.readFileSync(path.join(dataDir, 'caddy/Caddyfile.internal-tls'), 'utf8');
+    assert.match(renderedHttpsCaddy, /tls \/etc\/caddy\/tls\/fullchain\.pem \/etc\/caddy\/tls\/server\.key/);
+    assert.match(renderedHttpsCaddy, /@bootstrap_tls/);
+    assert.match(renderedHttpsCaddy, /@internal_block path_regexp \(\?i\)\^\/\(\?:api\/\)\?internal\(\?:\/\|\$\)/);
+    assert.match(renderedHttpsCaddy, /handle \/ws\/openstack\/containers\/\*/);
+    assert.match(renderedHttpsCaddy, /handle @container_proxy/);
+    assert.match(renderedHttpsCaddy, /request_header -Authorization/);
+    assert.match(renderedHttpsCaddy, /uri \/internal\/openstack\/vnc-proxy-auth/);
+    assert.match(renderedHttpsCaddy, /handle \/api\/admin\/image-imports\/\*/);
+
+    // 2. http-lab install with custom port 8080 must set CADDY_HTTP_PORT=8080 and keep CADDY_HTTPS_PORT=443
+    const httpDeployDir = path.join(tmp, 'deploy-http');
+    const httpRes = spawnSync(
+      'bash',
+      [
+        installScript,
+        '--bundle-dir', bundleDir,
+        '--data-dir', dataDir,
+        '--deploy-dir', httpDeployDir,
+        '--public-host', '10.37.129.105:8080',
+        '--tls-mode', 'http-lab',
+        '--non-interactive',
+        '--skip-docker-load',
+        '--skip-seed-push',
+        '--skip-start',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(httpRes.status, 0, `${httpRes.stdout}\n${httpRes.stderr}`);
+    const httpEnv = fs.readFileSync(path.join(httpDeployDir, '.env'), 'utf8');
+    assert.match(httpEnv, /^CADDY_HTTP_PORT=8080$/m);
+    assert.match(httpEnv, /^CADDY_HTTPS_PORT=443$/m);
+    assert.match(httpEnv, /CADDY_OPENSTACK_CONFIG=.*Caddyfile\.http-lab$/m);
+  });
+});
+
+test('openstack-restore.sh stops platform-ingress-gateway and rolls back postgres + dirs if keycloak-postgres restore fails', () => {
+  withTempDir((tmp) => {
+    const dataDir = path.join(tmp, 'data');
+    const backupDir = path.join(tmp, 'backup');
+    const fakeBin = path.join(tmp, 'bin');
+    const dockerLog = path.join(tmp, 'docker.log');
+
+    fs.mkdirSync(path.join(dataDir, 'opentofu-workspaces'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'opentofu-workspaces/live.txt'), 'pre-restore-live');
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.mkdirSync(fakeBin, { recursive: true });
+
+    // Create a valid backup directory with opentofu-workspaces.tar.gz + dumps + SHA256SUMS
+    const stageSrc = path.join(tmp, 'stage-src');
+    fs.mkdirSync(path.join(stageSrc, 'opentofu-workspaces'), { recursive: true });
+    fs.writeFileSync(path.join(stageSrc, 'opentofu-workspaces/restored.txt'), 'from-backup');
+    execFileSync('tar', ['-C', stageSrc, '-czf', path.join(backupDir, 'opentofu-workspaces.tar.gz'), 'opentofu-workspaces'], {
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
+    });
+    fs.writeFileSync(path.join(backupDir, 'postgres.dump'), 'NEW_PG_DUMP');
+    fs.writeFileSync(path.join(backupDir, 'keycloak-postgres.dump'), 'BROKEN_KC_DUMP');
+    fs.writeFileSync(
+      path.join(backupDir, 'deployment-manifest.json'),
+      JSON.stringify({ artifacts: { teachingAttachments: false, caddyData: false } }) + '\n',
+    );
+    const items = ['deployment-manifest.json', 'keycloak-postgres.dump', 'opentofu-workspaces.tar.gz', 'postgres.dump'];
+    const sums = items.map((name) => {
+      const h = execFileSync('shasum', ['-a', '256', path.join(backupDir, name)], { encoding: 'utf8' })
+        .trim()
+        .split(/\s+/)[0];
+      return `${h}  ${name}`;
+    });
+    fs.writeFileSync(path.join(backupDir, 'SHA256SUMS'), sums.join('\n') + '\n');
+
+    // Fake docker CLI: succeeds on ps/stop/pg_isready/pg_dump/postgres pg_restore, fails on keycloak-postgres pg_restore, logs all calls + stdin
+    fs.writeFileSync(
+      path.join(fakeBin, 'docker'),
+      [
+        '#!/usr/bin/env bash',
+        `LOG="${dockerLog}"`,
+        'printf "%s\\n" "$*" >> "$LOG"',
+        'case "$*" in',
+        '  *" ps --status running --services"*)',
+        '    printf "api\\nplatform-ingress-gateway\\npostgres\\n"',
+        '    exit 0',
+        '    ;;',
+        '  *" stop "*)',
+        '    exit 0',
+        '    ;;',
+        '  *" pg_isready "*)',
+        '    exit 0',
+        '    ;;',
+        '  *" pg_dump "*)',
+        '    printf "PRE_RESTORE_PG_SNAPSHOT"',
+        '    exit 0',
+        '    ;;',
+        '  *" exec -T postgres "*" pg_restore "*)',
+        '    stdin_val=$(cat)',
+        '    printf "PG_RESTORE_STDIN=%s\\n" "$stdin_val" >> "$LOG"',
+        '    exit 0',
+        '    ;;',
+        '  *" exec -T keycloak-postgres "*" pg_restore "*)',
+        '    cat >/dev/null',
+        '    exit 1',
+        '    ;;',
+        'esac',
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+
+    const restoreScript = path.join(REPO_ROOT, 'deploy/current-system/scripts/openstack-restore.sh');
+    const res = spawnSync(
+      'bash',
+      [restoreScript, '--backup', backupDir, '--data-dir', dataDir, '--yes'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, COPYFILE_DISABLE: '1' },
+      },
+    );
+    assert.notEqual(res.status, 0, 'restore must fail when keycloak-postgres restore fails');
+    assert.ok(fs.existsSync(dockerLog), `expected fake docker to be invoked; stderr=${res.stderr}`);
+
+    const logContent = fs.readFileSync(dockerLog, 'utf8');
+    assert.match(logContent, /stop api platform-ingress-gateway/, 'must stop platform-ingress-gateway alongside api');
+    assert.match(logContent, /PG_RESTORE_STDIN=NEW_PG_DUMP/);
+    assert.match(logContent, /PG_RESTORE_STDIN=PRE_RESTORE_PG_SNAPSHOT/, 'must roll back postgres from pre-restore safety snapshot');
+    assert.equal(
+      fs.readFileSync(path.join(dataDir, 'opentofu-workspaces/live.txt'), 'utf8'),
+      'pre-restore-live',
+      'filesystem directory must be rolled back to pre-restore state',
+    );
+  });
 });

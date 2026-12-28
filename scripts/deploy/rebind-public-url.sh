@@ -626,10 +626,16 @@ compute_env_updates() {
         if (val != "" && old_auth != "") {
           new_val = replace_csv_exact(val, old_auth, new_auth, 0)
         }
+      } else if (key == "CADDY_HTTP_PORT" && val != "") {
+        if (new_scheme == "http") {
+          new_val = (new_port != "" ? new_port : "80")
+        } else if (val != "80") {
+          new_val = "80"
+        }
       } else if (key == "CADDY_HTTPS_PORT" && val != "") {
-        if (new_port != "" && val != new_port) {
-          new_val = new_port
-        } else if (new_port == "" && new_scheme == "https" && val != "443") {
+        if (new_scheme == "https") {
+          new_val = (new_port != "" ? new_port : "443")
+        } else if (val != "443") {
           new_val = "443"
         }
       }

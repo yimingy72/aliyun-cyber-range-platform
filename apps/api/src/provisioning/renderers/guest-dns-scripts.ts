@@ -6,6 +6,7 @@ export type WindowsHostDnsConfig = HostDnsConfig;
 export type WindowsDnsTarget = { nicId: string; privateIp: string };
 type DnsScriptInput = { dns: WindowsHostDnsConfig; interfaces: WindowsDnsTarget[]; verificationNonce?: string };
 export const WINDOWS_DNS_RESULT_PREFIX = 'CYBER_RANGE_DNS_RESULT:';
+const SAFE_WINDOWS_DNS_NIC_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
 export function windowsDnsPolicyHash(input: DnsScriptInput) {
   return createHash('sha256').update(JSON.stringify({ dns: input.dns, interfaces: [...input.interfaces].sort((a, b) => a.nicId.localeCompare(b.nicId)) })).digest('hex');
@@ -13,21 +14,22 @@ export function windowsDnsPolicyHash(input: DnsScriptInput) {
 
 function selectedTargets(input: DnsScriptInput) {
   const { dns, interfaces } = input;
-  if (!interfaces.length || interfaces.length > 16 || interfaces.some(nic => typeof nic.nicId !== 'string' || !nic.nicId.length || nic.nicId.length > 128 || /[\x00-\x1f\x7f]/.test(nic.nicId) || !isIPv4(nic.privateIp)) || new Set(interfaces.map(nic => nic.nicId)).size !== interfaces.length || new Set(interfaces.map(nic => nic.privateIp)).size !== interfaces.length) throw new Error('Host DNS observation requires distinct explicit NIC IDs and private IPv4 addresses');
+  if (!interfaces.length || interfaces.length > 16 || interfaces.some(nic => typeof nic.nicId !== 'string' || !SAFE_WINDOWS_DNS_NIC_ID_PATTERN.test(nic.nicId) || !isIPv4(nic.privateIp)) || new Set(interfaces.map(nic => nic.nicId)).size !== interfaces.length || new Set(interfaces.map(nic => nic.privateIp)).size !== interfaces.length) throw new Error('Host DNS observation requires distinct explicit NIC IDs and private IPv4 addresses');
   if (input.verificationNonce !== undefined && !/^[a-z0-9-]{1,64}$/i.test(input.verificationNonce)) throw new Error('DNS verification nonce must be an opaque ASCII identifier');
   if (!dns.servers.length || dns.servers.length > 4 || new Set(dns.servers).size !== dns.servers.length || dns.servers.some(ip => !isHostDnsIpv4(ip))) throw new Error('Host DNS needs one to four distinct unicast IPv4 servers');
   if (!dns.nicIds.length || dns.nicIds.length > 16 || new Set(dns.nicIds).size !== dns.nicIds.length) throw new Error('Host DNS needs distinct target NIC IDs');
   if (dns.domain && (dns.domain.length > 253 || !dns.domain.includes('.') || dns.domain.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))) throw new Error('Host DNS domain must be an ASCII DNS domain');
   const targets = dns.nicIds.map(nicId => {
     const targets = interfaces.filter(nic => nic.nicId === nicId);
-    if (targets.length !== 1 || !isIPv4(targets[0].privateIp) || typeof nicId !== 'string' || !nicId.length || nicId.length > 128 || /[\x00-\x1f\x7f]/.test(nicId)) throw new Error('Host DNS target must reference one explicit NIC with a private IPv4 address');
+    if (targets.length !== 1 || !isIPv4(targets[0].privateIp) || typeof nicId !== 'string' || !SAFE_WINDOWS_DNS_NIC_ID_PATTERN.test(nicId)) throw new Error('Host DNS target must reference one explicit NIC with a private IPv4 address');
     return targets[0];
   });
   if (new Set(targets.map(target => target.privateIp)).size !== targets.length) throw new Error('Host DNS target NICs must have distinct private IPv4 addresses');
   return targets;
 }
 
-function psString(value: string) { return `'${value.replace(/'/g, "''")}'`; }
+// PowerShell treats both ASCII single quotes and Unicode curly single quotes (\u2018-\u201b) as string delimiters.
+function psString(value: string) { return `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`; }
 function psArray(values: string[]) { return `@(${values.map(psString).join(',')})`; }
 
 function dnsScript(input: DnsScriptInput, configure: boolean) {

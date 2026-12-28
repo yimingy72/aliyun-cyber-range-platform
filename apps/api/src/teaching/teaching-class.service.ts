@@ -10,7 +10,7 @@ import { normalizeLearnerUsername } from '../identity/learner-identity';
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { lockAuthorization, assertAuthorizationManagers, assertNoPendingLearnerIdentityOperations, protectClassManagedAdministrators } from '../authorization/authorization-invariants';
-import { hasPermission, isPlatformAdmin } from '../authorization/platform-access';
+import { isPlatformAdmin } from '../authorization/platform-access';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { platformRbacMode, type PermissionKey } from '../authorization/permission-catalog';
 import { PlatformAccessService, type AccessActor } from '../authorization/platform-access.service';
@@ -638,8 +638,18 @@ export class TeachingClassService {
       const classFilters: Prisma.TeachingClassWhereInput[] = [];
       for (const group of groups) {
         if (group.some(permission => scope.allows(permission))) continue;
-        const ids = scope.grants.filter(grant => grant.scopeType === 'class' && group.some(permission =>
-          hasPermission([grant], actor.id, permission, { type: 'class', id: grant.scopeId }))).map(grant => grant.scopeId);
+        const ids = [
+          ...new Set(
+            scope.grants
+              .filter(
+                grant =>
+                  grant.scopeType === 'class' &&
+                  grant.scopeId &&
+                  group.some(permission => scope.allows(permission, grant.scopeId)),
+              )
+              .map(grant => grant.scopeId),
+          ),
+        ];
         if (!scope.member || !ids.length) throw new ForbiddenException('当前账号没有该云空间的教学管理权限。');
         classFilters.push({ id: { in: ids } });
       }

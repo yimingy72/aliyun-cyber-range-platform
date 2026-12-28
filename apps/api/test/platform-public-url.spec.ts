@@ -134,9 +134,12 @@ describe('PLATFORM_PUBLIC_URL single-source derivation', () => {
     ).toBe('39.107.114.93');
   });
 
-  it('merges PLATFORM_PUBLIC_URL origin into CORS_ORIGINS and preserves backward-compatible wildcard when CORS_ORIGINS is unset', () => {
-    expect(resolveNestCorsOrigin({})).toBe(true);
-    expect(resolveNestCorsOrigin({ PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443' })).toBe(true);
+  it('derives strict CORS origins from PLATFORM_PUBLIC_URL / CORS_ORIGINS without wildcard reflection', () => {
+    expect(resolveNestCorsOrigin({})).toEqual(['http://localhost:3000', 'http://127.0.0.1:3000']);
+    expect(resolveNestCorsOrigin({ NODE_ENV: 'production' })).toBe(false);
+    expect(resolveNestCorsOrigin({ PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443' })).toEqual([
+      'https://10.211.55.2:8443',
+    ]);
     expect(
       resolveAllowedCorsOrigins({
         PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443/',
@@ -152,6 +155,13 @@ describe('PLATFORM_PUBLIC_URL single-source derivation', () => {
     // Fail closed when CORS_ORIGINS is explicitly configured but contains only malformed origins.
     expect(resolveNestCorsOrigin({ CORS_ORIGINS: 'not-a-valid-origin, ftp://bad.example' })).toBe(false);
     expect(resolveNestCorsOrigin({ CORS_ORIGINS: '*' })).toBe(true);
+    expect(
+      resolveNestCorsOrigin({
+        NODE_ENV: 'production',
+        CORS_ORIGINS: '*',
+        PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443',
+      }),
+    ).toEqual(['https://10.211.55.2:8443']);
   });
 
   it('normalizes trailing slashes and double slashes in PLATFORM_PUBLIC_URL and explicit service URLs', () => {

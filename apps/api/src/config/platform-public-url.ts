@@ -116,15 +116,37 @@ export function resolveAllowedCorsOrigins(env: NodeJS.ProcessEnv = process.env):
     add(part);
   }
   add(env.PLATFORM_PUBLIC_URL);
+  add(env.WEB_PUBLIC_URL);
+  add(env.WEB_ORIGIN);
+  add(env.OIDC_UNIFIED_WEB_ORIGIN);
 
   return origins;
 }
 
+const DEFAULT_LOCAL_DEV_CORS_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+
 export function resolveNestCorsOrigin(env: NodeJS.ProcessEnv = process.env): boolean | string[] {
   const rawCors = env.CORS_ORIGINS?.trim();
-  if (!rawCors || rawCors === '*') {
+  if (rawCors === '*') {
+    if (env.NODE_ENV === 'production') {
+      const derived = resolveAllowedCorsOrigins(env);
+      return derived.length > 0 ? derived : false;
+    }
     return true;
   }
-  const origins = resolveAllowedCorsOrigins(env);
-  return origins.length > 0 ? origins : false;
+  if (rawCors) {
+    const origins = resolveAllowedCorsOrigins(env);
+    return origins.length > 0 ? origins : false;
+  }
+  const derived = resolveAllowedCorsOrigins(env);
+  if (derived.length > 0) {
+    return derived;
+  }
+  if (env.NODE_ENV !== 'production') {
+    return [...DEFAULT_LOCAL_DEV_CORS_ORIGINS];
+  }
+  return false;
 }

@@ -10,6 +10,14 @@ const HW_MACHINE_TYPES = ['pc', 'q35'] as const;
 const HW_VIDEO_MODELS = ['cirrus', 'vga', 'qxl', 'virtio'] as const;
 const OS_TYPES = ['linux', 'windows'] as const;
 const QEMU_GUEST_AGENT_VALUES = ['yes', 'no'] as const;
+const normalizeNullableHardwareProperty = ({ value }: { value: unknown }) => {
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    return normalized ? normalized : null;
+  }
+  return value;
+};
 export type PlatformImageView = (typeof PLATFORM_IMAGE_VIEWS)[number];
 export type PlatformImageVisibility = (typeof PLATFORM_IMAGE_VISIBILITIES)[number];
 
@@ -64,24 +72,24 @@ export class UpdatePlatformImageDto {
   compatibilityPreset?: (typeof COMPATIBILITY_PRESETS)[number];
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(normalizeNullableHardwareProperty)
   @IsIn(HW_DISK_BUSES)
-  hwDiskBus?: (typeof HW_DISK_BUSES)[number];
+  hwDiskBus?: (typeof HW_DISK_BUSES)[number] | null;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(normalizeNullableHardwareProperty)
   @IsIn(HW_VIF_MODELS)
-  hwVifModel?: (typeof HW_VIF_MODELS)[number];
+  hwVifModel?: (typeof HW_VIF_MODELS)[number] | null;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(normalizeNullableHardwareProperty)
   @IsIn(HW_MACHINE_TYPES)
-  hwMachineType?: (typeof HW_MACHINE_TYPES)[number];
+  hwMachineType?: (typeof HW_MACHINE_TYPES)[number] | null;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(normalizeNullableHardwareProperty)
   @IsIn(HW_VIDEO_MODELS)
-  hwVideoModel?: (typeof HW_VIDEO_MODELS)[number];
+  hwVideoModel?: (typeof HW_VIDEO_MODELS)[number] | null;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
@@ -89,7 +97,7 @@ export class UpdatePlatformImageDto {
   osType?: (typeof OS_TYPES)[number];
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @Transform(normalizeNullableHardwareProperty)
   @IsIn(QEMU_GUEST_AGENT_VALUES)
-  hwQemuGuestAgent?: (typeof QEMU_GUEST_AGENT_VALUES)[number];
+  hwQemuGuestAgent?: (typeof QEMU_GUEST_AGENT_VALUES)[number] | null;
 }

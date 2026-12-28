@@ -29,10 +29,11 @@
 		}
 	}
 
-	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs.
+	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs
+	# (case-insensitive match for path /api/internal/openstack/container-hosts/bootstrap-tls).
 	# All other /api/internal/* and /internal/* routes remain strictly blocked with 403.
 	@bootstrap_tls {
-		path /api/internal/openstack/container-hosts/bootstrap-tls
+		path_regexp (?i)^/api/internal/openstack/container-hosts/bootstrap-tls$
 		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
 	}
 	handle @bootstrap_tls {
@@ -44,10 +45,9 @@
 	}
 
 	# Block external access to internal-only API routes (bootstrap-tls, proxy-auth, etc.).
-	handle /api/internal/* {
-		respond "Forbidden" 403
-	}
-	handle /internal/* {
+	# Case-insensitive regex blocks mixed-case variants as well as handle /api/internal/* and /internal/*.
+	@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
+	handle @internal_block {
 		respond "Forbidden" 403
 	}
 
@@ -80,12 +80,18 @@
 				header_up X-Forwarded-Uri {http.request.orig_uri}
 				copy_headers X-Container-Upstream X-Container-Owner-Id
 			}
+			request_header -Authorization
+			request_header Cookie `(?:^|;\s*)(?:cr_cproxy|cr_vproxy)=[^;]*` ""
+			request_header Cookie `^;\s*` ""
+			@empty_cookie header_regexp Cookie `^\s*$`
+			request_header @empty_cookie -Cookie
 			@container_proxy_root expression `{re.container_proxy.2} == ""`
 			rewrite @container_proxy_root /
 			@container_proxy_sub expression `{re.container_proxy.2} != ""`
 			rewrite @container_proxy_sub {re.container_proxy.2}
 			reverse_proxy {http.request.header.X-Container-Upstream} {
 				flush_interval -1
+				header_up -Authorization
 				header_up -X-Container-Upstream
 				header_up -X-Container-Owner-Id
 				header_up X-Real-IP {remote_host}

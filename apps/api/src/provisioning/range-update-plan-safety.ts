@@ -387,13 +387,34 @@ export function desiredResources(vars: Variables, providerOrTencent: boolean | '
     for (const rp of reservedPorts) {
       add('openstack_networking_port_v2', 'reserved', rp.key, 'nic');
     }
+    const containerHostPorts = Array.isArray(vars.container_host_ports) ? list('container_host_ports') : [];
+    for (const chp of containerHostPorts) {
+      add('openstack_networking_secgroup_v2', 'container_host_ports', chp.key, 'nic');
+      add('openstack_networking_port_v2', 'container_host_ports', chp.key, 'nic');
+      const chpRules: Variables[] = Array.isArray(chp.security_group_rules) ? chp.security_group_rules : [];
+      let hasEgress = false;
+      chpRules.forEach((rule, ridx) => {
+        const dir = String(rule.direction ?? '').toLowerCase();
+        if (dir !== 'ingress' && dir !== 'inbound') hasEgress = true;
+        add(
+          'openstack_networking_secgroup_rule_v2',
+          'container_host_ports',
+          `${chp.key}:${String(ridx).padStart(3, '0')}:${rule.key}`,
+          'rule',
+        );
+      });
+      if (vars.default_egress_allow_all !== false && !hasEgress) {
+        add('openstack_networking_secgroup_rule_v2', 'container_host_default_egress', chp.key, 'rule');
+      }
+    }
     for (const host of hosts) {
       add('openstack_compute_instance_v2', 'hosts', host.key, 'host', host.key);
     }
     for (const eip of eips) {
       add('openstack_networking_floatingip_v2', 'eips', eip.key, 'eip');
       const mode = String(eip.mode ?? '').toLowerCase();
-      if (mode === 'direct' || (mode === '' && (eip.bind_host_key || eip.bind_nic_key))) {
+      const bindReservedPortKey = typeof eip.bind_reserved_port_key === 'string' ? eip.bind_reserved_port_key.trim() : '';
+      if (mode === 'direct' || (mode === '' && (eip.bind_host_key || eip.bind_nic_key || bindReservedPortKey))) {
         add('openstack_networking_floatingip_associate_v2', 'direct', eip.key, 'eip', eip.bind_host_key || undefined);
       }
     }

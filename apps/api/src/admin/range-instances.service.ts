@@ -847,8 +847,9 @@ export class RangeInstancesService {
     const account = await this.systemConfigService.getExecutionAccountContext(context ? { cloudAccountContextId: context.cloudAccountContextId } : { regionId: frozen.defaultRegion });
     const originalRegion = context?.regionId ?? frozen.defaultRegion;
     const originalZone = context?.zoneId ?? frozen.defaultZoneId;
-    if (!originalRegion || !originalZone || frozen.cloudProvider !== scope.provider || account.provider !== scope.provider || !account.accountUidResolved
-      || account.accountUid !== scope.accountUid || account.defaultRegion !== originalRegion || account.defaultZoneId !== originalZone
+    const requiresNonEmptyZone = scope.provider !== 'openstack';
+    if (!originalRegion || (requiresNonEmptyZone && !originalZone) || frozen.cloudProvider !== scope.provider || account.provider !== scope.provider || !account.accountUidResolved
+      || account.accountUid !== scope.accountUid || account.defaultRegion !== originalRegion || (account.defaultZoneId ?? '') !== (originalZone ?? '')
       || (context && account.cloudAccountContextId !== context.cloudAccountContextId))
       throw new ConflictException('当前云账号或地域配置已变化，请恢复实例原账号、地域和可用区后另存拓扑。');
     const compiled = await this.validateDraftPayloadWithImageOs({ draftTopologyGraph: this.normalizeJsonRecord(instance.draftTopologyGraph),

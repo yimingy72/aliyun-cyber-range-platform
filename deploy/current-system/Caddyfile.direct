@@ -6,6 +6,12 @@ https://{$CADDY_PUBLIC_HOST} {
 	tls internal
 	encode zstd gzip
 
+	# Block external access to internal-only API routes, case-insensitively.
+	@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
+	handle @internal_block {
+		respond "Forbidden" 403
+	}
+
 	handle_path /api/* {
 		reverse_proxy api:3001
 	}
