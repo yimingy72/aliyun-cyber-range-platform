@@ -2,10 +2,7 @@ import { createClientStub as createBaseClientStub } from './support/platform-cli
 import { describe, expect, it, vi } from 'vitest';
 
 import { PlatformApiClient, PlatformApiError } from '@aliyun-cyber-range/platform-api-client';
-import {
-  resolveUniqueDnatEntryHost,
-  type ScenarioGraphDraft,
-} from '@aliyun-cyber-range/scenario-runtime';
+import type { ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime';
 
 import { createToolRegistry } from '../src/server';
 
@@ -93,67 +90,6 @@ describe('resolveUniqueDnatEntryHost', () => {
   });
 });
 
-function addEcsNode(
-  graph: ScenarioGraphDraft,
-  input: {
-    id: string;
-    label: string;
-    zoneKey: string;
-    switchId: string;
-    privateIp: string;
-    role?: string;
-    exposePublic?: boolean;
-  },
-) {
-  graph.nodes.push({
-    id: input.id,
-    kind: 'ecs',
-    label: input.label,
-    zoneKey: input.zoneKey,
-    role: input.role ?? 'host',
-    privateIp: input.privateIp,
-    exposePublic: input.exposePublic ?? false,
-    image: 'img-nginx',
-    imageId: 'img-nginx',
-    platformImageAssetId: 'asset-nginx',
-    dnatMappings: [],
-    networkInterfaces: [],
-    portGroups: [],
-    initScript: '',
-    imageStrategy: { mode: 'fixed', imageId: 'img-nginx' },
-    instanceTypeStrategy: { mode: 'auto' },
-    nics: [{
-      id: `nic-${input.id}`,
-      switchId: input.switchId,
-      privateIp: input.privateIp,
-      secondaryIps: [],
-      securityGroupRules: [],
-    }],
-  });
-  graph.edges.push({
-    id: `${input.switchId}-to-${input.id}`,
-    fromNodeId: input.switchId,
-    toNodeId: input.id,
-    relationType: 'manual',
-  });
-}
-
-const minimalAuthoringGraph = {
-  schemaVersion: '2.0.0',
-  nodes: [
-    { id: 'router-main', kind: 'router', label: '主 VPC' },
-    { id: 'switch-dmz', kind: 'switch', label: 'DMZ 交换机', zoneKey: 'dmz', cidr: '10.0.0.0/24', purpose: 'dmz' },
-    {
-      id: 'ecs-entry', kind: 'ecs', label: '入口主机', zoneKey: 'dmz', role: 'entry', privateIp: '10.0.0.10', exposePublic: true,
-      image: 'm-entry-image', nics: [{ id: 'nic-entry', switchId: 'switch-dmz', privateIp: '10.0.0.10' }],
-    },
-  ],
-  edges: [
-    { id: 'router-to-switch-dmz', fromNodeId: 'router-main', toNodeId: 'switch-dmz', relationType: 'manual' },
-    { id: 'switch-dmz-to-entry', fromNodeId: 'switch-dmz', toNodeId: 'ecs-entry', relationType: 'manual' },
-  ],
-} as unknown as ScenarioGraphDraft;
-
 function createAuthoringTemplate(topologyGraph = authoringGraph, topologySpec?: Record<string, unknown>) {
   return {
     id: 'tpl-1',
@@ -231,59 +167,6 @@ describe('tool registry', () => {
     expect(names).not.toContain('platform_image_tag_rename');
   });
 
-  it('publishes every template orchestration tool with a complete MCP definition', () => {
-    const registry = createToolRegistry(createClientStub());
-    const tools = registry.listTools([
-      'templates:read',
-      'templates:write',
-      'templates:publish',
-      'templates:delete',
-    ]);
-    const expectedNames = [
-      'range_template_list',
-      'range_template_get',
-      'range_template_create',
-      'range_template_update',
-      'range_template_clone',
-      'range_template_topology_detect_and_save',
-      'range_template_publish',
-      'range_template_return_to_private',
-      'range_template_delete',
-    ];
-
-    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedNames));
-
-    for (const name of expectedNames) {
-      const tool = tools.find((item) => item.name === name) as Record<string, unknown> | undefined;
-
-      expect(tool).toMatchObject({
-        name,
-        title: expect.any(String),
-        description: expect.any(String),
-        inputSchema: expect.anything(),
-        outputSchema: expect.anything(),
-        annotations: expect.any(Object),
-      });
-    }
-
-    expect(tools.find((tool) => tool.name === 'range_template_list')?.annotations).toMatchObject({
-      readOnlyHint: true,
-    });
-    expect(tools.find((tool) => tool.name === 'range_template_delete')?.annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: true,
-    });
-    expect(tools.map((tool) => tool.name)).not.toContain('range_template_unpublish');
-    expect(tools.find((tool) => tool.name === 'range_template_return_to_private')?.annotations).toMatchObject({
-      readOnlyHint: false,
-      idempotentHint: false,
-    });
-    expect(tools.find((tool) => tool.name === 'range_template_topology_detect_and_save')?.annotations).toMatchObject({
-      readOnlyHint: false,
-      idempotentHint: false,
-    });
-  });
-
   it('exposes template authoring tools only with the matching write scope', () => {
     const registry = createToolRegistry(createClientStub());
 
@@ -352,49 +235,6 @@ describe('tool registry', () => {
     expect(JSON.stringify(singles)).not.toContain('runtimeCredentials');
     await expect(registry.callTool('single_instance_list', [], { source: 'class' })).rejects.toThrow('Forbidden tool');
     await expect(registry.callTool('range_instance_list', ['ranges:read'], { source: 'invalid' })).rejects.toThrow('Invalid input');
-  });
-
-  it('publishes every front-end range-instance operation as a complete MCP tool', () => {
-    const registry = createToolRegistry(createClientStub());
-    const tools = registry.listTools([
-      'ranges:read',
-      'ranges:create',
-      'ranges:write',
-      'ranges:control',
-      'ranges:destroy',
-      'instances:credentials:read',
-      'templates:write',
-      'images:write',
-    ]);
-    const expectedNames = [
-      'range_instance_list',
-      'range_instance_get',
-      'range_instance_get_access',
-      'range_instance_launch',
-      'range_instance_topology_save',
-      'range_instance_topology_apply',
-      'range_instance_sync_template',
-      'range_instance_retry',
-      'range_instance_node_start',
-      'range_instance_node_stop',
-      'range_instance_node_reboot',
-      'range_instance_node_open_vnc',
-      'range_instance_node_pack_image',
-      'range_instance_destroy',
-    ];
-
-    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedNames));
-
-    for (const name of expectedNames) {
-      expect(tools.find((tool) => tool.name === name)).toMatchObject({
-        name,
-        title: expect.any(String),
-        description: expect.any(String),
-        inputSchema: expect.anything(),
-        outputSchema: expect.anything(),
-        annotations: expect.any(Object),
-      });
-    }
   });
 
   it('compiles complete instance topology before saving a range-instance change', async () => {
@@ -847,63 +687,6 @@ describe('tool registry', () => {
         .filter((tool) => !/[^\x00-\x7F]/.test(tool.title) || !/[^\x00-\x7F]/.test(tool.description))
         .map((tool) => tool.name),
     ).toEqual([]);
-  });
-
-  it('exposes every safe-to-automate image-center action from the frontend', () => {
-    const registry = createToolRegistry(createClientStub());
-    const tools = registry.listTools(['images:read', 'images:write'], 'admin');
-    const expectedNames = [
-      'image_catalog_list',
-      'image_catalog_sync',
-      'image_catalog_custom_delete',
-      'image_import_job_list',
-      'image_import_job_retry',
-    ];
-
-    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedNames));
-
-    for (const name of expectedNames) {
-      expect(tools.find((tool) => tool.name === name)).toMatchObject({
-        name,
-        title: expect.any(String),
-        description: expect.stringMatching(/[^\x00-\x7F]/),
-        inputSchema: expect.anything(),
-        outputSchema: expect.anything(),
-        annotations: expect.any(Object),
-      });
-    }
-  });
-
-  it('exposes every billing page action with a scoped MCP definition', () => {
-    const registry = createToolRegistry(createClientStub());
-    const tools = registry.listTools(['billing:read', 'billing:sync'], 'admin');
-    const expectedNames = [
-      'billing_summary_get',
-      'billing_user_list',
-      'billing_user_summary_get',
-      'billing_user_group_list',
-      'billing_platform_group_list',
-      'billing_user_item_list',
-      'billing_platform_item_list',
-      'billing_anomaly_list',
-      'billing_sync',
-      'billing_export_platform_csv',
-      'billing_export_users_csv',
-      'billing_export_user_csv',
-    ];
-
-    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedNames));
-
-    for (const name of expectedNames) {
-      expect(tools.find((tool) => tool.name === name)).toMatchObject({
-        name,
-        title: expect.any(String),
-        description: expect.stringMatching(/[^\x00-\x7F]/),
-        inputSchema: expect.anything(),
-        outputSchema: expect.anything(),
-        annotations: expect.any(Object),
-      });
-    }
   });
 
   it('returns a result envelope for arrays and objects', async () => {

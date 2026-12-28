@@ -4,7 +4,7 @@ import { topologyGraphSchema } from './template-schemas';
 
 export const identifier = z.string().trim().min(1).describe('由对应查询工具返回的平台唯一标识。');
 export const isoDateTime = z.iso.datetime({ offset: true }).describe('带时区的 ISO-8601 时间，例如 2026-07-23T08:00:00.000Z。');
-export const isoDate = z.iso.date().describe('ISO-8601 日期，格式为 YYYY-MM-DD。');
+const isoDate = z.iso.date().describe('ISO-8601 日期，格式为 YYYY-MM-DD。');
 export const operationSchema = z.strictObject({
   idempotencyKey: identifier.optional().describe('仅在服务端要求时传入；相同写请求需复用同一幂等键。'),
   confirmationId: identifier.optional().describe('仅当平台返回 CONFIRMATION_REQUIRED 后传入对应确认 ID。'),

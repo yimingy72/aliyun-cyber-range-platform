@@ -363,15 +363,6 @@ export class PrismaAdminRepository implements AdminRepository {
     }) as Promise<PlatformUserRecord>;
   }
 
-  async countActiveAdmins(): Promise<number> {
-    return this.prisma.platformUser.count({
-      where: {
-        role: 'admin',
-        status: 'active',
-      },
-    });
-  }
-
   async createOperationConfirmation(input: CreateOperationConfirmationInput): Promise<OperationConfirmationRecord> {
     return toOperationConfirmationRecord(
       await this.prisma.operationConfirmation.create({
@@ -1118,14 +1109,6 @@ export class PrismaAdminRepository implements AdminRepository {
         expiresAt: input.expiresAt ?? null,
       },
     }) as Promise<SingleInstanceBatchRecord>;
-  }
-
-  async getSingleInstanceBatchById(id: string): Promise<SingleInstanceBatchRecord | null> {
-    return this.prisma.singleInstanceBatch.findUnique({
-      where: {
-        id,
-      },
-    }) as Promise<SingleInstanceBatchRecord | null>;
   }
 
   async listSingleInstanceBatchNames(ids: string[]) {
@@ -2994,17 +2977,6 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
-  async getLatestBillingLineItemDate(cloudAccountUid?: string): Promise<Date | null> {
-    const result = await this.prisma.billingLineItem.aggregate({
-      ...(cloudAccountUid !== undefined ? { where: { cloudAccountUid } } : {}),
-      _max: {
-        billingDate: true,
-      },
-    });
-
-    return result._max.billingDate;
-  }
-
   async replaceBillingDay(input: { replacementSyncBatchId?: string; cloudProvider?: CloudProvider; cloudAccountUid: string; billingDate: string; lineItems: CreateBillingLineItemInput[]; anomalies: CreateBillingAnomalyInput[] }): Promise<void> {
     const cloudProvider = input.cloudProvider ?? 'alibaba_cloud';
     const cloudWorkspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
@@ -3049,14 +3021,6 @@ export class PrismaAdminRepository implements AdminRepository {
         await tx.billingAnomaly.createMany({ data: input.anomalies.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
       }
     }, { timeout: 30_000 });
-  }
-
-  async deleteBillingLineItemsBySyncBatchId(syncBatchId: string): Promise<void> {
-    await this.prisma.billingLineItem.deleteMany({
-      where: {
-        syncBatchId,
-      },
-    });
   }
 
   async upsertBillingLineItems(input: CreateBillingLineItemInput[]): Promise<BillingLineItemRecord[]> {
@@ -3185,14 +3149,6 @@ export class PrismaAdminRepository implements AdminRepository {
     });
 
     return toBillingAnomalyRecord(record);
-  }
-
-  async deleteBillingAnomaliesBySyncBatchId(syncBatchId: string): Promise<void> {
-    await this.prisma.billingAnomaly.deleteMany({
-      where: {
-        syncBatchId,
-      },
-    });
   }
 
   async listBillingAnomalies(filter: ListBillingAnomaliesFilter = {}): Promise<BillingAnomalyRecord[]> {

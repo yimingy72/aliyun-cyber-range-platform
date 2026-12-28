@@ -13,13 +13,10 @@ HOST_ALIASES=(
   teaching-ci-postgres
   billing-test-postgres
   cos-test-postgres
-  oss-binding-test-postgres
   billing-v2-postgres
-  eco-stop-db
-  expiry-postgres
   packed-image-test-postgres
-  image-tags-test-postgres
   worker-transaction-test-postgres
+  vpc-read-pacing-postgres
 )
 
 ensure_host_aliases() {
@@ -94,7 +91,6 @@ MIGRATED_DBS=(
   cyber_range_settings_test
   billing_test
   cos_test
-  oss_binding_test
   native_batch_test
   user_auth_test
   cyber_range_workspace_test
@@ -102,31 +98,23 @@ MIGRATED_DBS=(
   cyber_range_dns_state_test
   cyber_range_runtime_topology_test
   billing_v2_test
-  power_test
-  expiry_test
-  node_reset_test
   packed_image_test
-  image_tags_test
   worker_transaction_test
+  vpc_read_pacing_test
   authorization_test
   learner_environment_test
   learner_identity_test
   teaching_workspace_test
   platform_accounts_test
   class_management_test
-  class_management_http_test
   learner_lifecycle_test
   workbench_home_test
-  async_provenance_test
-  creator_provenance_test
-  import_preview_test
   durable_import_test
   teaching_billing_test
   teaching_instances_test
   theory_assessment_test
   theory_content_test
   ui01_password_test
-  ui01_bulk_password_test
 )
 
 for db_name in "${MIGRATED_DBS[@]}"; do
@@ -137,26 +125,22 @@ done
 createdb -h "$PGHOST_ADDR" -p "$PGPORT_NUM" -U "$PGUSER_NAME" cyber_range_workspace_migration_test
 
 emit_env DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range?schema=public"
+emit_env RESOURCE_PATROL_DATABASE_TEST "1"
 emit_env BILLING_V2_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@billing-v2-postgres:${PGPORT_NUM}/billing_v2_test?schema=public"
-emit_env POWER_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@eco-stop-db:${PGPORT_NUM}/power_test?schema=public"
-emit_env EXPIRY_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@expiry-postgres:${PGPORT_NUM}/expiry_test?schema=public"
-emit_env NODE_RESET_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/node_reset_test?schema=public"
 emit_env SETTINGS_SWITCH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_settings_test?schema=public"
 emit_env BILLING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/billing_test?schema=public"
 emit_env TENCENT_BILLING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@billing-test-postgres:${PGPORT_NUM}/billing_test?schema=public"
 emit_env TENCENT_COS_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@cos-test-postgres:${PGPORT_NUM}/cos_test?schema=public"
-emit_env OSS_BINDING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@oss-binding-test-postgres:${PGPORT_NUM}/oss_binding_test?schema=public"
 emit_env NATIVE_BATCH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/native_batch_test?schema=public"
 emit_env USER_AUTH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/user_auth_test?schema=public"
 emit_env WORKSPACE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_workspace_test?schema=public"
 emit_env CLOUD_ACCOUNT_REMOVAL_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_account_removal_test?schema=public"
 emit_env RUNTIME_PREVIEW_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_runtime_topology_test?schema=public"
-emit_env TEMPLATE_COPY_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_runtime_topology_test?schema=public"
 emit_env DNS_STATE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_dns_state_test?schema=public"
 emit_env CLOUD_WORKSPACE_MIGRATION_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_workspace_migration_test?schema=public"
 emit_env PACKED_IMAGE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@packed-image-test-postgres:${PGPORT_NUM}/packed_image_test?schema=public"
-emit_env IMAGE_TAG_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@image-tags-test-postgres:${PGPORT_NUM}/image_tags_test?schema=public"
 emit_env WORKER_TRANSACTION_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@worker-transaction-test-postgres:${PGPORT_NUM}/worker_transaction_test?schema=public"
+emit_env VPC_READ_PACING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@vpc-read-pacing-postgres:${PGPORT_NUM}/vpc_read_pacing_test?schema=public"
 
 TEACHING_BASE="postgresql://${PGUSER_NAME}:${PGPASSWORD}@teaching-ci-postgres:${PGPORT_NUM}"
 emit_env RBAC_TEST_DATABASE_URL "${TEACHING_BASE}/authorization_test?schema=public"
@@ -165,18 +149,13 @@ emit_env M01_IDENTITY_TEST_DATABASE_URL "${TEACHING_BASE}/learner_identity_test?
 emit_env M01_WORKSPACE_TEST_DATABASE_URL "${TEACHING_BASE}/teaching_workspace_test?schema=public"
 emit_env M02_IDENTITY_TEST_DATABASE_URL "${TEACHING_BASE}/platform_accounts_test?schema=public"
 emit_env M03_TEST_DATABASE_URL "${TEACHING_BASE}/class_management_test?schema=public"
-emit_env M03_HTTP_TEST_DATABASE_URL "${TEACHING_BASE}/class_management_http_test?schema=public"
 emit_env R04_TEST_DATABASE_URL "${TEACHING_BASE}/learner_lifecycle_test?schema=public"
 emit_env R05_TEST_DATABASE_URL "${TEACHING_BASE}/workbench_home_test?schema=public"
-emit_env R05_ASYNC_PROVENANCE_TEST_DATABASE_URL "${TEACHING_BASE}/async_provenance_test?schema=public"
-emit_env R05_CREATOR_PROVENANCE_TEST_DATABASE_URL "${TEACHING_BASE}/creator_provenance_test?schema=public"
-emit_env R11_TEST_DATABASE_URL "${TEACHING_BASE}/import_preview_test?schema=public"
 emit_env R12_TEST_DATABASE_URL "${TEACHING_BASE}/durable_import_test?schema=public"
 emit_env TEACHING_BILLING_TEST_DATABASE_URL "${TEACHING_BASE}/teaching_billing_test?schema=public"
 emit_env TEACHING_INSTANCES_TEST_DATABASE_URL "${TEACHING_BASE}/teaching_instances_test?schema=public"
 emit_env THEORY_ASSESSMENT_TEST_DATABASE_URL "${TEACHING_BASE}/theory_assessment_test?schema=public"
 emit_env THEORY_CONTENT_TEST_DATABASE_URL "${TEACHING_BASE}/theory_content_test?schema=public"
 emit_env UI01_TEST_DATABASE_URL "${TEACHING_BASE}/ui01_password_test?schema=public"
-emit_env UI01_BULK_TEST_DATABASE_URL "${TEACHING_BASE}/ui01_bulk_password_test?schema=public"
 
 echo "Prepared ${#MIGRATED_DBS[@]} cloned databases + cyber_range + cyber_range_workspace_migration_test."

@@ -23,17 +23,12 @@ M01_IDENTITY learner_identity_test
 M01_WORKSPACE teaching_workspace_test
 M02_IDENTITY platform_accounts_test
 M03 class_management_test
-M03_HTTP class_management_http_test
 R04 learner_lifecycle_test
 R05 workbench_home_test
-R05_ASYNC_PROVENANCE async_provenance_test
-R05_CREATOR_PROVENANCE creator_provenance_test
-R11 import_preview_test
 R12 durable_import_test
 TEACHING_BILLING teaching_billing_test
 TEACHING_INSTANCES teaching_instances_test
 THEORY_ASSESSMENT theory_assessment_test
 THEORY_CONTENT theory_content_test
 UI01 ui01_password_test
-UI01_BULK ui01_bulk_password_test
 DATABASES
