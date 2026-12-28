@@ -1181,10 +1181,11 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     registryAuth?: DockerRegistryAuth;
     timeoutMs?: number;
   }): Promise<{ exitCode: number; output: string }> {
-    const image = options.image.trim();
-    if (!image) {
+    const rawImage = options.image.trim();
+    if (!rawImage) {
       throw new Error('Host maintenance helper image is required.');
     }
+    const image = this.normalizeImageRef(rawImage);
     try {
       await this.requestRaw('GET', `/images/${encodeURIComponent(image)}/json`);
     } catch {

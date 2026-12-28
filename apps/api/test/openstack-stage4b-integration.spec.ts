@@ -226,7 +226,8 @@ describe('OpenStack Stage 4B container integration, registry, backup, endpointOv
     expect(poolServiceMock.destroyRangeContainers).toHaveBeenCalledWith('range-100');
     expect((cleanupResult as any).releasedViaPool.released).toBe(true);
     expect(updatedLeases.some((u) => u.data.status === 'released')).toBe(true);
-    expect(updatedNodes.some((u) => u.data.state === 'warm')).toBe(true);
+    expect(updatedNodes.some((u) => u.data.state === 'destroyed')).toBe(true);
+    expect(updatedNodes.some((u) => u.data.state === 'warm')).toBe(false);
   });
 
   it('enforces single-use TLS bootstrap token exchange and container runtime RBAC / exec-token / proxy-auth', async () => {

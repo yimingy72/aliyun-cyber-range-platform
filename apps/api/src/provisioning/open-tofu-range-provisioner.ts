@@ -843,6 +843,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               await this.containerPersistence.upsertHostNode(cloudWorkspaceId, hostRecord);
             }
             const hostReservedPortIds = hostDep.attachedZones.flatMap((z) => z.reservedContainerPortIds);
+            const totalCpuLimit = hostDep.containers.reduce((sum, d) => sum + (d.spec.cpuLimit ?? 1), 0);
+            const totalMemoryLimitMb = hostDep.containers.reduce((sum, d) => sum + (d.spec.memoryLimitMb ?? 512), 0);
             await this.containerPersistence.recordLease({
               cloudWorkspaceId,
               hostKey: hostDep.hostKey,
@@ -852,6 +854,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               reservedPortIds: hostReservedPortIds,
               deploymentDetails: {
                 hostKey: hostDep.hostKey,
+                cpuLimit: totalCpuLimit,
+                memoryLimitMb: totalMemoryLimitMb,
                 attachedZones: hostDep.attachedZones.map((z) => ({
                   zoneKey: z.zoneKey,
                   portId: z.portId,
@@ -865,6 +869,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
                   containerName: d.containerName,
                   fixedIp: d.fixedIp,
                   image: d.spec.image,
+                  cpuLimit: d.spec.cpuLimit ?? 1,
+                  memoryLimitMb: d.spec.memoryLimitMb ?? 512,
+                  dockerNetworkName: d.dockerNetworkName,
                   status: d.status,
                 })),
                 containerDnatEndpoints,
@@ -1041,24 +1048,34 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         // Release OpenStack hybrid range containers, detach hot-attached container_host_ports,
         // and destroy dedicated range container host VMs BEFORE OpenTofu destroys Neutron ports/subnets.
         if (input.runtimeConfig?.provider === 'openstack') {
+          const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
+          if (this.containerPool && this.containerPersistence && cloudWorkspaceId) {
+            const hasInMemory =
+              typeof this.containerPool.listRangeDeployments === 'function' &&
+              this.containerPool.listRangeDeployments(input.rangeInstanceId).length > 0;
+            if (!hasInMemory && typeof this.containerPersistence.hydrateLeaseIntoPool === 'function') {
+              await this.containerPersistence
+                .hydrateLeaseIntoPool(cloudWorkspaceId, input.rangeInstanceId)
+                .catch(() => false);
+            }
+          }
           if (this.containerPool) {
             await this.containerPool.destroyRangeContainers(input.rangeInstanceId).catch(() => undefined);
           }
-          const cloudWorkspaceId = this.resolveCurrentWorkspaceId(input.billingTags);
           if (this.containerPersistence && cloudWorkspaceId) {
             const leases = await this.containerPersistence
               .listLeases(cloudWorkspaceId, { includeReleased: false })
               .catch(() => []);
             const rangeLeases = leases.filter((l) => l.instanceId === input.rangeInstanceId);
-            if (rangeLeases.length > 0) {
-              const hosts = await this.containerPersistence
-                .listHostNodes(cloudWorkspaceId)
-                .catch(() => []);
-              const leasedHosts = hosts.filter(
-                (h) =>
-                  h.leasedRangeInstanceId === input.rangeInstanceId ||
-                  rangeLeases.some((l) => l.hostKey === h.hostKey),
-              );
+            const hosts = await this.containerPersistence
+              .listHostNodes(cloudWorkspaceId)
+              .catch(() => []);
+            const leasedHosts = hosts.filter(
+              (h) =>
+                h.leasedRangeInstanceId === input.rangeInstanceId ||
+                rangeLeases.some((l) => l.hostKey === h.hostKey),
+            );
+            if (rangeLeases.length > 0 || leasedHosts.length > 0) {
               const resources = leasedHosts.flatMap((h) => [
                 ...h.attachedPortIds.map((portId) => ({
                   type: 'openstack_port',
@@ -1075,23 +1092,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
                   attachedInstanceId: null,
                 },
               ]);
-              await this.containerPersistence
-                .cleanupRangeContainers({
-                  rangeInstanceId: input.rangeInstanceId,
-                  cloudWorkspaceId,
-                  account: input.runtimeConfig as unknown as Parameters<
-                    ContainerHostPoolPersistenceService['cleanupRangeContainers']
-                  >[0]['account'],
-                  resources,
-                })
-                .catch(() => undefined);
-              for (const h of leasedHosts) {
-                if (this.containerPool) {
-                  await this.containerPersistence.hydrateHostIntoPool(h.hostKey, cloudWorkspaceId);
-                  await this.containerPool.destroyHostByKey(h.hostKey, cloudWorkspaceId).catch(() => undefined);
-                }
-                await this.containerPersistence.markHostDestroyed(cloudWorkspaceId, h.hostKey).catch(() => undefined);
-              }
+              await this.containerPersistence.cleanupRangeContainers({
+                rangeInstanceId: input.rangeInstanceId,
+                cloudWorkspaceId,
+                account: input.runtimeConfig as unknown as Parameters<
+                  ContainerHostPoolPersistenceService['cleanupRangeContainers']
+                >[0]['account'],
+                resources,
+              });
             }
           }
         }

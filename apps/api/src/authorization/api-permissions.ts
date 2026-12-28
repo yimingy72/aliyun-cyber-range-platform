@@ -8,6 +8,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'GET', path: /^\/admin\/cloud-workspaces\/current$/, all: ['module.range.access'] },
   { method: 'GET', path: /^\/admin\/system-config\/instance-type-availability$/, all: ['module.range.access'] },
   { method: 'GET', path: /^\/admin\/cloud-contexts(?:\/[^/]+\/instance-type-availability)?$/, all: ['module.range.access'] },
+  { method: 'GET', path: /^\/admin\/openstack\/flavors$/, all: ['module.range.access'] },
   { method: 'GET', path: /^\/admin\/platform-image-tags$/, all: ['range.image.read'] },
   { method: 'GET', path: /^\/admin\/platform-(?:container-)?images$/, all: ['range.image.read'] },
   { method: 'GET', path: /^\/admin\/openstack\/container-images$/, all: ['range.image.read'] },

@@ -48,6 +48,20 @@ export type ExchangeHostBootstrapTlsDto = {
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_FAILURES = 10;
 
+function isPlatformUserActiveRecord(
+  user: {
+    status?: string | null;
+    accountDeletedAt?: Date | string | null;
+    accessBlockReasons?: string[] | null;
+  } | null,
+): boolean {
+  if (!user) return false;
+  if (user.accountDeletedAt) return false;
+  if (user.status !== undefined && user.status !== 'active') return false;
+  if (Array.isArray(user.accessBlockReasons) && user.accessBlockReasons.length > 0) return false;
+  return true;
+}
+
 /**
  * Resolves the direct peer IP from the TCP socket. NEVER trusts client-forged X-Forwarded-For[0].
  * Only when the direct socket peer matches OPENSTACK_TRUSTED_PROXY_IPS (exact IPv4/IPv6 or strict
@@ -205,15 +219,25 @@ export class ContainerHostBootstrapController {
         throw new UnauthorizedException('Container proxy session cookie or Bearer token is required.');
       }
 
-      if (!isAdmin && this.prisma?.platformUser?.findUnique) {
+      if (this.prisma?.platformUser?.findUnique) {
         const user = await this.prisma.platformUser
           .findUnique({
             where: { id: userId },
-            select: { role: true, isPlatformManager: true },
+            select: {
+              id: true,
+              role: true,
+              isPlatformManager: true,
+              status: true,
+              accountDeletedAt: true,
+              accessBlockReasons: true,
+            },
           })
           .catch(() => null);
-        if (user) {
-          isAdmin = user.role === 'admin' || user.isPlatformManager === true;
+        if (!isPlatformUserActiveRecord(user)) {
+          throw new ForbiddenException('当前账号已被禁用或不可用。');
+        }
+        if (user && (user.role === 'admin' || user.isPlatformManager === true)) {
+          isAdmin = true;
         }
       }
 
@@ -288,6 +312,23 @@ export class ContainerHostBootstrapController {
     const verified = authSvc.verifyVncProxyToken(token);
     if (!verified) {
       throw new UnauthorizedException('noVNC 代理会话凭证无效或已过期。');
+    }
+
+    if (this.prisma?.platformUser?.findUnique) {
+      const user = await runInSystemCloudWorkspaceScope(() =>
+        this.prisma!.platformUser.findUnique({
+          where: { id: verified.userId },
+          select: {
+            id: true,
+            status: true,
+            accountDeletedAt: true,
+            accessBlockReasons: true,
+          },
+        }),
+      ).catch(() => null);
+      if (!isPlatformUserActiveRecord(user)) {
+        throw new ForbiddenException('当前账号已被禁用或不可用。');
+      }
     }
 
     const allowed = await authSvc.resolveWorkspaceNoVncUpstream(

@@ -156,6 +156,12 @@ export class LearnerInstanceAccessController {
     @Param('id') id: string,
     @Body() body?: IssueContainerExecTokenDto,
   ) {
-    return learnerResponse(this.instances.learnerIssueContainerExecToken(request, id, body));
+    return learnerResponse(
+      this.instances.learnerIssueContainerExecToken(request, id, {
+        nodeKey: body?.nodeKey,
+        shell: body?.shell,
+        ttlSeconds: body?.ttlSeconds,
+      }),
+    );
   }
 }

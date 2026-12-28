@@ -19,15 +19,59 @@ function maskCloudConfig(snapshot: Record<string, unknown>) {
 }
 
 const providerEnum = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
-const openStackEndpointOverridesSchema = z.object({
+const openStackEndpointOverridesFields = {
   identity: z.string().trim().min(1).max(512).optional(),
   compute: z.string().trim().min(1).max(512).optional(),
   network: z.string().trim().min(1).max(512).optional(),
   image: z.string().trim().min(1).max(512).optional(),
   volumev3: z.string().trim().min(1).max(512).optional(),
   objectStore: z.string().trim().min(1).max(512).optional(),
-}).strict();
-const openStackProviderConfigSchema = z.object({
+};
+const openStackEndpointOverridesSchema = z.object(openStackEndpointOverridesFields).strict();
+const openStackEndpointOverridesViewSchema = z.object(openStackEndpointOverridesFields).passthrough();
+
+const openStackContainerHostPoolFields = {
+  managementNetworkId: z.string().trim().min(1).max(128).optional(),
+  managementSubnetId: z.string().trim().min(1).max(128).optional(),
+  managementSubnetCidr: z.string().trim().min(1).max(64).optional(),
+  managementSecurityGroupId: z.string().trim().min(1).max(128).optional(),
+  goldenImageId: z.string().trim().min(1).max(128).optional(),
+  flavorName: z.string().trim().min(1).max(128).optional(),
+  availabilityZone: z.string().trim().min(1).max(128).optional(),
+  externalPlatformMode: z.boolean().optional(),
+  platformSourceCidrs: z.array(z.string()).max(32).optional(),
+  controlPlaneCidrs: z.array(z.string()).max(32).optional(),
+  bootstrapEndpointUrl: z.string().trim().min(1).max(512).optional(),
+  registryPullHost: z.string().trim().min(1).max(255).optional(),
+  registryCaCertPem: z.string().max(32768).optional(),
+};
+const openStackContainerHostPoolSchema = z.object(openStackContainerHostPoolFields).strict();
+const openStackContainerHostPoolViewSchema = z.object(openStackContainerHostPoolFields).passthrough();
+
+const openStackContainerRegistryFields = {
+  type: z.enum(['harbor', 'oci_registry']).optional(),
+  url: z.string().trim().min(1).max(512).optional(),
+  pullHost: z.string().trim().min(1).max(255).optional(),
+  project: z.string().trim().min(1).max(128).optional(),
+  username: z.string().trim().min(1).max(128).optional(),
+  password: z.string().max(512).optional(),
+  hasPassword: z.boolean().optional(),
+  caCertPem: z.string().max(32768).optional(),
+  insecureSkipVerify: z.boolean().optional(),
+};
+const openStackContainerRegistrySchema = z.object(openStackContainerRegistryFields).strict();
+const openStackContainerRegistryViewSchema = z.object({
+  type: z.enum(['harbor', 'oci_registry']).optional(),
+  url: z.string().trim().min(1).max(512).optional(),
+  pullHost: z.string().trim().min(1).max(255).optional(),
+  project: z.string().trim().min(1).max(128).optional(),
+  username: z.string().trim().min(1).max(128).optional(),
+  hasPassword: z.boolean().optional(),
+  caCertPem: z.string().max(32768).optional(),
+  insecureSkipVerify: z.boolean().optional(),
+});
+
+const openStackProviderConfigBaseFields = {
   authUrl: z.string().trim().min(1).max(512),
   authType: z.enum(['application_credential', 'password']),
   projectId: z.string().trim().min(1).max(128).optional(),
@@ -39,17 +83,33 @@ const openStackProviderConfigSchema = z.object({
   insecure: z.boolean().optional(),
   caCert: z.string().max(32768).optional(),
   novncPublicBaseUrl: z.string().trim().min(1).max(512).optional(),
+  novncUpstreamUrl: z.string().trim().min(1).max(512).optional(),
+  swiftPublicBaseUrl: z.string().trim().min(1).max(512).optional(),
+  swiftBrowserDirect: z.boolean().optional(),
   dnsNameservers: z.array(z.string()).max(8).optional(),
   bootFromVolume: z.boolean().optional(),
   endpointInterface: z.enum(['public', 'internal']).optional(),
   powerStopMode: z.enum(['os-stop', 'shelve']).optional(),
+  targetAccessMode: z.enum(['direct_fip', 'platform_port_mapping']).optional(),
+  platformIngressHost: z.string().trim().min(1).max(255).optional(),
+};
+const openStackProviderConfigSchema = z.object({
+  ...openStackProviderConfigBaseFields,
+  containerHostPool: openStackContainerHostPoolSchema.optional(),
+  containerRegistry: openStackContainerRegistrySchema.optional(),
   endpointOverrides: openStackEndpointOverridesSchema.optional(),
 }).strict();
+const openStackProviderConfigViewSchema = z.object({
+  ...openStackProviderConfigBaseFields,
+  containerHostPool: openStackContainerHostPoolViewSchema.optional(),
+  containerRegistry: openStackContainerRegistryViewSchema.optional(),
+  endpointOverrides: openStackEndpointOverridesViewSchema.optional(),
+}).passthrough();
 const cloudContextSchema = z.object({
   cloudWorkspaceId: z.string().optional(),
   id: z.string(), provider: providerEnum, displayName: z.string(), accountUid: z.string(),
   regionId: z.string(), zoneId: z.string(), isActive: z.boolean(), status: z.enum(['provisioning', 'ready', 'degraded', 'disabled']),
-  imageImportBucket: z.string(), providerConfig: openStackProviderConfigSchema.nullable().optional(), bucketStatus: z.string(), lastVerifiedAt: z.string().nullable().optional(),
+  imageImportBucket: z.string(), providerConfig: openStackProviderConfigViewSchema.nullable().optional(), bucketStatus: z.string(), lastVerifiedAt: z.string().nullable().optional(),
 });
 const tencentAccountSchema = cloudContextSchema.extend({ provider: z.literal('tencent_cloud') });
 const sensitiveKey = z.string().trim().min(1).refine(value => value !== '********', 'Masked access keys cannot be reused').describe('敏感凭据，仅用于明确授权的云账号操作；不得回显。');

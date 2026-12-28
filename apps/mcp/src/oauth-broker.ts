@@ -107,7 +107,13 @@ export function createOAuthBroker(config: McpConfig) {
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url!, origin);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '', origin);
+    } catch {
+      json(res, 400, { error: 'invalid_request' });
+      return true;
+    }
     if (url.pathname !== '/.well-known/oauth-authorization-server' && !url.pathname.startsWith(prefix)) return false;
     if (req.method === 'GET' && serveOAuthPageAsset(res, url.pathname)) return true;
     try {

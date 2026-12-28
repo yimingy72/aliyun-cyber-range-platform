@@ -27,7 +27,10 @@ async function bootstrap() {
     maxConnectionsPerPort: readPositiveInt(process.env, 'OPENSTACK_PORT_MAPPING_MAX_CONNS_PER_PORT', 200),
     fetchActiveMappings: async () =>
       prisma.platformPortMapping.findMany({
-        where: { status: 'active' },
+        where: {
+          status: 'active',
+          cloudWorkspace: { archivedAt: null },
+        },
         orderBy: [{ publicPort: 'asc' }],
         select: {
           id: true,

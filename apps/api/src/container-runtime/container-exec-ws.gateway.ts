@@ -315,72 +315,91 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
         return;
       }
-      void this.handleUpgrade(req, socket);
+      void this.handleUpgrade(req, socket).catch((error) => {
+        this.logger.warn(
+          `Unhandled container exec WebSocket upgrade error: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        writeHttpRejection(socket, 400, 'Bad Request');
+      });
     });
   }
 
   async handleUpgrade(req: IncomingMessage, socket: Duplex): Promise<void> {
-    const urlStr = req.url ?? '';
-    const match = urlStr.match(WS_PATH_REGEX);
-    if (!match) {
-      writeHttpRejection(socket, 404, 'Not Found');
-      return;
-    }
-    const instanceId = decodeURIComponent(match[1]!);
-
-    // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
-    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    const allowedOrigins = resolveAllowedContainerWsOrigins(req);
-    let originAllowed = false;
-    if (rawOrigin) {
-      try {
-        const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
-        originAllowed = allowedOrigins.has(normalizedOrigin);
-      } catch {
-        originAllowed = false;
-      }
-    }
-    if (!originAllowed) {
-      writeHttpRejection(socket, 403, 'Forbidden');
-      return;
-    }
-
-    // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
-    const parsedUrl = new URL(urlStr, 'http://localhost');
-    let token = '';
-    let selectedSubprotocol: string | null = null;
-    if (typeof req.headers['sec-websocket-protocol'] === 'string') {
-      const protocols = req.headers['sec-websocket-protocol']
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      for (const proto of protocols) {
-        if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
-          token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
-          selectedSubprotocol = proto;
-          break;
-        }
-        if (proto.startsWith('cexec-v1.')) {
-          token = proto;
-          selectedSubprotocol = proto;
-          break;
-        }
-      }
-    }
-    if (!token) {
-      token = parsedUrl.searchParams.get('token')?.trim() || '';
-    }
-
-    const wsKey = req.headers['sec-websocket-key'];
-    if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
-      writeHttpRejection(socket, 401, 'Unauthorized');
-      return;
-    }
-
     let upgraded = false;
     let transport: ContainerExecBridgeTransport | null = null;
+    let instanceId = 'unknown';
 
     try {
+      const urlStr = req.url ?? '';
+      const match = urlStr.match(WS_PATH_REGEX);
+      if (!match) {
+        writeHttpRejection(socket, 404, 'Not Found');
+        return;
+      }
+      try {
+        instanceId = decodeURIComponent(match[1]!);
+      } catch {
+        writeHttpRejection(socket, 400, 'Bad Request');
+        return;
+      }
+
+      // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
+      const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const allowedOrigins = resolveAllowedContainerWsOrigins(req);
+      let originAllowed = false;
+      if (rawOrigin) {
+        try {
+          const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
+          originAllowed = allowedOrigins.has(normalizedOrigin);
+        } catch {
+          originAllowed = false;
+        }
+      }
+      if (!originAllowed) {
+        writeHttpRejection(socket, 403, 'Forbidden');
+        return;
+      }
+
+      // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(urlStr, 'http://localhost');
+      } catch {
+        writeHttpRejection(socket, 400, 'Bad Request');
+        return;
+      }
+      let token = '';
+      let selectedSubprotocol: string | null = null;
+      if (typeof req.headers['sec-websocket-protocol'] === 'string') {
+        const protocols = req.headers['sec-websocket-protocol']
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        for (const proto of protocols) {
+          if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
+            token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
+            selectedSubprotocol = proto;
+            break;
+          }
+          if (proto.startsWith('cexec-v1.')) {
+            token = proto;
+            selectedSubprotocol = proto;
+            break;
+          }
+        }
+      }
+      if (!token) {
+        token = parsedUrl.searchParams.get('token')?.trim() || '';
+      }
+
+      const wsKey = req.headers['sec-websocket-key'];
+      if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
+        writeHttpRejection(socket, 401, 'Unauthorized');
+        return;
+      }
+
       // 3. Pre-validate signature, structure, and expiration BEFORE 101.
       const decoded = this.execTerminal.inspectTokenUnconsumed(token);
       if (decoded.instanceId !== instanceId) {
@@ -422,18 +441,37 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         }
 
         let authorizedUserId: string | null = null;
-        if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
-          authorizedUserId = lease.ownerUserId;
-        } else if (this.prisma?.platformUser?.findUnique) {
+        if (this.prisma?.platformUser?.findUnique) {
           const actor = await this.prisma.platformUser
             .findUnique({
               where: { id: decoded.userId },
-              select: { id: true, role: true, isPlatformManager: true },
+              select: {
+                id: true,
+                role: true,
+                isPlatformManager: true,
+                status: true,
+                accountDeletedAt: true,
+                accessBlockReasons: true,
+              },
             })
             .catch(() => null);
-          if (actor && (actor.role === 'admin' || actor.isPlatformManager === true)) {
-            authorizedUserId = actor.id;
+          const isActive =
+            Boolean(actor) &&
+            !actor!.accountDeletedAt &&
+            (actor!.status === undefined || actor!.status === 'active') &&
+            !(Array.isArray(actor!.accessBlockReasons) && actor!.accessBlockReasons.length > 0);
+          if (!isActive) {
+            return { ok: false as const, status: 403, text: 'Forbidden' };
           }
+          if (
+            (lease.ownerUserId && lease.ownerUserId === decoded.userId) ||
+            actor!.role === 'admin' ||
+            actor!.isPlatformManager === true
+          ) {
+            authorizedUserId = actor!.id;
+          }
+        } else if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
+          authorizedUserId = lease.ownerUserId;
         }
         if (!authorizedUserId) {
           return { ok: false as const, status: 403, text: 'Forbidden' };

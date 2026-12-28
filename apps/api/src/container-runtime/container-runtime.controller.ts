@@ -467,6 +467,14 @@ export class ContainerRuntimeController {
     }
   }
 
+  private async ensureDeploymentHydrated(cloudWorkspaceId: string, instanceId: string): Promise<void> {
+    const hasSingle = Boolean(this.poolService.getSingleDeployment?.(instanceId));
+    const hasRange = (this.poolService.listRangeDeployments?.(instanceId)?.length ?? 0) > 0;
+    if (!hasSingle && !hasRange && typeof this.persistence.hydrateLeaseIntoPool === 'function') {
+      await this.persistence.hydrateLeaseIntoPool(cloudWorkspaceId, instanceId).catch(() => false);
+    }
+  }
+
   @Post(':instanceId/start')
   @HttpCode(200)
   async startContainer(
@@ -475,6 +483,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     await this.poolService.startContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active');
     return { ok: true, instanceId: lease.instanceId, status: 'running' };
@@ -488,6 +497,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     await this.poolService.stopContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'stopped');
     return { ok: true, instanceId: lease.instanceId, status: 'stopped' };
@@ -501,6 +511,7 @@ export class ContainerRuntimeController {
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     const deployment = await this.poolService.resetContainerNode({ instanceId: lease.instanceId });
     await this.persistence.updateLeaseStatus(scope.cloudWorkspaceId, lease.instanceId, 'active', {
       deploymentDetails: {
@@ -519,6 +530,7 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
   ) {
     const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     if (lease.leaseKind === 'range_hybrid') {
       await this.poolService.destroyRangeContainers(lease.instanceId);
     } else if (this.poolService.getSingleDeployment?.(lease.instanceId)) {
@@ -611,11 +623,12 @@ export class ContainerRuntimeController {
     @Param('instanceId') instanceId: string,
     @Body() body: SnapshotSingleContainerDto,
   ) {
-    const { lease } = await this.requireOwnedOrAdminLease(request, instanceId);
+    const { scope, lease } = await this.requireOwnedOrAdminLease(request, instanceId);
     this.assertLeaseOperational(lease);
     if (!body?.targetRepo?.trim() || !body?.targetTag?.trim()) {
       throw new BadRequestException('targetRepo 和 targetTag 为必填项。');
     }
+    await this.ensureDeploymentHydrated(scope.cloudWorkspaceId, lease.instanceId);
     const workspaceRegistry = await this.resolveWorkspaceRegistryRuntime();
     const snapshot = await this.poolService.snapshotContainerNode(
       { instanceId: lease.instanceId },

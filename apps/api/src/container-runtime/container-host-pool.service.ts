@@ -269,6 +269,7 @@ export class ContainerHostPoolService {
   private readonly singleDeploymentWorkspaces = new Map<string, string | undefined>();
   private readonly clientCache = new Map<string, DockerMtlsClientLike>();
   private readonly inFlightPullCountByHost = new Map<string, number>();
+  private readonly pendingSingleContainerCountByHost = new Map<string, number>();
   private readonly activeExternalTcpForwards = new Set<string>();
   private readonly reservedHostKeys = new Set<string>();
   private hostSequence = 0;
@@ -340,6 +341,81 @@ export class ContainerHostPoolService {
       if (Number.isInteger(parsedSeq) && parsedSeq > this.hostSequence) {
         this.hostSequence = parsedSeq;
       }
+    }
+  }
+
+  hydrateSingleDeployment(deployment: ManagedContainerDeployment, cloudWorkspaceId?: string): void {
+    if (!deployment.instanceId?.trim() || !deployment.hostKey?.trim() || !deployment.containerId?.trim()) {
+      return;
+    }
+    if (!this.singleDeployments.has(deployment.instanceId)) {
+      this.singleDeployments.set(deployment.instanceId, deployment);
+      this.singleDeploymentWorkspaces.set(deployment.instanceId, cloudWorkspaceId);
+    }
+    const host = this.getHost(deployment.hostKey, cloudWorkspaceId);
+    if (host && !host.activeSingleContainerIds.includes(deployment.containerId)) {
+      host.activeSingleContainerIds.push(deployment.containerId);
+    }
+  }
+
+  hydrateRangeLease(input: {
+    rangeInstanceId: string;
+    cloudWorkspaceId?: string;
+    hostKey: string;
+    attachedZones: AttachedZoneHostInterface[];
+    deployments: ManagedContainerDeployment[];
+  }): void {
+    if (!input.rangeInstanceId?.trim() || !input.hostKey?.trim()) {
+      return;
+    }
+    const deploymentsMap = new Map<string, ManagedContainerDeployment>();
+    for (const dep of input.deployments) {
+      deploymentsMap.set(dep.nodeKey, dep);
+    }
+    const leaseState: RangeLeaseState = {
+      rangeInstanceId: input.rangeInstanceId,
+      cloudWorkspaceId: input.cloudWorkspaceId,
+      hostKey: input.hostKey,
+      attachedZones: input.attachedZones,
+      parentNetdevGuards: [],
+      policiesByNodeKey: new Map(),
+      deployments: deploymentsMap,
+    };
+    const existingMulti = this.multiHostRangeLeases.get(input.rangeInstanceId);
+    if (existingMulti) {
+      if (!existingMulti.some((l) => l.hostKey === input.hostKey)) {
+        existingMulti.push(leaseState);
+      }
+      return;
+    }
+    const existingSingle = this.rangeLeases.get(input.rangeInstanceId);
+    if (existingSingle) {
+      if (existingSingle.hostKey === input.hostKey) {
+        return;
+      }
+      this.multiHostRangeLeases.set(input.rangeInstanceId, [existingSingle, leaseState]);
+      return;
+    }
+    this.rangeLeases.set(input.rangeInstanceId, leaseState);
+  }
+
+  private getHostSingleContainerLoad(host: ContainerHostRecord): number {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    return host.activeSingleContainerIds.length + (this.pendingSingleContainerCountByHost.get(key) ?? 0);
+  }
+
+  private reservePendingSingleContainerSlot(host: ContainerHostRecord): void {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    this.pendingSingleContainerCountByHost.set(key, (this.pendingSingleContainerCountByHost.get(key) ?? 0) + 1);
+  }
+
+  private releasePendingSingleContainerSlot(host: ContainerHostRecord): void {
+    const key = hostStorageKey(host.hostKey, host.cloudWorkspaceId);
+    const next = (this.pendingSingleContainerCountByHost.get(key) ?? 0) - 1;
+    if (next <= 0) {
+      this.pendingSingleContainerCountByHost.delete(key);
+    } else {
+      this.pendingSingleContainerCountByHost.set(key, next);
     }
   }
 
@@ -1015,6 +1091,10 @@ export class ContainerHostPoolService {
         await this.notifyHostUpdated(host, request.cloudWorkspaceId);
       }
       throw error;
+    } finally {
+      if (!requiresDedicatedHost) {
+        this.releasePendingSingleContainerSlot(host);
+      }
     }
   }
 
@@ -1111,6 +1191,11 @@ export class ContainerHostPoolService {
     await this.ignoreOnlyNotFound(() =>
       client.removeContainer(oldContainerId, { force: true, removeVolumes: true }),
     );
+    if (deployment.containerName && deployment.containerName !== oldContainerId) {
+      await this.ignoreOnlyNotFound(() =>
+        client.removeContainer(deployment.containerName, { force: true, removeVolumes: true }),
+      );
+    }
 
     const resolvedImage = this.resolvePullImageRef(deployment.spec.image, host.registryPullHost);
     deployment.spec.image = resolvedImage;
@@ -1178,7 +1263,20 @@ export class ContainerHostPoolService {
     } finally {
       endPull();
     }
-    await client.startContainer(recreated.id);
+    try {
+      await client.startContainer(recreated.id);
+    } catch (err) {
+      await this.bestEffortCleanup(() =>
+        client.removeContainer(recreated.id, { force: true, removeVolumes: true }),
+      );
+      if (deployment.deploymentMode !== 'range_hybrid') {
+        host.activeSingleContainerIds = host.activeSingleContainerIds.filter(
+          (id) => id !== oldContainerId && id !== recreated.id,
+        );
+      }
+      deployment.status = 'stopped';
+      throw err;
+    }
 
     deployment.containerId = recreated.id;
     deployment.status = 'running';
@@ -1191,14 +1289,16 @@ export class ContainerHostPoolService {
         await this.bestEffortCleanup(() =>
           client.removeContainer(recreated.id, { force: true, removeVolumes: true }),
         );
+        deployment.status = 'stopped';
         throw err;
       }
     }
 
     if (deployment.deploymentMode !== 'range_hybrid') {
-      host.activeSingleContainerIds = host.activeSingleContainerIds.map((id) =>
-        id === oldContainerId ? recreated.id : id,
-      );
+      const replaced = host.activeSingleContainerIds.includes(oldContainerId);
+      host.activeSingleContainerIds = replaced
+        ? host.activeSingleContainerIds.map((id) => (id === oldContainerId ? recreated.id : id))
+        : [...host.activeSingleContainerIds.filter((id) => id !== recreated.id), recreated.id];
     }
     host.lastUsedAt = this.clock().toISOString();
 
@@ -1909,15 +2009,19 @@ export class ContainerHostPoolService {
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length < this.config.maxSingleContainersPerHost,
+            this.getHostSingleContainerLoad(h) < this.config.maxSingleContainersPerHost,
         )
-        .sort((a, b) => b.activeSingleContainerIds.length - a.activeSingleContainerIds.length);
+        .sort((a, b) => this.getHostSingleContainerLoad(b) - this.getHostSingleContainerLoad(a));
 
       let didAwaitHealthCheck = false;
       for (const candidate of sharedCandidates) {
         didAwaitHealthCheck = true;
         const registryChanged = this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
+          if (this.getHostSingleContainerLoad(candidate) >= this.config.maxSingleContainersPerHost) {
+            continue;
+          }
+          this.reservePendingSingleContainerSlot(candidate);
           if (registryChanged) {
             await this.notifyHostUpdated(candidate, cloudWorkspaceId);
           }
@@ -1938,7 +2042,7 @@ export class ContainerHostPoolService {
             h.state === 'warm' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length === 0,
+            this.getHostSingleContainerLoad(h) === 0,
         )
         .sort((a, b) => new Date(a.lastUsedAt).getTime() - new Date(b.lastUsedAt).getTime());
 
@@ -1946,9 +2050,16 @@ export class ContainerHostPoolService {
         didAwaitHealthCheck = true;
         this.syncHostRegistryContext(candidate, registryPullHost, registryProject);
         if (await this.checkHostHealth(candidate)) {
+          if (
+            (candidate.state !== 'warm' && candidate.state !== 'shared_single') ||
+            this.getHostSingleContainerLoad(candidate) >= this.config.maxSingleContainersPerHost
+          ) {
+            continue;
+          }
           candidate.state = 'shared_single';
           candidate.role = 'shared_single';
           candidate.lastUsedAt = this.clock().toISOString();
+          this.reservePendingSingleContainerSlot(candidate);
           await this.notifyHostReady(candidate, cloudWorkspaceId);
           return candidate;
         }
@@ -1965,7 +2076,7 @@ export class ContainerHostPoolService {
             h.state === 'shared_single' &&
             h.usernsRemapEnabled === true &&
             h.healthy &&
-            h.activeSingleContainerIds.length < this.config.maxSingleContainersPerHost,
+            this.getHostSingleContainerLoad(h) < this.config.maxSingleContainersPerHost,
         );
         if (hasFreshCandidate) {
           continue;
@@ -2054,7 +2165,9 @@ export class ContainerHostPoolService {
 
       this.pendingSharedSingleProvisionByWorkspace.set(wsKey, provisionPromise);
       try {
-        return await provisionPromise;
+        const provisionedHost = await provisionPromise;
+        this.reservePendingSingleContainerSlot(provisionedHost);
+        return provisionedHost;
       } finally {
         if (this.pendingSharedSingleProvisionByWorkspace.get(wsKey) === provisionPromise) {
           this.pendingSharedSingleProvisionByWorkspace.delete(wsKey);

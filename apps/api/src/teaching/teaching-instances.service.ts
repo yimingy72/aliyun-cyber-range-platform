@@ -2149,14 +2149,28 @@ export class TeachingInstancesService {
       throw new NotFoundException('容器实例当前没有运行中的容器 ID。');
     }
 
+    let safeShell: string[] | undefined;
+    if (body?.shell !== undefined) {
+      if (
+        !Array.isArray(body.shell) ||
+        body.shell.length !== 1 ||
+        typeof body.shell[0] !== 'string' ||
+        (body.shell[0] !== '/bin/sh' && body.shell[0] !== '/bin/bash')
+      ) {
+        throw new BadRequestException('仅允许使用 /bin/sh 或 /bin/bash 启动学员容器终端。');
+      }
+      safeShell = [body.shell[0]];
+    }
+
     const issued = this.containerExecTerminal.issueExecToken({
       userId: request.adminUser.id,
       workspaceId,
       instanceId: lease.instanceId,
       hostKey: deployment?.hostKey ?? lease.hostKey,
       containerId,
-      shell: body?.shell,
-      user: body?.user,
+      shell: safeShell,
+      // Never forward learner-supplied `user` so Docker always uses the container image's configured USER.
+      user: undefined,
       ttlSeconds: body?.ttlSeconds,
     });
 
