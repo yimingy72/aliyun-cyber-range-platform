@@ -256,14 +256,34 @@ function extractExistingMultipartParts(raw: string): MimePart[] | null {
   return parts.length > 0 ? parts : null;
 }
 
+function sanitizeMimeFilename(raw: string, fallbackIndex: number): string {
+  const sanitized = String(raw ?? '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120);
+  return sanitized || `part-${fallbackIndex + 1}.txt`;
+}
+
+function sanitizeMimeContentType(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  return /^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(trimmed)
+    ? trimmed
+    : 'text/plain';
+}
+
 function buildDeterministicMultipart(parts: MimePart[]): string {
+  const safeParts = parts.map((part, index) => ({
+    contentType: sanitizeMimeContentType(part.contentType),
+    filename: sanitizeMimeFilename(part.filename, index),
+    body: part.body,
+  }));
   const digest = createHash('sha256')
-    .update(parts.map((part) => `${part.contentType}\0${part.filename}\0${part.body}`).join('\0\0'))
+    .update(safeParts.map((part) => `${part.contentType}\0${part.filename}\0${part.body}`).join('\0\0'))
     .digest('hex')
     .slice(0, 24);
   let boundary = `==CYBER_RANGE_BOUNDARY_${digest}==`;
   let salt = 0;
-  while (parts.some((part) => part.body.includes(boundary))) {
+  while (safeParts.some((part) => part.body.includes(boundary))) {
     salt += 1;
     boundary = `==CYBER_RANGE_BOUNDARY_${digest}_${salt}==`;
   }
@@ -274,7 +294,7 @@ function buildDeterministicMultipart(parts: MimePart[]): string {
     '',
   ];
 
-  for (const part of parts) {
+  for (const part of safeParts) {
     chunks.push(`--${boundary}`);
     chunks.push(`Content-Type: ${part.contentType}; charset="utf-8"`);
     chunks.push('MIME-Version: 1.0');

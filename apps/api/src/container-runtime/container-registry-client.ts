@@ -760,31 +760,102 @@ export class ContainerRegistryClient {
     };
   }
 
+  private resolveNextOciLinkPath(linkHeader: string | undefined): string | null {
+    if (!linkHeader || !linkHeader.trim()) return null;
+    const baseUrl = new URL(this.config.url);
+    const entries = linkHeader.split(',');
+    for (const rawEntry of entries) {
+      const match = /^\s*<([^>\r\n]+)>([\s\S]*)$/.exec(rawEntry.trim());
+      if (!match) continue;
+      const rawHref = match[1].trim();
+      const params = match[2] ?? '';
+      if (!/;\s*rel\s*=\s*(?:"next"|'next'|next)(?:\s*;|\s*$)/i.test(params)) continue;
+      if (!rawHref || /[\r\n\t\s]/.test(rawHref)) {
+        throw new BadRequestException('镜像仓库返回了无效的分页 Link 地址。');
+      }
+      let resolved: URL;
+      try {
+        resolved = new URL(rawHref, baseUrl);
+      } catch {
+        throw new BadRequestException('镜像仓库返回了无效的分页 Link 地址。');
+      }
+      if (
+        resolved.origin.toLowerCase() !== baseUrl.origin.toLowerCase() ||
+        resolved.protocol !== baseUrl.protocol ||
+        resolved.username !== '' ||
+        resolved.password !== ''
+      ) {
+        throw new BadRequestException('镜像仓库分页 Link 地址不允许跨源或降级协议，已拒绝继续分页。');
+      }
+      if (!resolved.pathname.startsWith('/v2/')) {
+        throw new BadRequestException('镜像仓库分页 Link 地址必须位于 /v2/ 路径下。');
+      }
+      return `${resolved.pathname}${resolved.search}`;
+    }
+    return null;
+  }
+
   private async listOciV2Images(): Promise<ContainerRegistryCatalogResult> {
-    const catalogResp = await this.requestOciV2('/v2/_catalog?n=500');
-    if (catalogResp.status === 401 || catalogResp.status === 403) {
-      throw new BadRequestException(`镜像仓库同步鉴权失败（HTTP ${catalogResp.status}），请检查用户名和密码。`);
+    const maxPages = 100;
+    const repositories: string[] = [];
+    const seenRepos = new Set<string>();
+    const visitedCatalogPaths = new Set<string>();
+    let nextCatalogPath: string | null = '/v2/_catalog?n=500';
+
+    for (let page = 0; page < maxPages && nextCatalogPath; page += 1) {
+      if (visitedCatalogPaths.has(nextCatalogPath)) break;
+      visitedCatalogPaths.add(nextCatalogPath);
+
+      const catalogResp = await this.requestOciV2(nextCatalogPath);
+      if (catalogResp.status === 401 || catalogResp.status === 403) {
+        throw new BadRequestException(`镜像仓库同步鉴权失败（HTTP ${catalogResp.status}），请检查用户名和密码。`);
+      }
+      if (!catalogResp.ok) {
+        throw new BadRequestException(
+          `无法从容器镜像仓库 (${this.config.url}) 获取镜像目录（HTTP ${catalogResp.status}）。`,
+        );
+      }
+      const catalogJson = (catalogResp.text ? JSON.parse(catalogResp.text) : {}) as { repositories?: unknown };
+      const pageRepos = Array.isArray(catalogJson?.repositories)
+        ? catalogJson.repositories.filter(
+            (repo): repo is string => typeof repo === 'string' && REPO_PATTERN.test(repo.trim()),
+          )
+        : [];
+      for (const repo of pageRepos) {
+        const trimmed = repo.trim();
+        if (seenRepos.has(trimmed)) continue;
+        seenRepos.add(trimmed);
+        repositories.push(trimmed);
+      }
+      nextCatalogPath = this.resolveNextOciLinkPath(catalogResp.headers.link);
     }
-    if (!catalogResp.ok) {
-      throw new BadRequestException(
-        `无法从容器镜像仓库 (${this.config.url}) 获取镜像目录（HTTP ${catalogResp.status}）。`,
-      );
-    }
-    const catalogJson = (catalogResp.text ? JSON.parse(catalogResp.text) : {}) as { repositories?: unknown };
-    const repositories = Array.isArray(catalogJson?.repositories)
-      ? catalogJson.repositories.filter(
-          (repo): repo is string => typeof repo === 'string' && REPO_PATTERN.test(repo.trim()),
-        )
-      : [];
 
     const images: ContainerRegistryCatalogImage[] = [];
     for (const repo of repositories) {
-      const tagsResp = await this.requestOciV2(`/v2/${repo}/tags/list`);
-      if (!tagsResp.ok || !tagsResp.text) continue;
-      const tagsJson = JSON.parse(tagsResp.text) as { tags?: unknown };
-      const tags = Array.isArray(tagsJson?.tags)
-        ? tagsJson.tags.filter((t): t is string => typeof t === 'string' && TAG_PATTERN.test(t.trim()))
-        : [];
+      const tags: string[] = [];
+      const seenTags = new Set<string>();
+      const visitedTagPaths = new Set<string>();
+      let nextTagPath: string | null = `/v2/${repo}/tags/list`;
+
+      for (let page = 0; page < maxPages && nextTagPath; page += 1) {
+        if (visitedTagPaths.has(nextTagPath)) break;
+        visitedTagPaths.add(nextTagPath);
+
+        const tagsResp = await this.requestOciV2(nextTagPath);
+        if (!tagsResp.ok || !tagsResp.text) break;
+        const tagsJson = JSON.parse(tagsResp.text) as { tags?: unknown };
+        const pageTags = Array.isArray(tagsJson?.tags)
+          ? tagsJson.tags.filter((t): t is string => typeof t === 'string' && TAG_PATTERN.test(t.trim()))
+          : [];
+        for (const tag of pageTags) {
+          const trimmed = tag.trim();
+          if (seenTags.has(trimmed)) continue;
+          seenTags.add(trimmed);
+          tags.push(trimmed);
+        }
+        nextTagPath = this.resolveNextOciLinkPath(tagsResp.headers.link);
+      }
+
       for (const tag of tags) {
         let digest: string | null = null;
         let sizeBytes: string | null = null;

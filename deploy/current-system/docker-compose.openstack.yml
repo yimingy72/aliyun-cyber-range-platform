@@ -123,9 +123,10 @@ services:
       OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
       OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
       OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
-      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
+      OPENSTACK_VNC_PROXY_REQUIRE_AUTH: ${OPENSTACK_VNC_PROXY_REQUIRE_AUTH:-true}
+      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-3.5.1}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
-      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
+      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-/var/lib/cyber-range/provider-mirror/registry.opentofu.org/terraform-provider-openstack/openstack/terraform-provider-openstack_${OPENSTACK_PROVIDER_VERSION:-3.5.1}_linux_amd64.zip}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
       # Billing estimation, patrol, and health checks are owned by billing-worker.
       BILLING_SYNC_INTERVAL_MS: "0"
@@ -217,9 +218,9 @@ services:
       OPENSTACK_PORT_MAPPING_RANGE_START: ${OPENSTACK_PORT_MAPPING_RANGE_START:-32000}
       OPENSTACK_PORT_MAPPING_RANGE_END: ${OPENSTACK_PORT_MAPPING_RANGE_END:-32049}
       OPENSTACK_PORT_MAPPING_PUBLIC_HOST: ${OPENSTACK_PORT_MAPPING_PUBLIC_HOST:-}
-      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-}
+      OPENSTACK_PROVIDER_VERSION: ${OPENSTACK_PROVIDER_VERSION:-3.5.1}
       OPENSTACK_PROVIDER_SHA256: ${OPENSTACK_PROVIDER_SHA256:-}
-      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-}
+      OPENSTACK_PROVIDER_ZIP_PATH: ${OPENSTACK_PROVIDER_ZIP_PATH:-/var/lib/cyber-range/provider-mirror/registry.opentofu.org/terraform-provider-openstack/openstack/terraform-provider-openstack_${OPENSTACK_PROVIDER_VERSION:-3.5.1}_linux_amd64.zip}
       OPENSTACK_INSECURE: ${OPENSTACK_INSECURE:-false}
       ALICLOUD_ACCESS_KEY: null
       ALICLOUD_SECRET_KEY: null
@@ -320,6 +321,7 @@ services:
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.openstack", "--adapter", "caddyfile"]
     volumes: !override
       - ${CADDY_OPENSTACK_CONFIG:-./Caddyfile.openstack}:/etc/caddy/Caddyfile.openstack:ro
+      - ${TLS_CERT_DIR:-${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/tls}:/etc/caddy/tls:ro
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-data:/data
       - ${CYBER_RANGE_DATA_DIR:-/data/cyber-range}/caddy-config:/config
 

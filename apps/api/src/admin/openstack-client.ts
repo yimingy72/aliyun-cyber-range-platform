@@ -1405,85 +1405,80 @@ export class OpenStackClient {
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackNetwork[]> {
-    const { url } = await this.neutronUrl('/networks', filters, regionId);
-    const data = await this.authedJsonRequest<{ networks?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/networks', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listNetworks',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'networks',
+      linksKey: 'networks_links',
+      parse: parseNetwork,
     });
-    return (Array.isArray(data?.networks) ? data.networks : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseNetwork);
   }
 
   async listSubnets(
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackSubnet[]> {
-    const { url } = await this.neutronUrl('/subnets', filters, regionId);
-    const data = await this.authedJsonRequest<{ subnets?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/subnets', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listSubnets',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'subnets',
+      linksKey: 'subnets_links',
+      parse: parseSubnet,
     });
-    return (Array.isArray(data?.subnets) ? data.subnets : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseSubnet);
   }
 
   async listPorts(
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackPort[]> {
-    const { url } = await this.neutronUrl('/ports', filters, regionId);
-    const data = await this.authedJsonRequest<{ ports?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/ports', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listPorts',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'ports',
+      linksKey: 'ports_links',
+      parse: parsePort,
     });
-    return (Array.isArray(data?.ports) ? data.ports : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parsePort);
   }
 
   async listRouters(
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackRouter[]> {
-    const { url } = await this.neutronUrl('/routers', filters, regionId);
-    const data = await this.authedJsonRequest<{ routers?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/routers', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listRouters',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'routers',
+      linksKey: 'routers_links',
+      parse: parseRouter,
     });
-    return (Array.isArray(data?.routers) ? data.routers : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseRouter);
   }
 
   async listFloatingIps(
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackFloatingIp[]> {
-    const { url } = await this.neutronUrl('/floatingips', filters, regionId);
-    const data = await this.authedJsonRequest<{ floatingips?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/floatingips', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listFloatingIps',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'floatingips',
+      linksKey: 'floatingips_links',
+      parse: parseFloatingIp,
     });
-    return (Array.isArray(data?.floatingips) ? data.floatingips : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseFloatingIp);
   }
 
   async listPortForwardings(floatingIpId: string, regionId?: string): Promise<OpenStackPortForwarding[]> {
@@ -1509,17 +1504,16 @@ export class OpenStackClient {
     filters: Record<string, string | boolean | undefined> = {},
     regionId?: string,
   ): Promise<OpenStackSecurityGroup[]> {
-    const { url } = await this.neutronUrl('/security-groups', filters, regionId);
-    const data = await this.authedJsonRequest<{ security_groups?: unknown }>({
-      method: 'GET',
-      url,
+    const { url, base } = await this.neutronUrl('/security-groups', filters, regionId);
+    return this.listPaginatedCollection({
       service: 'network',
       operation: 'listSecurityGroups',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'security_groups',
+      linksKey: 'security_groups_links',
+      parse: parseSecurityGroup,
     });
-    return (Array.isArray(data?.security_groups) ? data.security_groups : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseSecurityGroup);
   }
 
   async hasExtension(alias: string, regionId?: string): Promise<boolean> {
@@ -2409,7 +2403,7 @@ export class OpenStackClient {
     filters: { name?: string; status?: string; limit?: number; marker?: string } = {},
     regionId?: string,
   ): Promise<OpenStackVolume[]> {
-    const { url } = await this.serviceUrl(
+    const { url, base } = await this.serviceUrl(
       'volumev3',
       '/volumes/detail',
       {
@@ -2420,23 +2414,22 @@ export class OpenStackClient {
       },
       regionId,
     );
-    const data = await this.authedJsonRequest<{ volumes?: unknown }>({
-      method: 'GET',
-      url,
+    return this.listPaginatedCollection({
       service: 'volumev3',
       operation: 'listVolumes',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'volumes',
+      linksKey: 'volumes_links',
+      parse: parseVolume,
     });
-    return (Array.isArray(data?.volumes) ? data.volumes : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseVolume);
   }
 
   async listSnapshots(
     filters: { volumeId?: string; status?: string; name?: string; limit?: number; marker?: string } = {},
     regionId?: string,
   ): Promise<OpenStackSnapshot[]> {
-    const { url } = await this.serviceUrl(
+    const { url, base } = await this.serviceUrl(
       'volumev3',
       '/snapshots/detail',
       {
@@ -2448,16 +2441,15 @@ export class OpenStackClient {
       },
       regionId,
     );
-    const data = await this.authedJsonRequest<{ snapshots?: unknown }>({
-      method: 'GET',
-      url,
+    return this.listPaginatedCollection({
       service: 'volumev3',
       operation: 'listSnapshots',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'snapshots',
+      linksKey: 'snapshots_links',
+      parse: parseSnapshot,
     });
-    return (Array.isArray(data?.snapshots) ? data.snapshots : [])
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => Boolean(item))
-      .map(parseSnapshot);
   }
 
   async getSnapshot(snapshotId: string, regionId?: string): Promise<OpenStackSnapshot | null> {
@@ -2781,25 +2773,79 @@ export class OpenStackClient {
     return null;
   }
 
+  private async listPaginatedCollection<T>(input: {
+    service: OpenStackServiceType;
+    operation: string;
+    baseUrl: string;
+    initialUrl: string;
+    itemsKey: string;
+    linksKey: string;
+    parse: (raw: Record<string, unknown>) => T;
+  }): Promise<T[]> {
+    let nextUrl: string | null = input.initialUrl;
+    const seenIds = new Set<string>();
+    const visitedUrls = new Set<string>();
+    const results: T[] = [];
+
+    for (let page = 0; page < MAX_PAGINATION_PAGES && nextUrl; page += 1) {
+      const currentUrl: string = nextUrl;
+      if (visitedUrls.has(currentUrl)) break;
+      visitedUrls.add(currentUrl);
+      const data = await this.authedJsonRequest<Record<string, unknown>>({
+        method: 'GET',
+        url: currentUrl,
+        service: input.service,
+        operation: input.operation,
+      });
+      const rows = Array.isArray(data?.[input.itemsKey]) ? (data[input.itemsKey] as unknown[]) : [];
+      for (const rawItem of rows) {
+        const item = asRecord(rawItem);
+        if (!item) continue;
+        const itemId = typeof item.id === 'string' && item.id ? item.id : null;
+        if (itemId && seenIds.has(itemId)) continue;
+        if (itemId) seenIds.add(itemId);
+        results.push(input.parse(item));
+      }
+      const rawLinks = data?.[input.linksKey];
+      const link = Array.isArray(rawLinks)
+        ? rawLinks.find(
+            (entry): entry is { rel?: string; href?: string } =>
+              Boolean(
+                entry &&
+                  typeof entry === 'object' &&
+                  (entry as { rel?: unknown }).rel === 'next' &&
+                  typeof (entry as { href?: unknown }).href === 'string',
+              ),
+          )
+        : undefined;
+      nextUrl =
+        link?.href && link.href !== currentUrl
+          ? this.resolveNextLink(input.baseUrl, link.href, input.service, input.operation)
+          : null;
+    }
+
+    return results;
+  }
+
   private async serviceUrl(
     serviceType: OpenStackServiceType,
     path: string,
     query?: Record<string, string | number | boolean | undefined>,
     regionId?: string,
-  ): Promise<{ url: string; session: OpenStackAuthSession }> {
+  ): Promise<{ url: string; base: string; session: OpenStackAuthSession }> {
     const session = await this.authenticate();
     const base = this.resolveEndpoint(session, serviceType, regionId);
-    return { url: appendQuery(base, path, query), session };
+    return { url: appendQuery(base, path, query), base, session };
   }
 
   private async neutronUrl(
     path: string,
     query?: Record<string, string | number | boolean | undefined>,
     regionId?: string,
-  ): Promise<{ url: string; session: OpenStackAuthSession }> {
+  ): Promise<{ url: string; base: string; session: OpenStackAuthSession }> {
     const session = await this.authenticate();
     const base = ensureVersionedBaseUrl(this.resolveEndpoint(session, 'network', regionId), 'v2.0');
-    return { url: appendQuery(base, path, query), session };
+    return { url: appendQuery(base, path, query), base, session };
   }
 
   private async glanceUrl(

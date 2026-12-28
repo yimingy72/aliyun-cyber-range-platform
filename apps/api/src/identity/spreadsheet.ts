@@ -1,6 +1,15 @@
+import { BadRequestException } from '@nestjs/common';
 import { inflateRawSync } from 'node:zlib';
 
 import { parseCsv, type ImportSourceLine } from './import-policy';
+
+const MAX_ZIP_ENTRIES = 128;
+const MAX_ENTRY_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
+const ALLOWED_WORKBOOK_ENTRIES = new Set([
+  'xl/worksheets/sheet1.xml',
+  'xl/sharedStrings.xml',
+]);
 
 export function parseTabular(filename: string, bytes: Buffer): { rows: ImportSourceLine[]; error?: string } {
   if (filename.toLowerCase().endsWith('.csv') || !bytes.subarray(0, 2).equals(Buffer.from('PK'))) {
@@ -57,18 +66,65 @@ export function zipStored(files: Record<string, string>) {
 function unzipStored(bytes: Buffer) {
   const files = new Map<string, string>();
   let offset = 0;
+  let entryCount = 0;
+  let totalUncompressedBytes = 0;
   while (offset + 30 <= bytes.length && bytes.readUInt32LE(offset) === 0x04034b50) {
+    entryCount += 1;
+    if (entryCount > MAX_ZIP_ENTRIES) {
+      throw new BadRequestException('xlsx_too_many_entries');
+    }
     const method = bytes.readUInt16LE(offset + 8);
     const compressedSize = bytes.readUInt32LE(offset + 18);
+    const uncompressedSize = bytes.readUInt32LE(offset + 22);
     const nameLength = bytes.readUInt16LE(offset + 26);
     const extraLength = bytes.readUInt16LE(offset + 28);
     const nameStart = offset + 30;
-    const dataStart = nameStart + nameLength + extraLength;
-    const name = bytes.subarray(nameStart, nameStart + nameLength).toString('utf8');
-    const data = bytes.subarray(dataStart, dataStart + compressedSize);
-    if (method === 0) files.set(name, data.toString('utf8'));
-    else if (method === 8) files.set(name, inflateRawSync(data).toString('utf8'));
-    else throw new Error('unsupported_zip');
+    const nameEnd = nameStart + nameLength;
+    const dataStart = nameEnd + extraLength;
+    if (
+      nameEnd > bytes.length ||
+      dataStart > bytes.length ||
+      compressedSize < 0 ||
+      compressedSize > bytes.length - dataStart
+    ) {
+      throw new BadRequestException('xlsx_corrupt_archive');
+    }
+    const name = bytes.subarray(nameStart, nameEnd).toString('utf8');
+    if (ALLOWED_WORKBOOK_ENTRIES.has(name)) {
+      if (uncompressedSize > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+        throw new BadRequestException('xlsx_entry_too_large');
+      }
+      const data = bytes.subarray(dataStart, dataStart + compressedSize);
+      let inflated: Buffer;
+      if (method === 0) {
+        if (data.length > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+          throw new BadRequestException('xlsx_entry_too_large');
+        }
+        inflated = data;
+      } else if (method === 8) {
+        const remainingBudget = MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressedBytes;
+        if (remainingBudget <= 0) {
+          throw new BadRequestException('xlsx_total_size_too_large');
+        }
+        try {
+          inflated = inflateRawSync(data, {
+            maxOutputLength: Math.min(MAX_ENTRY_UNCOMPRESSED_BYTES, remainingBudget + 1),
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+            throw new BadRequestException('xlsx_entry_too_large');
+          }
+          throw new BadRequestException('xlsx_corrupt_archive');
+        }
+      } else {
+        throw new BadRequestException('unsupported_zip');
+      }
+      totalUncompressedBytes += inflated.length;
+      if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new BadRequestException('xlsx_total_size_too_large');
+      }
+      files.set(name, inflated.toString('utf8'));
+    }
     offset = dataStart + compressedSize;
   }
   return files;

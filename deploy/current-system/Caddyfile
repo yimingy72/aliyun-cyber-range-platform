@@ -1,45 +1,54 @@
 :80 {
   encode zstd gzip
 
-  handle_path /api/* {
-    reverse_proxy api:3001
-  }
+  # Block external access to internal-only API routes, case-insensitively.
+  @internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
 
-  handle /realms/* {
-    reverse_proxy keycloak:8080 {
-      header_up X-Forwarded-Proto https
-      header_up X-Forwarded-Host {http.request.hostport}
+  route {
+    handle @internal_block {
+      respond "Forbidden" 403
     }
-  }
 
-  handle /resources/* {
-    reverse_proxy keycloak:8080 {
-      header_up X-Forwarded-Proto https
-      header_up X-Forwarded-Host {http.request.hostport}
+    handle_path /api/* {
+      reverse_proxy api:3001
     }
-  }
 
-  handle /.well-known/oauth-protected-resource/mcp {
-    reverse_proxy mcp:8787
-  }
+    handle /realms/* {
+      reverse_proxy keycloak:8080 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {http.request.hostport}
+      }
+    }
 
-  handle /mcp/oauth/* {
-    reverse_proxy mcp:8787
-  }
+    handle /resources/* {
+      reverse_proxy keycloak:8080 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {http.request.hostport}
+      }
+    }
 
-  handle /.well-known/oauth-authorization-server {
-    reverse_proxy mcp:8787
-  }
+    handle /.well-known/oauth-protected-resource/mcp {
+      reverse_proxy mcp:8787
+    }
 
-  handle /mcp {
-    reverse_proxy mcp:8787
-  }
+    handle /mcp/oauth/* {
+      reverse_proxy mcp:8787
+    }
 
-  handle /healthz {
-    reverse_proxy mcp:8787
-  }
+    handle /.well-known/oauth-authorization-server {
+      reverse_proxy mcp:8787
+    }
 
-  handle {
-    reverse_proxy web:3000
+    handle /mcp {
+      reverse_proxy mcp:8787
+    }
+
+    handle /healthz {
+      reverse_proxy mcp:8787
+    }
+
+    handle {
+      reverse_proxy web:3000
+    }
   }
 }

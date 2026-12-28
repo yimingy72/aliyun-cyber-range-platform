@@ -608,9 +608,9 @@ export class WorkspaceMigrationService {
     const regionId = options.targetRegionId?.trim() || preferredContext.regionId?.trim() || '';
     const zoneId = options.targetZoneId?.trim() || preferredContext.zoneId?.trim() || '';
     const accountUid = preferredContext.accountUid?.trim() || targetWorkspace.accountUid.trim();
-    if (!regionId || !zoneId) {
+    if (!regionId || (targetWorkspace.provider !== 'openstack' && !zoneId)) {
       throw new WorkspaceMigrationValidationError(
-        `目标 OpenStack CloudAccountContext（${preferredContext.id}）缺少有效的 regionId 或 zoneId。`,
+        `目标 OpenStack CloudAccountContext（${preferredContext.id}）缺少有效的 regionId${targetWorkspace.provider !== 'openstack' ? ' 或 zoneId' : ''}。`,
         'INVALID_WORKSPACE',
       );
     }

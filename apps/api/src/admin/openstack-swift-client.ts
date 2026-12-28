@@ -981,25 +981,45 @@ export class OpenStackSwiftClient {
   ): Promise<OpenStackSwiftObject[]> {
     const container = assertContainerName(containerName);
     const { baseUrl, token } = await this.authAndEndpoint(options.regionId);
-    const url = new URL(`${baseUrl}/${encodeURIComponent(container)}`);
-    url.searchParams.set('format', 'json');
-    if (options.prefix) url.searchParams.set('prefix', options.prefix);
-    if (options.limit !== undefined) url.searchParams.set('limit', String(options.limit));
+    const maxPages = 100;
+    const requestedLimit =
+      options.limit !== undefined && Number.isFinite(options.limit) && options.limit > 0
+        ? Math.floor(options.limit)
+        : undefined;
+    const results: OpenStackSwiftObject[] = [];
+    const seen = new Set<string>();
+    let marker = '';
 
-    try {
-      const response = await this.dispatch({
-        method: 'GET',
-        url: url.toString(),
-        headers: { 'X-Auth-Token': token, Accept: 'application/json' },
-        timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
-        operation: 'listObjects',
-        extraSecrets: [token],
-      });
-      const text = await response.text();
-      if (!text.trim()) return [];
-      const parsed: unknown = JSON.parse(text);
-      if (!Array.isArray(parsed)) return [];
-      return parsed
+    for (let page = 0; page < maxPages; page += 1) {
+      const url = new URL(`${baseUrl}/${encodeURIComponent(container)}`);
+      url.searchParams.set('format', 'json');
+      if (options.prefix) url.searchParams.set('prefix', options.prefix);
+      if (requestedLimit !== undefined) url.searchParams.set('limit', String(requestedLimit));
+      if (marker) url.searchParams.set('marker', marker);
+
+      let parsed: unknown;
+      try {
+        const response = await this.dispatch({
+          method: 'GET',
+          url: url.toString(),
+          headers: { 'X-Auth-Token': token, Accept: 'application/json' },
+          timeoutMs: DEFAULT_SWIFT_TIMEOUT_MS,
+          operation: 'listObjects',
+          extraSecrets: [token],
+        });
+        const text = await response.text();
+        if (!text.trim()) break;
+        parsed = JSON.parse(text);
+      } catch (error) {
+        if (error instanceof OpenStackRequestError && error.status === 404) {
+          return results;
+        }
+        throw error;
+      }
+
+      if (!Array.isArray(parsed) || parsed.length === 0) break;
+
+      const pageItems = parsed
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .filter((item) => typeof item.name === 'string' && item.name.length > 0)
         .map((item) => ({
@@ -1009,12 +1029,24 @@ export class OpenStackSwiftClient {
           ...(typeof item.content_type === 'string' ? { contentType: item.content_type } : {}),
           ...(typeof item.last_modified === 'string' ? { lastModified: item.last_modified } : {}),
         }));
-    } catch (error) {
-      if (error instanceof OpenStackRequestError && error.status === 404) {
-        return [];
+
+      if (pageItems.length === 0) break;
+
+      let addedOnPage = 0;
+      for (const item of pageItems) {
+        if (seen.has(item.name)) continue;
+        seen.add(item.name);
+        results.push(item);
+        addedOnPage += 1;
       }
-      throw error;
+
+      const lastName = pageItems[pageItems.length - 1].name;
+      if (addedOnPage === 0 || !lastName || lastName === marker) break;
+      if (requestedLimit !== undefined && pageItems.length < requestedLimit) break;
+      marker = lastName;
     }
+
+    return results;
   }
 
   /**

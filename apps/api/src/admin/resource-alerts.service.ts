@@ -82,14 +82,37 @@ export class ResourceAlertsService {
     if (!scope || 'system' in scope || !scope.accountUid || scope.isReadOnly) return [];
     const rows = await this.store.list(input.status);
     if (!rows.length) return [];
-    const { inventories } = await this.inventoryData(scope.accountUid,scope.provider);
+    const { instances, inventories } = await this.inventoryData(scope.accountUid, scope.provider);
+    const instanceNameById = new Map(instances.map((inst) => [inst.id, inst.name]));
     return rows.flatMap(row => {
       if (row.type === 'openstack_health' && row.provider === 'openstack' && row.accountUid === scope.accountUid && row.rangeInstanceId === null) {
         return [this.view({ ...row, rangeName: 'OpenStack 私有云健康巡检', remainingResources: [] })];
       }
-      const owner = this.ownedAlertInventory(row,inventories);
-      return owner ? [this.view({ ...row,rangeName:owner.instance.name,
-        remainingResources:row.remainingResources.filter(resource => this.ownedAlertInventory(row,inventories,resource) === owner) })] : [];
+      const owner = this.ownedAlertInventory(row, inventories);
+      if (owner) {
+        return [this.view({ ...row, rangeName: owner.instance.name,
+          remainingResources: row.remainingResources.filter(resource => this.ownedAlertInventory(row, inventories, resource) === owner) })];
+      }
+      const isOpenStackUnverifiedOrResolvedOrphan =
+        row.provider === 'openstack' &&
+        row.accountUid === scope.accountUid &&
+        (row.status === 'unverified' ||
+          (row.status === 'resolved' && !row.evidenceSummary.recordedInventory && row.type !== 'openstack_health'));
+      if (isOpenStackUnverifiedOrResolvedOrphan) {
+        const topLevelRangeName =
+          typeof row.rangeName === 'string' && row.rangeName.trim() ? row.rangeName.trim() : null;
+        const rawEvidenceRangeName = (row.evidence as Record<string, unknown> | undefined)?.rangeName;
+        const evidenceRangeName =
+          typeof rawEvidenceRangeName === 'string' && rawEvidenceRangeName.trim()
+            ? rawEvidenceRangeName.trim()
+            : null;
+        const rangeName =
+          topLevelRangeName ??
+          evidenceRangeName ??
+          (row.rangeInstanceId ? instanceNameById.get(row.rangeInstanceId) ?? null : null);
+        return [this.view({ ...row, rangeName })];
+      }
+      return [];
     });
   }
 
@@ -377,6 +400,12 @@ export class ResourceAlertsService {
     }
     for (const alert of existing.filter(row => row.status !== 'resolved')) {
       await assertCurrent();
+      if (alert.provider === 'openstack' && alert.status === 'unverified' && alert.type !== 'openstack_health') {
+        if (!observed.has(`${alert.type}:${alert.resourceId}`)) {
+          await this.store.resolve(alert.id, now, leaseToken);
+        }
+        continue;
+      }
       const owner = this.ownedAlertInventory(alert,inventory);
       if (!owner || busyInstances.has(owner.instance.id)) continue;
       if (!(await this.unchangedInactive(owner.instance))) continue;
