@@ -18,6 +18,18 @@ set -euo pipefail
 
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+LOG_PREFIX="harbor-deploy"
+for _c in \
+  "${SCRIPT_DIR}/lib/common.sh" \
+  "${SCRIPT_DIR}/../lib/common.sh" \
+  "${SCRIPT_DIR}/../../lib/common.sh"; do
+  if [[ -r "$_c" ]]; then
+    # shellcheck source=../../lib/common.sh
+    source "$_c"
+    break
+  fi
+done
+declare -F log_info >/dev/null || { printf '[harbor-deploy] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 TEMPLATE_PATH="${SCRIPT_DIR}/harbor.yml.tmpl"
 TLS_HELPER="${SCRIPT_DIR}/../generate-internal-tls.sh"
 
@@ -86,34 +98,9 @@ Bootstrap Options:
 EOF
 }
 
-log_info() {
-  printf '[harbor-deploy] %s\n' "$*"
-}
-
-log_warn() {
-  printf '[harbor-deploy] WARN: %s\n' "$*" >&2
-}
-
-log_err() {
-  printf '[harbor-deploy] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
 validate_safe_scalar() {
-  local label="$1"
-  local val="$2"
-  if [[ -z "$val" ]]; then
-    log_err "${label} must not be empty."
-    exit 2
-  fi
+  local label="$1" val="$2"
+  [[ -n "$val" ]] || { log_err "${label} must not be empty."; exit 2; }
   if [[ "$val" == *$'\n'* || "$val" == *$'\r'* || "$val" == *$'\t'* || "$val" == *" "* ]]; then
     log_err "${label} must not contain whitespace or control characters."
     exit 2
@@ -124,23 +111,6 @@ validate_safe_scalar() {
       exit 2
       ;;
   esac
-}
-
-validate_port() {
-  local label="$1"
-  local port="$2"
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
-    log_err "${label} must be an integer between 1 and 65535 (got '${port}')."
-    exit 2
-  fi
-}
-
-rand_password() {
-  local raw=""
-  while [[ ${#raw} -lt 24 ]]; do
-    raw="${raw}$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9')"
-  done
-  printf '%s' "${raw:0:24}"
 }
 
 while [[ $# -gt 0 ]]; do

@@ -26,6 +26,12 @@ set -euo pipefail
 
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+LOG_PREFIX="install"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+declare -F log_info >/dev/null || { printf '[install] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 BUNDLE_DIR=""
 BUNDLE_ARCHIVE=""
@@ -92,30 +98,8 @@ Execution Controls:
 EOF
 }
 
-log_info() {
-  printf '[install] %s\n' "$*"
-}
-
-log_warn() {
-  printf '[install] WARN: %s\n' "$*" >&2
-}
-
-log_err() {
-  printf '[install] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
 validate_no_config_injection() {
-  local label="$1"
-  local val="$2"
+  local label="$1" val="$2"
   if [[ "$val" == *$'\n'* || "$val" == *$'\r'* || "$val" == *$'\t'* || "$val" == *" "* ]]; then
     log_err "${label} must not contain whitespace or newlines: ${val}"
     exit 2
@@ -136,30 +120,6 @@ validate_no_config_injection() {
       fi
       ;;
   esac
-}
-
-sha256_file() {
-  local target="$1"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$target" | awk '{print tolower($1)}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$target" | awk '{print tolower($1)}'
-  else
-    log_err "Neither sha256sum nor shasum is installed."
-    exit 1
-  fi
-}
-
-rand_hex_32() {
-  openssl rand -hex 32
-}
-
-rand_password() {
-  local raw=""
-  while [[ ${#raw} -lt 24 ]]; do
-    raw="${raw}$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9')"
-  done
-  printf '%s' "${raw:0:24}"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -497,7 +457,9 @@ verify_bundle_checksums() {
   for req_exact in \
     "bundle-manifest.json" \
     "scripts/generate-internal-tls.sh" \
-    "templates/.env.openstack.example"; do
+    "scripts/lib/common.sh" \
+    "templates/.env.openstack.example" \
+    "templates/Caddyfile.routes.inc"; do
     if ! grep -Fxq "$req_exact" "$manifest_paths_sorted"; then
       log_err "Mandatory bundle entry missing from verified SHA256SUMS: ${req_exact}"
       exit 1
@@ -741,10 +703,37 @@ COMPOSE_FILES=(
   "${DEPLOY_DIR%/}/docker-compose.openstack.yml"
 )
 
-# Helper to build Caddyfile content for chosen TLS mode
+# Sync canonical Caddyfile.routes.inc unconditionally so upgrades always pick up
+# route/security fixes and refuse pre-existing directory mount collisions.
+sync_caddy_routes_inc() {
+  local routes_src="" cand target
+  for cand in \
+    "${BUNDLE_DIR}/templates/Caddyfile.routes.inc" \
+    "${DEPLOY_DIR%/}/Caddyfile.routes.inc" \
+    "${SCRIPT_DIR}/../../deploy/current-system/Caddyfile.routes.inc"; do
+    if [[ -f "$cand" && -r "$cand" ]]; then
+      routes_src="$cand"
+      break
+    fi
+  done
+  [[ -n "$routes_src" ]] || die "Canonical Caddyfile.routes.inc not found in bundle or deploy directory."
+
+  for target in "${TARGET_CADDY_DIR}/Caddyfile.routes.inc" "${DEPLOY_DIR%/}/Caddyfile.routes.inc"; do
+    if [[ -d "$target" ]]; then
+      die "Cannot write ${target}: path is an existing directory (likely auto-created by an earlier Docker bind mount). Remove that directory and re-run."
+    fi
+    install -m 0644 "$routes_src" "$target"
+  done
+  log_info "Synced shared Caddy routes snippet: ${TARGET_CADDY_DIR}/Caddyfile.routes.inc"
+}
+
+# Render thin Caddyfile importing the canonical shared Caddyfile.routes.inc snippet.
 # Keeps 100% route & security parity with canonical Caddyfile.openstack / Caddyfile.openstack.http.
 render_caddyfile() {
   local out_file="$1"
+  if [[ -d "$out_file" ]]; then
+    die "Cannot write ${out_file}: path is an existing directory. Remove it and re-run."
+  fi
 
   if [[ "$TLS_MODE" == "http-lab" ]]; then
     cat > "$out_file" <<EOF
@@ -754,223 +743,10 @@ render_caddyfile() {
 	auto_https off
 }
 
+import Caddyfile.routes.inc
+
 :80 {
-EOF
-    cat >> "$out_file" <<'EOF'
-	encode zstd gzip
-
-	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs
-	# (case-insensitive match for path /api/internal/openstack/container-hosts/bootstrap-tls).
-	@bootstrap_tls {
-		path_regexp (?i)^/api/internal/openstack/container-hosts/bootstrap-tls$
-		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
-	}
-
-	# Block external access to internal-only API routes, case-insensitively.
-	@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
-
-	@container_proxy path_regexp container_proxy ^/container-proxy/([A-Za-z0-9_.-]+)(/.*)?$
-
-	route {
-		# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
-		handle /api/admin/image-imports/* {
-			request_body {
-				max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
-			}
-			uri strip_prefix /api
-			reverse_proxy api:3001 {
-				flush_interval -1
-				transport http {
-					dial_timeout 30s
-					read_timeout 2h
-					write_timeout 2h
-					response_header_timeout 2h
-				}
-			}
-		}
-
-		handle @bootstrap_tls {
-			rewrite * /internal/openstack/container-hosts/bootstrap-tls
-			reverse_proxy api:3001 {
-				header_up X-Real-IP {remote_host}
-				header_up X-Forwarded-Proto http
-			}
-		}
-
-		handle @internal_block {
-			respond "Forbidden" 403
-		}
-
-		handle_path /api/* {
-			reverse_proxy api:3001
-		}
-
-		# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
-		handle /ws/openstack/containers/* {
-			reverse_proxy api:3001 {
-				flush_interval -1
-				transport http {
-					dial_timeout 15s
-					read_timeout 0
-					write_timeout 0
-				}
-			}
-		}
-
-		# Authenticated single-container HTTP/WebSocket reverse proxy.
-		handle @container_proxy {
-		route {
-			request_header -X-Container-Upstream
-			request_header -X-Container-Owner-Id
-			forward_auth api:3001 {
-				uri /internal/openstack/containers/proxy-auth
-				header_up -Upgrade
-				header_up -Connection
-				header_up X-Forwarded-Uri {http.request.orig_uri}
-				copy_headers X-Container-Upstream X-Container-Owner-Id
-			}
-			request_header -Authorization
-			request_header Cookie `(?:^|;\s*)(?:cr_cproxy|cr_vproxy)=[^;]*` ""
-			request_header Cookie `^;\s*` ""
-			@empty_cookie header_regexp Cookie `^\s*$`
-			request_header @empty_cookie -Cookie
-			@container_proxy_root expression `{re.container_proxy.2} == ""`
-			rewrite @container_proxy_root /
-			@container_proxy_sub expression `{re.container_proxy.2} != ""`
-			rewrite @container_proxy_sub {re.container_proxy.2}
-			reverse_proxy {http.request.header.X-Container-Upstream} {
-				flush_interval -1
-				header_up -Authorization
-				header_up -X-Container-Upstream
-				header_up -X-Container-Owner-Id
-				header_up X-Real-IP {remote_host}
-				header_up X-Forwarded-Proto http
-				header_up X-Forwarded-For {remote_host}
-				transport http {
-					dial_timeout 15s
-					read_timeout 0
-					write_timeout 0
-				}
-			}
-		}
-	}
-
-	# OpenStack Nova noVNC dynamic multi-cloud proxy (WebSocket Upgrade + prefix strip + forward_auth).
-	handle_path /vnc-proxy/* {
-		route {
-			request_header -X-Vnc-Upstream
-			request_header -X-Vnc-Upstream-Scheme
-			forward_auth api:3001 {
-				uri /internal/openstack/vnc-proxy-auth
-				header_up -Upgrade
-				header_up -Connection
-				header_up X-Forwarded-Uri {http.request.orig_uri}
-				copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme
-			}
-			@vnc_https {
-				header X-Vnc-Upstream *
-				header X-Vnc-Upstream-Scheme https
-			}
-			handle @vnc_https {
-				reverse_proxy {http.request.header.X-Vnc-Upstream} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin https://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto https
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						tls
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-			@vnc_http header X-Vnc-Upstream *
-			handle @vnc_http {
-				reverse_proxy {http.request.header.X-Vnc-Upstream} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin http://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto http
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-			handle {
-				reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin http://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto http
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-		}
-	}
-
-	handle /realms/* {
-		reverse_proxy keycloak:8080 {
-			header_up X-Forwarded-Proto http
-			header_up X-Forwarded-Host {http.request.hostport}
-		}
-	}
-
-	handle /resources/* {
-		reverse_proxy keycloak:8080 {
-			header_up X-Forwarded-Proto http
-			header_up X-Forwarded-Host {http.request.hostport}
-		}
-	}
-
-	handle /.well-known/oauth-protected-resource/mcp {
-		reverse_proxy mcp:8787
-	}
-
-	handle /mcp/oauth/* {
-		reverse_proxy mcp:8787
-	}
-
-	handle /.well-known/oauth-authorization-server {
-		reverse_proxy mcp:8787
-	}
-
-	handle /mcp {
-		reverse_proxy mcp:8787
-	}
-
-	handle /healthz {
-		reverse_proxy mcp:8787
-	}
-
-	handle {
-		reverse_proxy web:3000
-	}
-	}
+	import cyber_range_openstack_routes
 }
 EOF
   else
@@ -985,228 +761,15 @@ EOF
 	default_sni ${PUBLIC_HOST_ONLY}
 }
 
+import Caddyfile.routes.inc
+
 http://${PUBLIC_HOST_ONLY} {
 	redir ${https_redir_target} 308
 }
 
 https://${PUBLIC_HOST_ONLY} {
 	tls /etc/caddy/tls/fullchain.pem /etc/caddy/tls/server.key
-EOF
-    cat >> "$out_file" <<'EOF'
-	encode zstd gzip
-
-	# Allow container-host one-time TLS bootstrap callback strictly from allowed source IPs
-	# (case-insensitive match for path /api/internal/openstack/container-hosts/bootstrap-tls).
-	@bootstrap_tls {
-		path_regexp (?i)^/api/internal/openstack/container-hosts/bootstrap-tls$
-		remote_ip {$CADDY_BOOTSTRAP_ALLOWED_IPS:private_ranges}
-	}
-
-	# Block external access to internal-only API routes, case-insensitively.
-	@internal_block path_regexp (?i)^/(?:api/)?internal(?:/|$)
-
-	@container_proxy path_regexp container_proxy ^/container-proxy/([A-Za-z0-9_.-]+)(/.*)?$
-
-	route {
-		# Streaming image import uploads (large qcow2/raw/vmdk bodies and extended timeouts).
-		handle /api/admin/image-imports/* {
-			request_body {
-				max_size {$CADDY_IMAGE_IMPORT_MAX_BODY:50GB}
-			}
-			uri strip_prefix /api
-			reverse_proxy api:3001 {
-				flush_interval -1
-				transport http {
-					dial_timeout 30s
-					read_timeout 2h
-					write_timeout 2h
-					response_header_timeout 2h
-				}
-			}
-		}
-
-		handle @bootstrap_tls {
-			rewrite * /internal/openstack/container-hosts/bootstrap-tls
-			reverse_proxy api:3001 {
-				header_up X-Real-IP {remote_host}
-				header_up X-Forwarded-Proto {http.request.scheme}
-			}
-		}
-
-		handle @internal_block {
-			respond "Forbidden" 403
-		}
-
-		handle_path /api/* {
-			reverse_proxy api:3001
-		}
-
-		# OpenStack container interactive WebSocket exec terminal (single-use HMAC exec token).
-		handle /ws/openstack/containers/* {
-			reverse_proxy api:3001 {
-				flush_interval -1
-				transport http {
-					dial_timeout 15s
-					read_timeout 0
-					write_timeout 0
-				}
-			}
-		}
-
-		# Authenticated single-container HTTP/WebSocket reverse proxy.
-		handle @container_proxy {
-		route {
-			request_header -X-Container-Upstream
-			request_header -X-Container-Owner-Id
-			forward_auth api:3001 {
-				uri /internal/openstack/containers/proxy-auth
-				header_up -Upgrade
-				header_up -Connection
-				header_up X-Forwarded-Uri {http.request.orig_uri}
-				copy_headers X-Container-Upstream X-Container-Owner-Id
-			}
-			request_header -Authorization
-			request_header Cookie `(?:^|;\s*)(?:cr_cproxy|cr_vproxy)=[^;]*` ""
-			request_header Cookie `^;\s*` ""
-			@empty_cookie header_regexp Cookie `^\s*$`
-			request_header @empty_cookie -Cookie
-			@container_proxy_root expression `{re.container_proxy.2} == ""`
-			rewrite @container_proxy_root /
-			@container_proxy_sub expression `{re.container_proxy.2} != ""`
-			rewrite @container_proxy_sub {re.container_proxy.2}
-			reverse_proxy {http.request.header.X-Container-Upstream} {
-				flush_interval -1
-				header_up -Authorization
-				header_up -X-Container-Upstream
-				header_up -X-Container-Owner-Id
-				header_up X-Real-IP {remote_host}
-				header_up X-Forwarded-Proto {http.request.scheme}
-				header_up X-Forwarded-For {remote_host}
-				transport http {
-					dial_timeout 15s
-					read_timeout 0
-					write_timeout 0
-				}
-			}
-		}
-	}
-
-	# OpenStack Nova noVNC dynamic multi-cloud proxy (WebSocket Upgrade + prefix strip + forward_auth).
-	handle_path /vnc-proxy/* {
-		route {
-			request_header -X-Vnc-Upstream
-			request_header -X-Vnc-Upstream-Scheme
-			forward_auth api:3001 {
-				uri /internal/openstack/vnc-proxy-auth
-				header_up -Upgrade
-				header_up -Connection
-				header_up X-Forwarded-Uri {http.request.orig_uri}
-				copy_headers X-Vnc-Upstream X-Vnc-Upstream-Scheme
-			}
-			@vnc_https {
-				header X-Vnc-Upstream *
-				header X-Vnc-Upstream-Scheme https
-			}
-			handle @vnc_https {
-				reverse_proxy {http.request.header.X-Vnc-Upstream} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin https://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto https
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						tls
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-			@vnc_http header X-Vnc-Upstream *
-			handle @vnc_http {
-				reverse_proxy {http.request.header.X-Vnc-Upstream} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin http://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto http
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-			handle {
-				reverse_proxy {$OPENSTACK_NOVNC_UPSTREAM:host.docker.internal:6080} {
-					flush_interval -1
-					header_up -X-Vnc-Upstream
-					header_up -X-Vnc-Upstream-Scheme
-					header_up Host {http.request.hostport}
-					header_up Origin http://{http.request.hostport}
-					header_up X-Real-IP {remote_host}
-					header_up X-Forwarded-Host {http.request.hostport}
-					header_up X-Forwarded-Proto http
-					header_up X-Forwarded-For {remote_host}
-					header_up X-Forwarded-Prefix /vnc-proxy
-					transport http {
-						dial_timeout 15s
-						read_timeout 0
-						write_timeout 0
-					}
-				}
-			}
-		}
-	}
-
-	handle /realms/* {
-		reverse_proxy keycloak:8080 {
-			header_up X-Forwarded-Proto {http.request.scheme}
-			header_up X-Forwarded-Host {http.request.hostport}
-		}
-	}
-
-	handle /resources/* {
-		reverse_proxy keycloak:8080 {
-			header_up X-Forwarded-Proto {http.request.scheme}
-			header_up X-Forwarded-Host {http.request.hostport}
-		}
-	}
-
-	handle /.well-known/oauth-protected-resource/mcp {
-		reverse_proxy mcp:8787
-	}
-
-	handle /mcp/oauth/* {
-		reverse_proxy mcp:8787
-	}
-
-	handle /.well-known/oauth-authorization-server {
-		reverse_proxy mcp:8787
-	}
-
-	handle /mcp {
-		reverse_proxy mcp:8787
-	}
-
-	handle /healthz {
-		reverse_proxy mcp:8787
-	}
-
-	handle {
-		reverse_proxy web:3000
-	}
-	}
+	import cyber_range_openstack_routes
 }
 EOF
   fi
@@ -1370,6 +933,9 @@ if [[ -n "$PRIVATE_REGISTRY" && "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DI
   fi
 fi
 
+# Always sync shared Caddyfile.routes.inc before checking preserved .env/Caddyfile (upgrade safe).
+sync_caddy_routes_inc
+
 # Preserve existing customized Caddyfile when preserving existing .env (P1-1)
 if [[ -f "$TARGET_ENV_FILE" && -f "$TARGET_CADDYFILE" && "$FORCE_ENV" -ne 1 ]]; then
   log_info "Existing ${TARGET_CADDYFILE} found alongside preserved .env; keeping existing Caddyfile (pass --force-env to regenerate)."
@@ -1456,6 +1022,7 @@ CADDY_HTTPS_PORT=${CADDY_HTTPS_PORT_VAL}
 TLS_MODE=${TLS_MODE}
 TLS_CERT_DIR=${TARGET_TLS_DIR}
 CADDY_OPENSTACK_CONFIG=${TARGET_CADDYFILE}
+CADDY_ROUTES_INC=${TARGET_CADDY_DIR}/Caddyfile.routes.inc
 
 WEB_PORT=3000
 WEB_BIND_ADDRESS=127.0.0.1
@@ -1564,32 +1131,6 @@ EOF
 fi
 
 # 7. Verify loaded offline images, start platform stack & verify health checks (P1-2)
-wait_http_ok() {
-  local label="$1"
-  local url="$2"
-  local retries="${3:-30}"
-  local delay="${4:-2}"
-  local cacert="${5:-}"
-  local attempt=1
-  while [[ "$attempt" -le "$retries" ]]; do
-    if [[ -n "$cacert" ]]; then
-      if curl -fsS --max-time 5 --cacert "$cacert" "$url" >/dev/null 2>&1; then
-        log_info "Health check passed: ${label} (${url})"
-        return 0
-      fi
-    else
-      if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then
-        log_info "Health check passed: ${label} (${url})"
-        return 0
-      fi
-    fi
-    sleep "$delay"
-    attempt=$((attempt + 1))
-  done
-  log_err "Health check timed out: ${label} (${url})"
-  return 1
-}
-
 verify_required_docker_images() {
   local required_images=(
     "postgres:16-alpine"
@@ -1671,38 +1212,13 @@ if [[ "$SKIP_START" -eq 0 ]]; then
   #      in Keycloak), creates ADMIN_USERNAME with ADMIN_PASSWORD + cyber-range admin role, binds
   #      PlatformUser(id='admin') to (oidcIssuer, oidcSubject), and activates legacy-admin-admin.
   #   All secrets are streamed via stdin (.env file) to the api container — never passed in argv.
-  read_target_env_val() {
-    local k="$1"
-    awk -v key="$k" '
-      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-      {
-        line = $0
-        sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-        idx = index(line, "=")
-        if (idx == 0) next
-        name = substr(line, 1, idx - 1)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
-        if (name != key) next
-        val = substr(line, idx + 1)
-        sub(/\r$/, "", val)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-        if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
-            (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
-          val = substr(val, 2, length(val) - 2)
-        }
-        res = val
-      }
-      END { if (res != "") print res }
-    ' "$TARGET_ENV_FILE"
-  }
-
-  EFFECTIVE_AUTH_MODE=$(read_target_env_val "PLATFORM_AUTH_MODE" || true)
+  EFFECTIVE_AUTH_MODE=$(read_env_value "$TARGET_ENV_FILE" "PLATFORM_AUTH_MODE" || true)
   if [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
-    PG_USER_BOOT=$(read_target_env_val "POSTGRES_USER" || true); PG_USER_BOOT="${PG_USER_BOOT:-postgres}"
-    PG_DB_BOOT=$(read_target_env_val "POSTGRES_DB" || true); PG_DB_BOOT="${PG_DB_BOOT:-cyber_range}"
-    BOOT_OIDC_ISSUER=$(read_target_env_val "OIDC_ISSUER" || true)
+    PG_USER_BOOT=$(read_env_value "$TARGET_ENV_FILE" "POSTGRES_USER" || true); PG_USER_BOOT="${PG_USER_BOOT:-postgres}"
+    PG_DB_BOOT=$(read_env_value "$TARGET_ENV_FILE" "POSTGRES_DB" || true); PG_DB_BOOT="${PG_DB_BOOT:-cyber_range}"
+    BOOT_OIDC_ISSUER=$(read_env_value "$TARGET_ENV_FILE" "OIDC_ISSUER" || true)
     BOOT_OIDC_ISSUER="${BOOT_OIDC_ISSUER:-${KEYCLOAK_ORIGIN}/realms/cyber-range}"
-    BOOT_ADMIN_USER=$(read_target_env_val "ADMIN_USERNAME" || true); BOOT_ADMIN_USER="${BOOT_ADMIN_USER:-admin}"
+    BOOT_ADMIN_USER=$(read_env_value "$TARGET_ENV_FILE" "ADMIN_USERNAME" || true); BOOT_ADMIN_USER="${BOOT_ADMIN_USER:-admin}"
 
     NEED_FIRST_ADMIN=$(docker compose \
       --env-file "$TARGET_ENV_FILE" \
@@ -2020,12 +1536,12 @@ if [[ "$SKIP_SEED_PUSH" -eq 0 && -n "$PRIVATE_REGISTRY" && -d "${BUNDLE_DIR}/see
 
   if [[ ${#seed_archives[@]} -gt 0 ]]; then
     REG_URL="${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}/v2/"
-    REG_CACERT=""
-    if [[ "$PRIVATE_REGISTRY_SCHEME" == "https" ]]; then
-      REG_CACERT="${TARGET_TLS_DIR}/ca.crt"
+    REG_CURL_ARGS=()
+    if [[ "$PRIVATE_REGISTRY_SCHEME" == "https" && -r "${TARGET_TLS_DIR}/ca.crt" ]]; then
+      REG_CURL_ARGS=(--cacert "${TARGET_TLS_DIR}/ca.crt")
     fi
     log_info "Loading and pushing seed challenge images to private registry (${REG_URL})..."
-    wait_http_ok "Private Registry" "$REG_URL" 20 2 "$REG_CACERT" || {
+    wait_http_ok "Private Registry" "$REG_URL" 20 2 "${REG_CURL_ARGS[@]+"${REG_CURL_ARGS[@]}"}" || {
       log_warn "Private registry at ${REG_URL} is not reachable; skipping seed push (re-run once registry is up)."
       seed_archives=()
     }

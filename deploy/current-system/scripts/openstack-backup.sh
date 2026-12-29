@@ -4,6 +4,18 @@ umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+LOG_PREFIX="openstack-backup"
+for _c in \
+  "${SCRIPT_DIR}/lib/common.sh" \
+  "${SCRIPT_DIR}/../lib/common.sh" \
+  "${SCRIPT_DIR}/../../../scripts/lib/common.sh"; do
+  if [[ -r "$_c" ]]; then
+    # shellcheck source=../../../scripts/lib/common.sh
+    source "$_c"
+    break
+  fi
+done
+declare -F compose_cmd >/dev/null || { printf '[openstack-backup] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 DATA_DIR="${CYBER_RANGE_DATA_DIR:-/data/cyber-range}"
 BACKUP_DIR=""
@@ -65,19 +77,8 @@ Options:
 EOF
 }
 
-log() {
-  printf '[openstack-backup] %s\n' "$*" >&2
-}
-
-die() {
-  printf '[openstack-backup] ERROR: %s\n' "$*" >&2
-  exit 1
-}
-
-require_arg() {
-  local opt="$1" remaining="$2"
-  [[ "$remaining" -ge 2 ]] || die "Option ${opt} requires a value"
-}
+log() { printf '[openstack-backup] %s\n' "$*" >&2; }
+require_arg() { require_opt_arg "$1" "$2" 1; }
 
 require_nonneg_int() {
   local name="$1" value="$2"
@@ -218,17 +219,7 @@ if [[ ${#COMPOSE_FILES[@]} -eq 0 ]]; then
     "${DEPLOY_DIR}/docker-compose.openstack.yml"
   )
 fi
-
-COMPOSE_CMD=(docker compose)
-if [[ -n "$COMPOSE_PROJECT" ]]; then
-  COMPOSE_CMD+=(-p "$COMPOSE_PROJECT")
-fi
-if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
-  COMPOSE_CMD+=(--env-file "$ENV_FILE")
-fi
-for f in "${COMPOSE_FILES[@]}"; do
-  COMPOSE_CMD+=(-f "$f")
-done
+compose_cmd "$DEPLOY_DIR" "$ENV_FILE" "$COMPOSE_PROJECT" "${COMPOSE_FILES[@]}"
 
 FINAL_DIR="${BACKUP_DIR}/${TIMESTAMP}"
 STAGING_DIR="${BACKUP_DIR}/.staging-${TIMESTAMP}-$$"
@@ -313,7 +304,7 @@ if [[ -d "${DATA_DIR}/caddy-data" ]]; then
 fi
 
 # 5. Non-secret deployment configuration snapshot & key-names-only env inventory
-for cfg in docker-compose.openstack.yml Caddyfile.openstack Caddyfile.openstack.http; do
+for cfg in docker-compose.openstack.yml Caddyfile.openstack Caddyfile.openstack.http Caddyfile.routes.inc; do
   if [[ -f "${DEPLOY_DIR}/${cfg}" ]]; then
     cp -- "${DEPLOY_DIR}/${cfg}" "${STAGING_DIR}/deploy-config/${cfg}"
   fi

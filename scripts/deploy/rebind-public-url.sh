@@ -32,6 +32,12 @@ set -euo pipefail
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "${SCRIPT_DIR}/../.." && pwd)
+LOG_PREFIX="rebind"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+declare -F log_info >/dev/null || { printf '[rebind] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 PUBLIC_URL=""
 OLD_PUBLIC_URL=""
@@ -84,123 +90,8 @@ Options:
 EOF
 }
 
-log_info() {
-  printf '[rebind] %s\n' "$*"
-}
-
-log_warn() {
-  printf '[rebind] WARN: %s\n' "$*" >&2
-}
-
-log_err() {
-  printf '[rebind] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
-# Strict URL validator (origin only: http(s)://host[:port], zero injection chars)
-validate_public_url() {
-  local label="$1"
-  local raw="$2"
-  local cleaned="${raw%/}"
-  if [[ -z "$cleaned" ]]; then
-    log_err "${label} cannot be empty."
-    exit 2
-  fi
-  if [[ "$cleaned" == *$'\n'* || "$cleaned" == *$'\r'* || "$cleaned" == *$'\t'* || "$cleaned" == *" "* ]]; then
-    log_err "${label} must not contain whitespace or CRLF."
-    exit 2
-  fi
-  case "$cleaned" in
-    *';'*|*'$'*|*'`'*|*'{'*|*'}'*|*'"'*|*"'"*|*'|'*|*'&'*|*'<'*|*'>'*|*'\\'*|*'('*|*')'*|*'*'*|*'?'*|*'#'*|*'@'*)
-      log_err "${label} contains forbidden characters: ${raw}"
-      exit 2
-      ;;
-  esac
-  if ! [[ "$cleaned" =~ ^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$ ]]; then
-    log_err "${label} must be a valid http(s)://host[:port] URL without path/query/credentials: ${raw}"
-    exit 2
-  fi
-  local rest="${cleaned#http://}"
-  rest="${rest#https://}"
-  if [[ "$rest" =~ :([0-9]{1,5})$ ]]; then
-    local port="${BASH_REMATCH[1]}"
-    if (( 10#$port < 1 || 10#$port > 65535 )); then
-      log_err "${label} port out of range (1-65535): ${port}"
-      exit 2
-    fi
-  fi
-  printf '%s' "$cleaned"
-}
-
-extract_host_from_url() {
-  local url="$1"
-  local rest="${url#http://}"
-  rest="${rest#https://}"
-  if [[ "$rest" =~ ^\[([0-9A-Fa-f:]+)\](:[0-9]+)?$ ]]; then
-    printf '%s' "${BASH_REMATCH[1]}"
-  else
-    printf '%s' "${rest%%:*}"
-  fi
-}
-
-extract_authority_from_url() {
-  local url="$1"
-  local rest="${url#http://}"
-  rest="${rest#https://}"
-  printf '%s' "$rest"
-}
-
-extract_port_from_url() {
-  local url="$1"
-  local rest="${url#http://}"
-  rest="${rest#https://}"
-  if [[ "$rest" =~ ^\[[0-9A-Fa-f:]+\]:([0-9]{1,5})$ ]]; then
-    printf '%s' "${BASH_REMATCH[1]}"
-  elif [[ "$rest" =~ ^[^:]+:([0-9]{1,5})$ ]]; then
-    printf '%s' "${BASH_REMATCH[1]}"
-  else
-    printf ''
-  fi
-}
-
-read_env_value() {
-  local file="$1"
-  local key="$2"
-  [[ -r "$file" ]] || return 0
-  awk -v k="$key" '
-    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-      idx = index(line, "=")
-      if (idx == 0) next
-      name = substr(line, 1, idx - 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
-      if (name != k) next
-      val = substr(line, idx + 1)
-      sub(/\r$/, "", val)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-      if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
-          (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
-        val = substr(val, 2, length(val) - 2)
-      }
-      result = val
-    }
-    END { if (result != "") print result }
-  ' "$file"
-}
-
 has_env_key() {
-  local file="$1"
-  local key="$2"
+  local file="$1" key="$2"
   [[ -r "$file" ]] || return 1
   grep -Eq "^[[:space:]]*(export[[:space:]]+)?${key}=" "$file"
 }
@@ -307,10 +198,10 @@ if [[ -z "$PUBLIC_URL" ]]; then
   exit 2
 fi
 
-PUBLIC_URL=$(validate_public_url "--public-url" "$PUBLIC_URL")
-NEW_HOST=$(extract_host_from_url "$PUBLIC_URL")
-NEW_AUTHORITY=$(extract_authority_from_url "$PUBLIC_URL")
-NEW_PORT=$(extract_port_from_url "$PUBLIC_URL")
+PUBLIC_URL=$(validate_http_origin "--public-url" "$PUBLIC_URL")
+NEW_HOST=$(extract_url_host "$PUBLIC_URL")
+NEW_AUTHORITY=$(extract_url_authority "$PUBLIC_URL")
+NEW_PORT=$(extract_url_port "$PUBLIC_URL")
 NEW_SCHEME="${PUBLIC_URL%%://*}"
 
 # Resolve compose dir & env file
@@ -364,10 +255,10 @@ if [[ -z "$OLD_PUBLIC_URL" ]]; then
     fi
   fi
   if [[ -n "$old_candidate" ]]; then
-    OLD_PUBLIC_URL=$(validate_public_url "detected old public URL" "$old_candidate")
+    OLD_PUBLIC_URL=$(validate_http_origin "detected old public URL" "$old_candidate")
   fi
 else
-  OLD_PUBLIC_URL=$(validate_public_url "--old-public-url" "$OLD_PUBLIC_URL")
+  OLD_PUBLIC_URL=$(validate_http_origin "--old-public-url" "$OLD_PUBLIC_URL")
 fi
 
 OLD_SCHEME=""
@@ -377,8 +268,8 @@ OLD_ISSUER=""
 OLD_NOVNC=""
 if [[ -n "$OLD_PUBLIC_URL" ]]; then
   OLD_SCHEME="${OLD_PUBLIC_URL%%://*}"
-  OLD_HOST=$(extract_host_from_url "$OLD_PUBLIC_URL")
-  OLD_AUTHORITY=$(extract_authority_from_url "$OLD_PUBLIC_URL")
+  OLD_HOST=$(extract_url_host "$OLD_PUBLIC_URL")
+  OLD_AUTHORITY=$(extract_url_authority "$OLD_PUBLIC_URL")
   OLD_ISSUER="${OLD_PUBLIC_URL}/realms/${REALM}"
   OLD_NOVNC="${OLD_PUBLIC_URL}/vnc-proxy"
 fi
@@ -401,104 +292,8 @@ if [[ ! -x "$TLS_GEN_SCRIPT" && -x "${SCRIPT_DIR}/generate-internal-tls.sh" ]]; 
   TLS_GEN_SCRIPT="${SCRIPT_DIR}/generate-internal-tls.sh"
 fi
 
-# Build compose command array
 build_compose_cmd() {
-  COMPOSE_CMD=(docker compose)
-  if [[ -n "$PROJECT_NAME" ]]; then
-    COMPOSE_CMD+=(-p "$PROJECT_NAME")
-  fi
-  COMPOSE_CMD+=(--env-file "$ENV_FILE")
-  if [[ ${#COMPOSE_FILES[@]} -gt 0 ]]; then
-    local cf
-    for cf in "${COMPOSE_FILES[@]}"; do
-      COMPOSE_CMD+=(-f "$cf")
-    done
-  else
-    if [[ -f "${COMPOSE_DIR%/}/docker-compose.yml" ]]; then
-      COMPOSE_CMD+=(-f "${COMPOSE_DIR%/}/docker-compose.yml")
-    fi
-    if [[ -f "${COMPOSE_DIR%/}/docker-compose.images.yml" ]]; then
-      COMPOSE_CMD+=(-f "${COMPOSE_DIR%/}/docker-compose.images.yml")
-    fi
-    if [[ -f "${COMPOSE_DIR%/}/docker-compose.openstack.yml" ]]; then
-      COMPOSE_CMD+=(-f "${COMPOSE_DIR%/}/docker-compose.openstack.yml")
-    fi
-  fi
-}
-
-# Extract existing SAN tokens from an X.509 certificate as comma-separated DNS:/IP: entries
-extract_cert_sans() {
-  local cert_file="$1"
-  [[ -r "$cert_file" ]] || return 0
-  local san_text
-  san_text=$(openssl x509 -in "$cert_file" -noout -ext subjectAltName 2>/dev/null || true)
-  [[ -n "$san_text" ]] || return 0
-  printf '%s\n' "$san_text" | awk '
-    /X509v3 Subject Alternative Name/ { next }
-    {
-      n = split($0, parts, ",")
-      for (i = 1; i <= n; i++) {
-        item = parts[i]
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", item)
-        if (item ~ /^DNS:/) {
-          val = substr(item, 5)
-          if (val != "") print "DNS:" val
-        } else if (item ~ /^IP Address:/) {
-          val = substr(item, 12)
-          if (val != "") print "IP:" val
-        } else if (item ~ /^IP:/) {
-          val = substr(item, 4)
-          if (val != "") print "IP:" val
-        }
-      }
-    }
-  '
-}
-
-# Exact SAN match (escapes dots, compares DNS case-insensitively, canonicalizes IPv6 when python3/node available)
-cert_covers_host() {
-  local cert_file="$1"
-  local host="$2"
-  [[ -r "$cert_file" ]] || return 1
-  local sans
-  sans=$(extract_cert_sans "$cert_file")
-  [[ -n "$sans" ]] || return 1
-  if command -v python3 >/dev/null 2>&1; then
-    CERT_SANS="$sans" TARGET_HOST="$host" python3 -c '
-import ipaddress, os, sys
-target = os.environ["TARGET_HOST"].strip()
-try:
-    target_ip = ipaddress.ip_address(target)
-except ValueError:
-    target_ip = None
-for line in os.environ["CERT_SANS"].splitlines():
-    line = line.strip()
-    if line.startswith("IP:") and target_ip is not None:
-        try:
-            if ipaddress.ip_address(line[3:].strip()) == target_ip:
-                sys.exit(0)
-        except ValueError:
-            pass
-    elif line.startswith("DNS:") and target_ip is None:
-        if line[4:].strip().lower() == target.lower():
-            sys.exit(0)
-sys.exit(1)
-'
-    return $?
-  fi
-  local host_lc
-  host_lc=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
-  local line val val_lc
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    val="${line#DNS:}"
-    val="${val#IP:}"
-    val_lc=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')
-    if [[ "$val_lc" == "$host_lc" ]]; then
-      return 0
-    fi
-  done <<< "$sans"
-  return 1
+  compose_cmd "$COMPOSE_DIR" "$ENV_FILE" "$PROJECT_NAME" "${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"}"
 }
 
 TLS_ACTION="skipped (--skip-tls)"
@@ -1182,28 +977,11 @@ if [[ "$SKIP_VERIFY" -eq 0 ]]; then
     fi
   fi
 
-  wait_verify() {
-    local label="$1"
-    local url="$2"
-    local attempts=25
-    local i=1
-    while [[ "$i" -le "$attempts" ]]; do
-      if curl -fsS --max-time 5 "${CURL_TLS_ARGS[@]+"${CURL_TLS_ARGS[@]}"}" "$url" >/dev/null 2>&1; then
-        log_info "Verified ${label}: ${url}"
-        return 0
-      fi
-      sleep 2
-      i=$((i + 1))
-    done
-    log_err "Verification failed for ${label}: ${url}"
-    return 1
-  }
-
-  wait_verify "API health" "${PUBLIC_URL}/api/health"
-  wait_verify "Web runtime config" "${PUBLIC_URL}/runtime-config.json"
+  wait_http_ok "API health" "${PUBLIC_URL}/api/health" 25 2 "${CURL_TLS_ARGS[@]+"${CURL_TLS_ARGS[@]}"}"
+  wait_http_ok "Web runtime config" "${PUBLIC_URL}/runtime-config.json" 25 2 "${CURL_TLS_ARGS[@]+"${CURL_TLS_ARGS[@]}"}"
 
   DISCOVERY_URL="${PUBLIC_URL}/realms/${REALM}/.well-known/openid-configuration"
-  wait_verify "Keycloak OIDC discovery" "$DISCOVERY_URL"
+  wait_http_ok "Keycloak OIDC discovery" "$DISCOVERY_URL" 25 2 "${CURL_TLS_ARGS[@]+"${CURL_TLS_ARGS[@]}"}"
   DISCOVERY_JSON=$(curl -fsS --max-time 5 "${CURL_TLS_ARGS[@]+"${CURL_TLS_ARGS[@]}"}" "$DISCOVERY_URL")
   if printf '%s' "$DISCOVERY_JSON" | grep -Fq "\"issuer\":\"${NEW_ISSUER}\""; then
     log_info "Verified OIDC discovery issuer matches ${NEW_ISSUER}."

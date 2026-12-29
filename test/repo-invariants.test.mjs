@@ -35,11 +35,13 @@ test('flags native <select> and <datalist> in web components', () => {
   assert.ok(errors.some((e) => e.includes('[no-native-select]')));
 });
 
-test('flags retired classic theme selectors in web CSS and TSX', () => {
+test('flags retired classic and cel theme selectors in web CSS and TSX', () => {
   const errors = withTempRepo({
-    'apps/web/app/bad.css': "html[data-platform-theme='classic'] { color: red; }",
+    'apps/web/app/bad.css': "html[data-platform-theme='classic'] { color: red; }\nhtml[data-platform-theme='cel'] { color: blue; }",
+    'apps/web/components/admin/bad-theme.tsx': "export const x = (theme: string) => theme === 'cel';",
   }, (root) => checkRepoInvariants(root));
-  assert.ok(errors.some((e) => e.includes('[no-classic-theme-css]')));
+  assert.ok(errors.some((e) => e.includes('[no-retired-theme-css]')));
+  assert.ok(errors.some((e) => e.includes('[no-retired-theme]')));
 });
 
 test('flags hardcoded .role === admin checks in new web components', () => {

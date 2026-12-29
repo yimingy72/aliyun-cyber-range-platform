@@ -16,8 +16,8 @@
 | :--- | :--- | :--- |
 | 数据迁移引擎 | [workspace-migration.service.ts](../apps/api/src/migration/workspace-migration.service.ts) | 跨工作空间业务数据扫描、校验、拓扑重写与事务迁移 |
 | 模板拓扑重写器 | [template-rewriter.ts](../apps/api/src/migration/template-rewriter.ts) | 重写 `cloudProvider`、`modulePathOrRef`、镜像 ID、容器镜像引用与清除 `ecs.*` 规格族 |
-| 数据迁移 CLI | [migrate-workspace-data.mjs](../scripts/openstack/migrate-workspace-data.mjs) | 导出镜像映射模板、`--dry-run` 预演、执行迁移与输出 `migration-report.json` |
-| 存量镜像搬迁脚本 | [migrate-images-to-openstack.sh](../scripts/openstack/migrate-images-to-openstack.sh) | 阿里云/墨攻 VM 镜像 → Glance/Swift SLO，ACR 容器镜像 → 平台内置私有 OCI Registry，自动生成 `image-mapping.json` |
+| 数据迁移 CLI | `scripts/openstack/migrate-workspace-data.mjs`（已归档退役） | 一次性迁移 CLI（历史上用于导出镜像映射模板、`--dry-run` 预演与输出 `migration-report.json`） |
+| 存量镜像搬迁脚本 | `scripts/openstack/migrate-images-to-openstack.sh`（已归档退役） | 一次性镜像搬迁脚本（历史上用于导入镜像并产出 `image-mapping.json`） |
 
 ---
 
@@ -74,7 +74,7 @@ node scripts/openstack/migrate-workspace-data.mjs \
 
 ## 第二步：搬迁存量虚拟机镜像与 ACR 容器镜像
 
-使用 [migrate-images-to-openstack.sh](../scripts/openstack/migrate-images-to-openstack.sh) 将导出的阿里云自定义镜像 / 墨攻镜像导入 OpenStack Glance（支持 Swift SLO 分段上传或流式上传），并将 ACR / 墨攻容器镜像推送至平台内置私有 OCI Registry，同时自动产出或追加写入 `image-mapping.json`。
+历史上使用 `scripts/openstack/migrate-images-to-openstack.sh`（已随一次性迁移工具归档退役）将导出的自定义镜像导入 OpenStack Glance，并将容器镜像推送至 OpenStack 侧 Harbor/OCI 仓库。
 
 ### 2.1 准备镜像清单
 

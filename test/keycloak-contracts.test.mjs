@@ -133,8 +133,18 @@ const bootstrapScript = fs.readFileSync(
   'utf8',
 );
 
+const canonicalCompose = fs.readFileSync(
+  new URL('../deploy/current-system/docker-compose.yml', import.meta.url),
+  'utf8',
+);
+
 const imageDeploymentCompose = fs.readFileSync(
   new URL('../deploy/current-system/docker-compose.images.yml', import.meta.url),
+  'utf8',
+);
+
+const rootCompose = fs.readFileSync(
+  new URL('../docker-compose.yml', import.meta.url),
   'utf8',
 );
 
@@ -241,25 +251,10 @@ for (const [configured, origins] of [
   });
 }
 
-test('image deployment passes the hosted web origin to Keycloak bootstrap', () => {
-  const keycloakBootstrapBlock = getKeycloakBootstrapBlock(imageDeploymentCompose);
-
-  assert.ok(keycloakBootstrapBlock, 'image deployment keycloak-bootstrap service should exist');
-  assert.match(keycloakBootstrapBlock, /WEB_PUBLIC_URL: \$\{WEB_PUBLIC_URL:-\$\{PLATFORM_PUBLIC_URL:-http:\/\/localhost:3000\}\}/);
-});
-
-test('all deployment modes pass the same administrator and OIDC client configuration to bootstrap', () => {
-  const composeSources = [
-    '../docker-compose.yml',
-    '../deploy/current-system/docker-compose.yml',
-    '../deploy/current-system/docker-compose.images.yml',
-  ].map((file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
-  const environments = composeSources.map((source) => {
-    const block = getKeycloakBootstrapBlock(source);
-    return block.slice(block.indexOf('    environment:'), block.indexOf('    volumes:'));
-  });
-  assert.equal(environments[1], environments[0]);
-  assert.equal(environments[2], environments[0]);
+test('all deployment modes share canonical keycloak-bootstrap configuration via extends', () => {
+  const canonicalBlock = getKeycloakBootstrapBlock(canonicalCompose);
+  assert.ok(canonicalBlock, 'canonical keycloak-bootstrap service should exist');
+  assert.match(canonicalBlock, /WEB_PUBLIC_URL: \$\{WEB_PUBLIC_URL:-\$\{PLATFORM_PUBLIC_URL:-http:\/\/localhost:3000\}\}/);
   for (const name of [
     'PLATFORM_ADMIN_USERNAME', 'PLATFORM_ADMIN_PASSWORD',
     'KEYCLOAK_ADMIN_CLIENT_ID', 'KEYCLOAK_ADMIN_CLIENT_SECRET',
@@ -267,13 +262,12 @@ test('all deployment modes pass the same administrator and OIDC client configura
     'MCP_SMOKE_CLIENT_ID', 'MCP_SMOKE_CLIENT_SECRET',
     'MCP_SMOKE_OIDC_CLIENT_ID', 'MCP_SMOKE_OIDC_CLIENT_SECRET',
   ]) {
-    assert.match(environments[0], new RegExp(`\\b${name}:`));
+    assert.match(canonicalBlock, new RegExp(`\\b${name}:`));
   }
-  assert.match(composeSources[0], /\.\/scripts\/dev\/bootstrap-keycloak\.sh:\/opt\/keycloak\/bootstrap-keycloak\.sh:ro/);
-  for (const source of composeSources.slice(1)) {
-    assert.match(source, /\.\.\/\.\.\/scripts\/dev\/bootstrap-keycloak\.sh:\/opt\/keycloak\/bootstrap-keycloak\.sh:ro/);
-    assert.match(source, /\.\.\/\.\.\/infra\/keycloak:\/opt\/keycloak\/data\/import:ro/);
-  }
+  assert.match(canonicalCompose, /\.\.\/\.\.\/scripts\/dev\/bootstrap-keycloak\.sh:\/opt\/keycloak\/bootstrap-keycloak\.sh:ro/);
+  assert.match(canonicalCompose, /\.\.\/\.\.\/infra\/keycloak:\/opt\/keycloak\/data\/import:ro/);
+  assert.match(getKeycloakBootstrapBlock(imageDeploymentCompose), /extends:\s*\{\s*file:\s*\.\/docker-compose\.yml,\s*service:\s*keycloak-bootstrap\s*\}/);
+  assert.match(getKeycloakBootstrapBlock(rootCompose), /extends:\s*\{\s*file:\s*\.\/deploy\/current-system\/docker-compose\.yml,\s*service:\s*keycloak-bootstrap\s*\}/);
 });
 
 test('smoke-conf emits username and realm roles without relying on missing built-in client scopes', () => {

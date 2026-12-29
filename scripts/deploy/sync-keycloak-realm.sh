@@ -20,6 +20,13 @@ set -euo pipefail
 # ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+LOG_PREFIX="keycloak-sync"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+declare -F log_info >/dev/null || { printf '[keycloak-sync] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 PUBLIC_URL=""
 ENV_FILE=""
@@ -65,96 +72,9 @@ Options:
 EOF
 }
 
-log_info() {
-  printf '[keycloak-sync] %s\n' "$*"
-}
-
-log_warn() {
-  printf '[keycloak-sync] WARN: %s\n' "$*" >&2
-}
-
-log_err() {
-  printf '[keycloak-sync] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
-# Safe .env value reader (no source / eval)
-read_env_value() {
-  local file="$1"
-  local key="$2"
-  [[ -r "$file" ]] || return 0
-  awk -v k="$key" '
-    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-      idx = index(line, "=")
-      if (idx == 0) next
-      name = substr(line, 1, idx - 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
-      if (name != k) next
-      val = substr(line, idx + 1)
-      sub(/\r$/, "", val)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-      if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
-          (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
-        val = substr(val, 2, length(val) - 2)
-      }
-      result = val
-    }
-    END { if (result != "") print result }
-  ' "$file"
-}
-
-validate_http_origin() {
-  local label="$1"
-  local raw="$2"
-  local cleaned="${raw%/}"
-  if [[ -z "$cleaned" ]]; then
-    log_err "${label} cannot be empty."
-    exit 2
-  fi
-  if [[ "$cleaned" == *$'\n'* || "$cleaned" == *$'\r'* || "$cleaned" == *$'\t'* || "$cleaned" == *" "* ]]; then
-    log_err "${label} must not contain whitespace or control characters."
-    exit 2
-  fi
-  case "$cleaned" in
-    *';'*|*'$'*|*'`'*|*'{'*|*'}'*|*'"'*|*"'"*|*'|'*|*'&'*|*'<'*|*'>'*|*'\\'*|*'('*|*')'*|*'*'*|*'?'*|*'#'*)
-      log_err "${label} contains forbidden characters: ${raw}"
-      exit 2
-      ;;
-  esac
-  if ! [[ "$cleaned" =~ ^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$ ]]; then
-    log_err "${label} must be a valid http(s)://host[:port] origin without path/query: ${raw}"
-    exit 2
-  fi
-  local rest="${cleaned#http://}"
-  rest="${rest#https://}"
-  if [[ "$rest" =~ :([0-9]{1,5})$ ]]; then
-    local port="${BASH_REMATCH[1]}"
-    if (( 10#$port < 1 || 10#$port > 65535 )); then
-      log_err "${label} port out of range (1-65535): ${port}"
-      exit 2
-    fi
-  fi
-  printf '%s' "$cleaned"
-}
-
 validate_safe_slug() {
-  local label="$1"
-  local val="$2"
-  if ! [[ "$val" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
-    log_err "${label} contains invalid characters: ${val}"
-    exit 2
-  fi
+  local label="$1" val="$2"
+  [[ "$val" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { log_err "${label} contains invalid characters: ${val}"; exit 2; }
 }
 
 while [[ $# -gt 0 ]]; do
