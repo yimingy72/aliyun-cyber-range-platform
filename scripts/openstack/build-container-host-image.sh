@@ -12,13 +12,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-LOG_PREFIX="golden-image"
-for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
-  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
-    source "$_c"; break; }
-done
-
 BASE_IMAGE="" OUTPUT_IMAGE="" HOST_ROLE="warm" DOCKER_MTU="1450" PRIVATE_REGISTRY_MIRROR="" DRY_RUN="0"
 declare -a PREPULL_IMAGES=() PRELOADED_TARS=()
 

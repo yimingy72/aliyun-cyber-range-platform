@@ -365,4 +365,32 @@ describe('PlatformApiClient', () => {
     expect(calls[1]!.init?.method).toBe('DELETE');
     expect(new Headers(calls[4]!.init?.headers).get('x-idempotency-key')).toBe('stable-copy');
   });
+
+  it('preserves empty-string query values for strict endpoints and strips non-whitelisted fields from query objects', async () => {
+    const urls: string[] = [];
+    const { client } = createTestClient((url) => {
+      urls.push(url);
+      return jsonResponse({});
+    });
+
+    await client.getProvisionJob('job/1', { includeCloudEvents: true, cloudResourceIds: [] });
+    await client.diagnoseBillingMonth({ billingCycle: '2026-10', ledgerIds: [] });
+    await client.previewSingleInstanceTiming('ins/1', 'change_expiry', '');
+    await client.getBillingSummary({ startAt: '2026-07-01', endAt: '', page: 1, extraUnknown: 'drop-me' } as Record<string, unknown>);
+    await client.listBillingEntries({ startAt: '2026-07-01', view: 'user', billStatus: 'issued', forged: '1' } as Record<string, unknown>);
+    await client.listTeachingClasses({ search: 'cyber', status: '', page: 0, pageSize: 0, injected: 'no' } as Record<string, unknown>);
+    await client.listTeachingInstances('range', { classId: 'cls-1', page: 2, pageSize: 20, extra: 'drop' } as Record<string, unknown>);
+    await client.listAcrImageCatalog({ page: 1, search: '', bogus: 'x' } as Record<string, unknown>);
+
+    expect(urls).toEqual([
+      `${BASE_URL}/admin/provision-jobs/job%2F1?includeCloudEvents=true&cloudResourceIds=`,
+      `${BASE_URL}/admin/billing/diagnostics/monthly?billingCycle=2026-10&ledgerIds=`,
+      `${BASE_URL}/admin/instance-expiry/single/ins%2F1/preview?expiresAt=`,
+      `${BASE_URL}/admin/billing/summary?startAt=2026-07-01&page=1`,
+      `${BASE_URL}/admin/billing/entries?startAt=2026-07-01&view=user&billStatus=issued`,
+      `${BASE_URL}/admin/teaching/classes?search=cyber`,
+      `${BASE_URL}/admin/teaching/instances/range?classId=cls-1&page=2&pageSize=20`,
+      `${BASE_URL}/admin/image-catalog/acr?page=1`,
+    ]);
+  });
 });

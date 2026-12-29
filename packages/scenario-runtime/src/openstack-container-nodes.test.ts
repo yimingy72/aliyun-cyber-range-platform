@@ -99,4 +99,71 @@ describe('OpenStack container node topology compilation', () => {
       ),
     ).toThrow(/仅 OpenStack/);
   });
+
+  it('preserves exact host IP error message spacing and strips unprojected SG/ACL properties', () => {
+    const outOfRangeGraph: ScenarioGraphDraft = {
+      schemaVersion: '2.0.0',
+      nodes: [
+        ROUTER,
+        { id: 'sw-1', kind: 'switch', label: 'SW1', zoneKey: 'dmz', cidr: '10.0.10.0/24', purpose: 'dmz' },
+        makeEcs('vm-1', 'sw-1', 'dmz', '10.0.99.10', 'ubuntu'),
+      ],
+      edges: [
+        { id: 'e1', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+        { id: 'e2', fromNodeId: 'sw-1', toNodeId: 'vm-1', relationType: 'manual' },
+      ],
+    };
+    expect(() => compileTemplateTopology(outOfRangeGraph, BASE_META)).toThrow('ECS vm-1 的 NIC 私网 IP 不在 10.0.10.0/24 网段内');
+
+    const broadcastGraph: ScenarioGraphDraft = {
+      ...outOfRangeGraph,
+      nodes: [
+        ROUTER,
+        { id: 'sw-1', kind: 'switch', label: 'SW1', zoneKey: 'dmz', cidr: '10.0.10.0/24', purpose: 'dmz' },
+        { id: 'ctr-1', kind: 'container', label: 'CTR1', image: 'nginx:alpine', zoneKey: 'dmz', switchId: 'sw-1', fixedIp: '10.0.10.255' },
+      ],
+      edges: [
+        { id: 'e1', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+        { id: 'e2', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+      ],
+    };
+    expect(() => compileTemplateTopology(broadcastGraph, BASE_META)).toThrow('容器 ctr-1 的固定 IP 不能使用网段地址或广播地址');
+
+    const rulesGraph: ScenarioGraphDraft = {
+      schemaVersion: '2.0.0',
+      nodes: [
+        ROUTER,
+        {
+          id: 'sw-1', kind: 'switch', label: 'SW1', zoneKey: 'dmz', cidr: '10.0.10.0/24', purpose: 'dmz',
+          aclRules: [{ key: 'acl-1', direction: 'inbound', protocol: 'tcp', portRange: '80/80', sourceCidr: '0.0.0.0/0', policy: 'allow', priority: 1, description: 'strip-me' } as any],
+        },
+        {
+          ...makeEcs('vm-1', 'sw-1', 'dmz', '10.0.10.10', 'ubuntu'),
+          nics: [{
+            id: 'nic-1', switchId: 'sw-1', zoneKey: 'dmz', privateIp: '10.0.10.10', secondaryIps: [],
+            securityGroupRules: [{ key: 'sg-1', direction: 'ingress', protocol: 'tcp', portRange: '22/22', sourceCidr: '0.0.0.0/0', policy: 'accept', priority: 1, description: 'strip-me' } as any],
+          }],
+        },
+        {
+          id: 'ctr-1', kind: 'container', label: 'CTR1', image: 'nginx:alpine', zoneKey: 'dmz', switchId: 'sw-1', fixedIp: '10.0.10.20',
+          securityGroupRules: [{ key: 'csg-1', direction: 'ingress', protocol: 'tcp', portRange: '80/80', sourceCidr: '0.0.0.0/0', policy: 'accept', priority: 1, description: 'strip-me' } as any],
+        },
+      ],
+      edges: [
+        { id: 'e1', fromNodeId: 'router-1', toNodeId: 'sw-1', relationType: 'manual' },
+        { id: 'e2', fromNodeId: 'sw-1', toNodeId: 'vm-1', relationType: 'manual' },
+        { id: 'e3', fromNodeId: 'sw-1', toNodeId: 'ctr-1', relationType: 'manual' },
+      ],
+    };
+    const compiled = compileTemplateTopology(rulesGraph, BASE_META);
+    const prov = compiled.compiledProvisionSpec as {
+      aclRules: Array<Record<string, unknown>>;
+      securityGroupRules: Array<Record<string, unknown>>;
+      containers?: Array<{ securityGroupRules?: Array<Record<string, unknown>> }>;
+    };
+    expect(prov.aclRules[0]).not.toHaveProperty('description');
+    expect(prov.securityGroupRules[0]).not.toHaveProperty('description');
+    expect(prov.containers?.[0]?.securityGroupRules?.[0]).not.toHaveProperty('description');
+    expect(prov.containers?.[0]?.securityGroupRules?.[0]).not.toHaveProperty('targetDeviceIndex');
+  });
 });

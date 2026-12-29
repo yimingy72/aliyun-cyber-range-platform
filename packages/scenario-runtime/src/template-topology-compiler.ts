@@ -843,10 +843,10 @@ function assertSwitchHostIp(
 ) {
   const subjectSuffix = subject.endsWith('NIC') ? `${subject} 私网 IP` : subject;
   if ((requireStrictFormat && !isStrictIpv4(ip)) || !isIpv4InCidrRange(ip, linkedSwitch.cidr)) {
-    throw new Error(`${subjectSuffix}不在 ${linkedSwitch.cidr} 网段内`);
+    throw new Error(`${subjectSuffix} 不在 ${linkedSwitch.cidr} 网段内`);
   }
   if (!isUsableHostIpv4InCidr(ip, linkedSwitch.cidr)) {
-    throw new Error(`${subjectSuffix}不能使用网段地址或广播地址`);
+    throw new Error(`${subjectSuffix} 不能使用网段地址或广播地址`);
   }
   const key = `${linkedSwitch.id}:${ip}`;
   const existing = ipUsage.get(key);

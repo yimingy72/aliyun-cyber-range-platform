@@ -1,6 +1,38 @@
 import { validateHostDnsConfig } from './host-dns';
 import type { CompiledDnatEntry, CompiledProvisionSpec } from './compiled-provision-spec';
-import type { ScenarioTemplateDnatConfig, ScenarioTemplateSpec } from './scenario-template-spec';
+import type {
+  ScenarioTemplateAclRule,
+  ScenarioTemplateDnatConfig,
+  ScenarioTemplateSecurityGroupRule,
+  ScenarioTemplateSpec,
+} from './scenario-template-spec';
+
+function compileSecurityGroupRule(rule: ScenarioTemplateSecurityGroupRule, includeDeviceIndex: boolean) {
+  return {
+    key: rule.key,
+    targetHostKey: rule.targetHostKey,
+    ...(includeDeviceIndex ? { targetDeviceIndex: rule.targetDeviceIndex } : {}),
+    direction: rule.direction,
+    protocol: rule.protocol,
+    portRange: rule.portRange,
+    sourceCidr: rule.sourceCidr,
+    policy: rule.policy,
+    priority: rule.priority ?? 1,
+  };
+}
+
+function compileAclRule(rule: ScenarioTemplateAclRule) {
+  return {
+    key: rule.key,
+    zoneKey: rule.zoneKey,
+    direction: rule.direction,
+    protocol: rule.protocol,
+    portRange: rule.portRange,
+    sourceCidr: rule.sourceCidr,
+    policy: rule.policy,
+    priority: rule.priority ?? 1,
+  };
+}
 
 function compileEntityDnatEntries(
   key: string,
@@ -113,7 +145,7 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
             ...(c.command ? { command: [...c.command] } : {}),
             ...(c.entrypoint ? { entrypoint: [...c.entrypoint] } : {}),
             ...(c.securityGroupRules?.length
-              ? { securityGroupRules: c.securityGroupRules.map((r) => ({ ...r, priority: r.priority ?? 1 })) }
+              ? { securityGroupRules: c.securityGroupRules.map((r) => compileSecurityGroupRule(r, false)) }
               : {}),
             ...(c.tags ? { tags: [...c.tags] } : {}),
           })),
@@ -132,7 +164,7 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
     ],
     securityGroupRulesConfigured: true,
     securityGroupRules: [
-      ...(template.access.securityGroupRules ?? []).map((r) => ({ ...r, priority: r.priority ?? 1 })),
+      ...(template.access.securityGroupRules ?? []).map((r) => compileSecurityGroupRule(r, true)),
       ...template.hosts.flatMap((host) =>
         (host.portGroupRefs ?? []).flatMap((ref) => {
           const group = template.access.portGroups.find((c) => c.key === ref);
@@ -151,7 +183,7 @@ export function compileScenarioTemplateSpec(template: ScenarioTemplateSpec): Com
         }),
       ),
     ],
-    aclRules: (template.access.aclRules ?? []).map((r) => ({ ...r, priority: r.priority ?? 1 })),
+    aclRules: (template.access.aclRules ?? []).map(compileAclRule),
     bootstrapScripts,
     runtimeSelections: { imagePolicies, instanceTypePolicies },
   };

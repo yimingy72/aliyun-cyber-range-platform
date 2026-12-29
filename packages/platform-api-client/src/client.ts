@@ -85,17 +85,49 @@ type RequestInitOptions = {
 
 const seg = (id: string) => encodeURIComponent(id);
 
+const BILLING_DATE_KEYS = ['startAt', 'endAt'] as const;
+const BILLING_WINDOW_KEYS = ['startAt', 'endAt', 'page', 'pageSize'] as const;
+const BILLING_GROUP_KEYS = ['startAt', 'endAt', 'page', 'pageSize', 'userId'] as const;
+const BILLING_ENTRIES_KEYS = ['startAt', 'endAt', 'page', 'pageSize', 'userId', 'view', 'groupBy', 'billStatus'] as const;
+const BILLING_OMIT_FALSY_KEYS = ['startAt', 'endAt', 'userId', 'view', 'groupBy', 'billStatus'] as const;
+
 function withQuery(path: string, params?: Record<string, QueryValue>): string {
   if (!params) return path;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined) continue;
-    if (typeof value === 'string' && value.length === 0) continue;
     query.set(key, String(value));
   }
   const search = query.toString();
   return search ? `${path}?${search}` : path;
 }
+
+function pickQuery<T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+  omitFalsy: readonly string[] = [],
+): Record<string, QueryValue> | undefined {
+  if (!input) return undefined;
+  const falsySet = omitFalsy.length > 0 ? new Set(omitFalsy) : null;
+  const params: Record<string, QueryValue> = {};
+  for (const key of keys) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (falsySet?.has(key) && !value) continue;
+    params[key] = value as QueryValue;
+  }
+  return params;
+}
+
+const pickTruthyQuery = <T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+) => pickQuery(input, keys, keys);
+
+const pickBillingQuery = <T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+) => pickQuery(input, keys, BILLING_OMIT_FALSY_KEYS);
 
 export class PlatformApiError extends Error {
   constructor(
@@ -131,7 +163,7 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   listAcrImageCatalog(filters: { page?: number; pageSize?: 20 | 50 | 100; search?: string } = {}) {
-    return this.get<AcrImageCatalog>('/admin/image-catalog/acr', filters);
+    return this.get<AcrImageCatalog>('/admin/image-catalog/acr', pickQuery(filters, ['page', 'pageSize', 'search'], ['search']));
   }
 
   syncAcrImageCatalog() {
@@ -147,7 +179,7 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   listResourceAlerts(status?: ResourceAlertStatus) {
-    return this.get<ResourceAlert[]>('/admin/resource-alerts', { status });
+    return this.get<ResourceAlert[]>('/admin/resource-alerts', { status: status || undefined });
   }
 
   previewResourceReclaim(alertId: string) {
@@ -270,7 +302,7 @@ export class PlatformApiClient implements PlatformApiClientLike {
   // ---- Range Instances ----
 
   listRangeInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
-    return this.get<RangeInstance[]>('/admin/ranges', { view, owner, source });
+    return this.get<RangeInstance[]>('/admin/ranges', { view, owner: owner || undefined, source: source || undefined });
   }
 
   getRangeInstance(id: string, options?: GetRangeInstanceOptions) {
@@ -392,7 +424,7 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   listSingleInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
-    return this.get<SingleInstanceListPayload>('/admin/instances', { view, owner, source });
+    return this.get<SingleInstanceListPayload>('/admin/instances', { view, owner: owner || undefined, source: source || undefined });
   }
 
   getSingleInstance(id: string) {
@@ -475,7 +507,7 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   listProvisionJobs(instanceMode?: InstanceMode) {
-    return this.get<ProvisionJob[]>('/admin/provision-jobs', { instanceMode });
+    return this.get<ProvisionJob[]>('/admin/provision-jobs', { instanceMode: instanceMode || undefined });
   }
 
   getProvisionJob(id: string, options?: { includeEvidence?: boolean; includeCloudEvents?: boolean; cloudResourceIds?: string[] }) {
@@ -551,41 +583,41 @@ export class PlatformApiClient implements PlatformApiClientLike {
   // ---- Teaching ----
 
   listTeachingClasses(query?: TeachingListQuery & { status?: string }) {
-    return this.get<unknown>('/admin/teaching/classes', query);
+    return this.get<unknown>('/admin/teaching/classes', pickTruthyQuery(query, ['search', 'status', 'page', 'pageSize']));
   }
 
   listTeachingLearners(query?: TeachingListQuery & { classId?: string; status?: string }) {
-    return this.get<unknown>('/admin/teaching/learners', query);
+    return this.get<unknown>('/admin/teaching/learners', pickTruthyQuery(query, ['classId', 'search', 'status', 'page', 'pageSize']));
   }
 
   listTeachingQuestions(query?: TeachingListQuery & { type?: string; visibility?: string }) {
-    return this.get<unknown>('/admin/teaching/theory/questions', query);
+    return this.get<unknown>('/admin/teaching/theory/questions', pickTruthyQuery(query, ['search', 'type', 'visibility', 'page', 'pageSize']));
   }
 
   listTeachingPapers(query?: TeachingListQuery & { visibility?: string }) {
-    return this.get<unknown>('/admin/teaching/theory/papers', query);
+    return this.get<unknown>('/admin/teaching/theory/papers', pickTruthyQuery(query, ['search', 'visibility', 'page', 'pageSize']));
   }
 
   listTeachingTasks(query?: TeachingListQuery & { classId?: string; kind?: string }) {
-    return this.get<unknown>('/admin/teaching/theory/tasks', query);
+    return this.get<unknown>('/admin/teaching/theory/tasks', pickTruthyQuery(query, ['classId', 'search', 'kind', 'page', 'pageSize']));
   }
 
   listTeachingInstances(mode: 'single' | 'range', query?: TeachingListQuery & { classId?: string }) {
-    return this.get<unknown>(`/admin/teaching/instances/${mode}`, query);
+    return this.get<unknown>(`/admin/teaching/instances/${mode}`, pickTruthyQuery(query, ['classId', 'search', 'page', 'pageSize']));
   }
 
   // ---- Billing ----
 
   getBillingSummary(input: BillingWindowInput = {}) {
-    return this.get<BillingSummary>('/admin/billing/summary', input);
+    return this.get<BillingSummary>('/admin/billing/summary', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   listBillingEntries(input: BillingEntriesInput = {}) {
-    return this.get<Record<string, unknown>>('/admin/billing/entries', input);
+    return this.get<Record<string, unknown>>('/admin/billing/entries', pickBillingQuery(input, BILLING_ENTRIES_KEYS));
   }
 
   getBillingEntryDetail(entryId: string, input: BillingDateRange = {}) {
-    return this.get<Record<string, unknown>>(`/admin/billing/entries/${seg(entryId)}`, input);
+    return this.get<Record<string, unknown>>(`/admin/billing/entries/${seg(entryId)}`, pickBillingQuery(input, BILLING_DATE_KEYS));
   }
 
   diagnoseBillingMonth(input: { billingCycle: string; ledgerIds: string[] }) {
@@ -596,31 +628,31 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   listBillingUsers(input: BillingWindowInput = {}) {
-    return this.get<PaginatedResult<BillingUserSummary>>('/admin/billing/users', input);
+    return this.get<PaginatedResult<BillingUserSummary>>('/admin/billing/users', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   getBillingUserSummary(userId: string, input: BillingWindowInput = {}) {
-    return this.get<BillingUserSummary>(`/admin/billing/users/${seg(userId)}`, input);
+    return this.get<BillingUserSummary>(`/admin/billing/users/${seg(userId)}`, pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   listBillingUserGroups(input: BillingGroupInput = {}) {
-    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/user-groups', input);
+    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/user-groups', pickBillingQuery(input, BILLING_GROUP_KEYS));
   }
 
   listBillingPlatformGroups(input: BillingWindowInput = {}) {
-    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/platform/groups', input);
+    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/platform/groups', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   listBillingUserItems(userId: string, input: BillingWindowInput = {}) {
-    return this.get<BillingLineItem[]>(`/admin/billing/users/${seg(userId)}/items`, input);
+    return this.get<BillingLineItem[]>(`/admin/billing/users/${seg(userId)}/items`, pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   listBillingPlatformItems(input: BillingWindowInput = {}) {
-    return this.get<BillingLineItem[]>('/admin/billing/platform/items', input);
+    return this.get<BillingLineItem[]>('/admin/billing/platform/items', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   listBillingAnomalies(input: BillingWindowInput = {}) {
-    return this.get<BillingAnomaly[]>('/admin/billing/anomalies', input);
+    return this.get<BillingAnomaly[]>('/admin/billing/anomalies', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
   syncBilling(input: BillingDateRange = {}) {
@@ -644,15 +676,15 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
 
   exportPlatformBillingCsv(input: BillingDateRange = {}) {
-    return this.requestText(withQuery('/admin/billing/export/platform.csv', input));
+    return this.requestText(withQuery('/admin/billing/export/platform.csv', pickBillingQuery(input, BILLING_DATE_KEYS)));
   }
 
   exportBillingUsersCsv(input: BillingDateRange = {}) {
-    return this.requestText(withQuery('/admin/billing/export/users.csv', input));
+    return this.requestText(withQuery('/admin/billing/export/users.csv', pickBillingQuery(input, BILLING_DATE_KEYS)));
   }
 
   exportBillingUserItemsCsv(userId: string, input: BillingDateRange = {}) {
-    return this.requestText(withQuery(`/admin/billing/export/users/${seg(userId)}.csv`, input));
+    return this.requestText(withQuery(`/admin/billing/export/users/${seg(userId)}.csv`, pickBillingQuery(input, BILLING_DATE_KEYS)));
   }
 
   // ---- HTTP Transport Helpers ----
