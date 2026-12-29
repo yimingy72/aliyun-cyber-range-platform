@@ -5,10 +5,7 @@ import type { OpenStackContainerCleanupHook } from '../admin/resource-alert-recl
 import { createOpenStackClient } from '../admin/openstack-account-client';
 import { resolveContainerLeaseQuota } from '../admin/openstack-billing-estimator';
 import { PlatformPortMappingService } from '../admin/platform-port-mapping.service';
-import {
-  getCurrentCloudWorkspaceScope,
-  runInSystemCloudWorkspaceScope,
-} from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
 import type {
@@ -63,9 +60,79 @@ export type PersistedContainerHostLease = {
   updatedAt: Date;
 };
 
+const asObj = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const readNonEmpty = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+const singleLeaseKind = (mode: ManagedContainerDeployment['deploymentMode']): 'single_isolated' | 'single_dedicated_fallback' =>
+  mode === 'single_dedicated_fallback' ? 'single_dedicated_fallback' : 'single_isolated';
+
+function normalizeLeaseRow<T extends { deploymentDetails: unknown; externalAccess: unknown }>(row: T) {
+  return { ...row, deploymentDetails: asObj(row.deploymentDetails), externalAccess: asObj(row.externalAccess) };
+}
+
+function buildSingleDeploymentDetails(
+  container: ManagedContainerDeployment,
+  ownerUsername?: string,
+  stateHistory?: Array<{ state: string; at: string }>,
+): Record<string, unknown> {
+  const storageQuotaGb = container.spec.storageQuotaGb ?? container.spec.diskQuotaGb ?? 10;
+  return {
+    containerId: container.containerId,
+    displayName: container.spec.name,
+    containerName: container.containerName,
+    nodeKey: container.nodeKey,
+    zoneKey: container.zoneKey,
+    dockerNetworkName: container.dockerNetworkName,
+    dockerNetworkId: container.dockerNetworkId,
+    image: container.spec.image,
+    cpuLimit: container.spec.cpuLimit ?? 1,
+    memoryLimitMb: container.spec.memoryLimitMb ?? 512,
+    storageQuotaGb,
+    ...(ownerUsername ? { ownerUsername } : {}),
+    allocatedProxyPort: container.allocatedProxyPort ?? null,
+    allocatedTcpForwardPort: container.allocatedTcpForwardPort ?? null,
+    status: container.status,
+    ...(stateHistory ? { stateHistory } : {}),
+  };
+}
+
 @Injectable()
 export class ContainerHostPoolPersistenceService implements OpenStackContainerCleanupHook, OnApplicationBootstrap {
   private readonly logger = new Logger(ContainerHostPoolPersistenceService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly poolService?: ContainerHostPoolService,
+    @Optional() private readonly portMappings?: PlatformPortMappingService,
+  ) {
+    if (this.poolService && typeof this.poolService.setHostLifecycleObserver === 'function') {
+      this.poolService.setHostLifecycleObserver({
+        onHostProvisioning: (host, wsId) =>
+          this.withObserverScope(wsId, (id) =>
+            this.upsertHostNode(id, host, { stateOverride: 'provisioning', roleOverride: host.role ?? host.state }),
+          ),
+        onHostReady: (host, wsId) =>
+          this.withObserverScope(wsId, (id) =>
+            this.upsertHostNode(id, host, { stateOverride: 'ready', roleOverride: host.role ?? host.state }),
+          ),
+        onHostProvisionFailed: (host, info, wsId) =>
+          this.withObserverScope(wsId, async (id) => {
+            if (info.cleanedUp) await this.markHostDestroyed(id, host.hostKey);
+            else await this.upsertHostNode(id, { ...host, healthy: false }, { stateOverride: 'failed', roleOverride: host.role ?? host.state });
+          }),
+        onHostUpdated: (host, wsId) =>
+          this.withObserverScope(wsId, (id) =>
+            this.upsertHostNode(id, host, {
+              stateOverride: host.state === 'destroyed' ? 'destroyed' : 'ready',
+              roleOverride: host.role ?? host.state,
+            }),
+          ),
+        onHostDestroyed: (hostKey, wsId) => this.withObserverScope(wsId, (id) => this.markHostDestroyed(id, hostKey)),
+      });
+    }
+  }
 
   onApplicationBootstrap(): void {
     if (process.env.NODE_ENV === 'test' || !this.poolService || typeof this.prisma?.containerHostPoolNode?.findMany !== 'function') {
@@ -76,99 +143,23 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         where: { state: { not: 'destroyed' } },
         orderBy: [{ createdAt: 'asc' }],
       });
-      for (const row of hostRows) {
-        if (typeof this.poolService!.reserveHostKey === 'function') {
-          this.poolService!.reserveHostKey(row.hostKey, row.cloudWorkspaceId);
-        }
-        if (row.state === 'provisioning' || row.state === 'failed' || !row.healthy || !row.dockerEndpoint) {
-          continue;
-        }
-        this.hydratePersistedRowIntoPool(row);
-      }
+      this.hydrateHostRows(hostRows);
       await this.hydrateActiveLeasesIntoPool();
     }).catch((err) => {
-      this.logger.warn(
-        `Startup container host/lease hydration skipped: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      this.logger.warn(`Startup container host/lease hydration skipped: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
 
-  constructor(
-    private readonly prisma: PrismaService,
-    @Optional() private readonly poolService?: ContainerHostPoolService,
-    @Optional() private readonly portMappings?: PlatformPortMappingService,
-  ) {
-    if (this.poolService && typeof this.poolService.setHostLifecycleObserver === 'function') {
-      this.poolService.setHostLifecycleObserver({
-        onHostProvisioning: async (host, cloudWorkspaceId) => {
-          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
-          if (!wsId) return;
-          await this.runInScopedPersistence(wsId, () =>
-            this.upsertHostNode(wsId, host, {
-              stateOverride: 'provisioning',
-              roleOverride: host.role ?? host.state,
-            }),
-          );
-        },
-        onHostReady: async (host, cloudWorkspaceId) => {
-          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
-          if (!wsId) return;
-          await this.runInScopedPersistence(wsId, () =>
-            this.upsertHostNode(wsId, host, {
-              stateOverride: 'ready',
-              roleOverride: host.role ?? host.state,
-            }),
-          );
-        },
-        onHostProvisionFailed: async (host, info, cloudWorkspaceId) => {
-          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
-          if (!wsId) return;
-          await this.runInScopedPersistence(wsId, async () => {
-            if (info.cleanedUp) {
-              await this.markHostDestroyed(wsId, host.hostKey);
-            } else {
-              await this.upsertHostNode(
-                wsId,
-                { ...host, healthy: false },
-                { stateOverride: 'failed', roleOverride: host.role ?? host.state },
-              );
-            }
-          });
-        },
-        onHostUpdated: async (host, cloudWorkspaceId) => {
-          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
-          if (!wsId) return;
-          await this.runInScopedPersistence(wsId, () =>
-            this.upsertHostNode(wsId, host, {
-              stateOverride: host.state === 'destroyed' ? 'destroyed' : 'ready',
-              roleOverride: host.role ?? host.state,
-            }),
-          );
-        },
-        onHostDestroyed: async (hostKey, cloudWorkspaceId) => {
-          const wsId = this.resolveObserverWorkspaceId(cloudWorkspaceId);
-          if (!wsId) return;
-          await this.runInScopedPersistence(wsId, () => this.markHostDestroyed(wsId, hostKey));
-        },
-      });
-    }
-  }
-
-  private resolveObserverWorkspaceId(explicitWorkspaceId?: string): string | null {
-    if (explicitWorkspaceId?.trim()) return explicitWorkspaceId.trim();
+  private async withObserverScope(explicitWorkspaceId: string | undefined, fn: (wsId: string) => Promise<unknown>): Promise<void> {
     const scope = getCurrentCloudWorkspaceScope();
-    if (scope && !('system' in scope) && scope.cloudWorkspaceId) {
-      return scope.cloudWorkspaceId;
+    const wsId =
+      explicitWorkspaceId?.trim() || (scope && !('system' in scope) && scope.cloudWorkspaceId ? scope.cloudWorkspaceId : null);
+    if (!wsId) return;
+    if (scope && ('system' in scope || scope.cloudWorkspaceId === wsId)) {
+      await fn(wsId);
+      return;
     }
-    return null;
-  }
-
-  private async runInScopedPersistence<T>(cloudWorkspaceId: string, fn: () => Promise<T>): Promise<T> {
-    const scope = getCurrentCloudWorkspaceScope();
-    if (scope && ('system' in scope || scope.cloudWorkspaceId === cloudWorkspaceId)) {
-      return fn();
-    }
-    return runInSystemCloudWorkspaceScope(fn);
+    await runInSystemCloudWorkspaceScope(() => fn(wsId));
   }
 
   async upsertHostNode(
@@ -176,66 +167,37 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     host: ContainerHostRecord,
     options?: { stateOverride?: string; roleOverride?: string },
   ): Promise<PersistedContainerHostNode> {
-    const attachedPortIds = Object.values(host.attachedZonePorts ?? {}).map((z) => z.portId);
-    const allocatedPortsJson = {
-      proxyPorts: host.allocatedProxyPorts ?? {},
-      tcpForwardPorts: host.allocatedTcpForwardPorts ?? {},
-      activeSingleContainerIds: host.activeSingleContainerIds ?? [],
-      ...(host.registryPullHost ? { registryPullHost: host.registryPullHost } : {}),
-      ...(host.registryProject ? { registryProject: host.registryProject } : {}),
-    } as Prisma.InputJsonValue;
-    const resolvedRole = options?.roleOverride ?? host.role ?? host.state;
-    const resolvedState = options?.stateOverride ?? host.state;
+    const sharedFields = {
+      poolId: host.poolId,
+      novaServerId: host.instanceId,
+      managementPortId: host.managementPortId || null,
+      managementIp: host.managementIp,
+      managementFloatingIp: host.managementFloatingIp ?? null,
+      dockerEndpoint: host.dockerEndpoint,
+      availabilityZone: host.availabilityZone,
+      role: options?.roleOverride ?? host.role ?? host.state,
+      usernsRemapEnabled: host.usernsRemapEnabled,
+      state: options?.stateOverride ?? host.state,
+      attachedPortIds: Object.values(host.attachedZonePorts ?? {}).map((z) => z.portId),
+      attachedZonesJson: (host.attachedZonePorts ?? {}) as unknown as Prisma.InputJsonValue,
+      allocatedPortsJson: {
+        proxyPorts: host.allocatedProxyPorts ?? {},
+        tcpForwardPorts: host.allocatedTcpForwardPorts ?? {},
+        activeSingleContainerIds: host.activeSingleContainerIds ?? [],
+        ...(host.registryPullHost ? { registryPullHost: host.registryPullHost } : {}),
+        ...(host.registryProject ? { registryProject: host.registryProject } : {}),
+      } as Prisma.InputJsonValue,
+      leasedRangeInstanceId: host.leasedRangeInstanceId ?? null,
+      leasedSingleInstanceId: host.leasedSingleInstanceId ?? null,
+      healthy: host.healthy,
+      lastHeartbeatAt: new Date(),
+      lastUsedAt: new Date(host.lastUsedAt || Date.now()),
+    };
 
     const row = await this.prisma.containerHostPoolNode.upsert({
-      where: {
-        cloudWorkspaceId_hostKey: {
-          cloudWorkspaceId,
-          hostKey: host.hostKey,
-        },
-      },
-      create: {
-        cloudWorkspaceId,
-        hostKey: host.hostKey,
-        poolId: host.poolId,
-        novaServerId: host.instanceId,
-        managementPortId: host.managementPortId || null,
-        managementIp: host.managementIp,
-        managementFloatingIp: host.managementFloatingIp ?? null,
-        dockerEndpoint: host.dockerEndpoint,
-        availabilityZone: host.availabilityZone,
-        role: resolvedRole,
-        usernsRemapEnabled: host.usernsRemapEnabled,
-        state: resolvedState,
-        attachedPortIds,
-        attachedZonesJson: (host.attachedZonePorts ?? {}) as unknown as Prisma.InputJsonValue,
-        allocatedPortsJson,
-        leasedRangeInstanceId: host.leasedRangeInstanceId ?? null,
-        leasedSingleInstanceId: host.leasedSingleInstanceId ?? null,
-        healthy: host.healthy,
-        lastHeartbeatAt: new Date(),
-        lastUsedAt: new Date(host.lastUsedAt || Date.now()),
-      },
-      update: {
-        poolId: host.poolId,
-        novaServerId: host.instanceId,
-        managementPortId: host.managementPortId || null,
-        managementIp: host.managementIp,
-        managementFloatingIp: host.managementFloatingIp ?? null,
-        dockerEndpoint: host.dockerEndpoint,
-        availabilityZone: host.availabilityZone,
-        role: resolvedRole,
-        usernsRemapEnabled: host.usernsRemapEnabled,
-        state: resolvedState,
-        attachedPortIds,
-        attachedZonesJson: (host.attachedZonePorts ?? {}) as unknown as Prisma.InputJsonValue,
-        allocatedPortsJson,
-        leasedRangeInstanceId: host.leasedRangeInstanceId ?? null,
-        leasedSingleInstanceId: host.leasedSingleInstanceId ?? null,
-        healthy: host.healthy,
-        lastHeartbeatAt: new Date(),
-        lastUsedAt: new Date(host.lastUsedAt || Date.now()),
-      },
+      where: { cloudWorkspaceId_hostKey: { cloudWorkspaceId, hostKey: host.hostKey } },
+      create: { cloudWorkspaceId, hostKey: host.hostKey, ...sharedFields },
+      update: sharedFields,
     });
     return row as PersistedContainerHostNode;
   }
@@ -253,39 +215,20 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     });
   }
 
-  async listHostNodes(
-    cloudWorkspaceId: string,
-    poolId?: string,
-  ): Promise<PersistedContainerHostNode[]> {
+  async listHostNodes(cloudWorkspaceId: string, poolId?: string): Promise<PersistedContainerHostNode[]> {
     const rows = await this.prisma.containerHostPoolNode.findMany({
-      where: {
-        cloudWorkspaceId,
-        ...(poolId ? { poolId } : {}),
-        state: { not: 'destroyed' },
-      },
+      where: { cloudWorkspaceId, ...(poolId ? { poolId } : {}), state: { not: 'destroyed' } },
       orderBy: [{ createdAt: 'asc' }],
     });
     return rows as PersistedContainerHostNode[];
   }
 
-  private mapPersistedStateToPoolState(
-    persistedState: string,
-    persistedRole: string,
-  ): ContainerHostRecord['state'] {
+  private mapPersistedStateToPoolState(persistedState: string, persistedRole: string): ContainerHostRecord['state'] {
     if (persistedState === 'ready') {
-      if (
-        persistedRole === 'shared_single' ||
-        persistedRole === 'leased_range' ||
-        persistedRole === 'leased_dedicated_single' ||
-        persistedRole === 'warm' ||
-        persistedRole === 'draining'
-      ) {
-        return persistedRole;
+      if (['shared_single', 'leased_range', 'leased_dedicated_single', 'warm', 'draining'].includes(persistedRole)) {
+        return persistedRole as ContainerHostRecord['state'];
       }
-      if (persistedRole === 'dedicated') {
-        return 'leased_dedicated_single';
-      }
-      return 'warm';
+      return persistedRole === 'dedicated' ? 'leased_dedicated_single' : 'warm';
     }
     return (persistedState as ContainerHostRecord['state']) || 'warm';
   }
@@ -314,26 +257,24 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     if (!this.poolService || !row.dockerEndpoint) return false;
     const rowWorkspaceId = row.cloudWorkspaceId?.trim() || undefined;
     if (this.poolService.getHost(row.hostKey, rowWorkspaceId)) return true;
-    const allocated = (row.allocatedPortsJson && typeof row.allocatedPortsJson === 'object'
-      ? (row.allocatedPortsJson as Record<string, unknown>)
-      : {}) as {
+
+    const allocated = asObj(row.allocatedPortsJson) as {
       proxyPorts?: Record<string, number>;
       tcpForwardPorts?: Record<string, number>;
       activeSingleContainerIds?: string[];
       registryPullHost?: string;
       registryProject?: string;
     };
+    const registryPullHost = readNonEmpty(allocated.registryPullHost);
+    const registryProject = readNonEmpty(allocated.registryProject);
+
     this.poolService.registerHost({
       hostKey: row.hostKey,
       instanceId: row.novaServerId,
       poolId: row.poolId,
       ...(row.cloudWorkspaceId ? { cloudWorkspaceId: row.cloudWorkspaceId } : {}),
-      ...(typeof allocated.registryPullHost === 'string' && allocated.registryPullHost.trim()
-        ? { registryPullHost: allocated.registryPullHost.trim() }
-        : {}),
-      ...(typeof allocated.registryProject === 'string' && allocated.registryProject.trim()
-        ? { registryProject: allocated.registryProject.trim() }
-        : {}),
+      ...(registryPullHost ? { registryPullHost } : {}),
+      ...(registryProject ? { registryProject } : {}),
       managementPortId: row.managementPortId ?? '',
       managementIp: row.managementIp,
       managementFloatingIp: row.managementFloatingIp ?? null,
@@ -347,9 +288,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       activeSingleContainerIds: Array.isArray(allocated.activeSingleContainerIds) ? allocated.activeSingleContainerIds : [],
       allocatedProxyPorts: allocated.proxyPorts ?? {},
       allocatedTcpForwardPorts: allocated.tcpForwardPorts ?? {},
-      attachedZonePorts: (row.attachedZonesJson && typeof row.attachedZonesJson === 'object' && !Array.isArray(row.attachedZonesJson)
-        ? (row.attachedZonesJson as unknown as ContainerHostRecord['attachedZonePorts'])
-        : {}),
+      attachedZonePorts: asObj(row.attachedZonesJson) as unknown as ContainerHostRecord['attachedZonePorts'],
       createdAt: row.createdAt.toISOString(),
       lastUsedAt: row.lastUsedAt.toISOString(),
       healthy: row.healthy,
@@ -357,72 +296,54 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     return true;
   }
 
+  private hydrateHostRows(
+    rows: Array<Parameters<ContainerHostPoolPersistenceService['hydratePersistedRowIntoPool']>[0]>,
+    fallbackWorkspaceId?: string,
+  ): number {
+    let hydrated = 0;
+    for (const row of rows) {
+      // Always reserve hostKey sequence for non-destroyed rows (including failed/provisioning) so restarts never collide.
+      this.poolService?.reserveHostKey?.(row.hostKey, fallbackWorkspaceId ?? row.cloudWorkspaceId ?? undefined);
+      if (row.state === 'provisioning' || row.state === 'failed' || !row.healthy || !row.dockerEndpoint) continue;
+      if (this.hydratePersistedRowIntoPool(row)) hydrated += 1;
+    }
+    return hydrated;
+  }
+
   async hydrateWorkspaceHostsIntoPool(cloudWorkspaceId: string, poolId?: string): Promise<number> {
     if (!this.poolService || typeof this.prisma.containerHostPoolNode?.findMany !== 'function') return 0;
     const rows = await this.prisma.containerHostPoolNode.findMany({
-      where: {
-        cloudWorkspaceId,
-        ...(poolId ? { poolId } : {}),
-        state: { not: 'destroyed' },
-      },
+      where: { cloudWorkspaceId, ...(poolId ? { poolId } : {}), state: { not: 'destroyed' } },
       orderBy: [{ createdAt: 'asc' }],
     });
-    let hydrated = 0;
-    for (const row of rows) {
-      // Always reserve hostKey sequence for non-destroyed rows (including failed/provisioning) so restarts never overwrite uncleaned novaServerId rows.
-      if (typeof this.poolService.reserveHostKey === 'function') {
-        this.poolService.reserveHostKey(row.hostKey, cloudWorkspaceId);
-      }
-      if (row.state === 'provisioning' || row.state === 'failed' || !row.healthy || !row.dockerEndpoint) {
-        continue;
-      }
-      if (this.hydratePersistedRowIntoPool(row)) {
-        hydrated += 1;
-      }
-    }
+    const hydrated = this.hydrateHostRows(rows, cloudWorkspaceId);
     await this.hydrateActiveLeasesIntoPool(cloudWorkspaceId).catch(() => 0);
     return hydrated;
   }
 
-  private buildDeploymentFromLeaseRow(
-    lease: {
-      instanceId: string;
-      ownerUserId: string | null;
-      hostKey: string;
-      leaseKind: string;
-      status: string;
-      deploymentDetails: Record<string, unknown>;
-      externalAccess?: Record<string, unknown>;
-    },
-  ): ManagedContainerDeployment | null {
+  private buildDeploymentFromLeaseRow(lease: {
+    instanceId: string;
+    ownerUserId: string | null;
+    hostKey: string;
+    leaseKind: string;
+    status: string;
+    deploymentDetails: Record<string, unknown>;
+    externalAccess?: Record<string, unknown>;
+  }): ManagedContainerDeployment | null {
     const details = lease.deploymentDetails ?? {};
-    const containerId = typeof details.containerId === 'string' ? details.containerId.trim() : '';
+    const containerId = readNonEmpty(details.containerId);
     if (!containerId) return null;
-    const nodeKey = typeof details.nodeKey === 'string' && details.nodeKey.trim() ? details.nodeKey.trim() : 'main';
-    const zoneKey = typeof details.zoneKey === 'string' && details.zoneKey.trim() ? details.zoneKey.trim() : 'single';
-    const image = typeof details.image === 'string' && details.image.trim() ? details.image.trim() : '';
-    const displayName =
-      typeof details.displayName === 'string' && details.displayName.trim() ? details.displayName.trim() : nodeKey;
-    const containerName =
-      typeof details.containerName === 'string' && details.containerName.trim()
-        ? details.containerName.trim()
-        : `cr-${lease.instanceId}-${nodeKey}`;
-    const dockerNetworkName =
-      typeof details.dockerNetworkName === 'string' && details.dockerNetworkName.trim()
-        ? details.dockerNetworkName.trim()
-        : `cr-net-${lease.instanceId}`;
-    const dockerNetworkId =
-      typeof details.dockerNetworkId === 'string' && details.dockerNetworkId.trim()
-        ? details.dockerNetworkId.trim()
-        : dockerNetworkName;
-    const ext = lease.externalAccess && typeof lease.externalAccess === 'object' ? lease.externalAccess : {};
-    const extContainerPort =
-      typeof (ext as { containerPort?: unknown }).containerPort === 'number'
-        ? (ext as { containerPort: number }).containerPort
-        : undefined;
-    const extProtocol =
-      (ext as { protocol?: unknown }).protocol === 'udp' ? ('udp' as const) : ('tcp' as const);
-    const extMode = (ext as { mode?: unknown }).mode;
+    const nodeKey = readNonEmpty(details.nodeKey) || 'main';
+    const zoneKey = readNonEmpty(details.zoneKey) || 'single';
+    const image = readNonEmpty(details.image);
+    const displayName = readNonEmpty(details.displayName) || nodeKey;
+    const containerName = readNonEmpty(details.containerName) || `cr-${lease.instanceId}-${nodeKey}`;
+    const dockerNetworkName = readNonEmpty(details.dockerNetworkName) || `cr-net-${lease.instanceId}`;
+    const dockerNetworkId = readNonEmpty(details.dockerNetworkId) || dockerNetworkName;
+    const ext = asObj(lease.externalAccess);
+    const extContainerPort = typeof ext.containerPort === 'number' ? ext.containerPort : undefined;
+    const extProtocol = ext.protocol === 'udp' ? ('udp' as const) : ('tcp' as const);
+    const extMode = ext.mode;
 
     return {
       deploymentMode:
@@ -440,11 +361,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       containerName,
       dockerNetworkName,
       dockerNetworkId,
-      ...(typeof details.fixedIp === 'string' && details.fixedIp.trim() ? { fixedIp: details.fixedIp.trim() } : {}),
+      ...(readNonEmpty(details.fixedIp) ? { fixedIp: readNonEmpty(details.fixedIp) } : {}),
       ...(typeof details.allocatedProxyPort === 'number' ? { allocatedProxyPort: details.allocatedProxyPort } : {}),
-      ...(typeof details.allocatedTcpForwardPort === 'number'
-        ? { allocatedTcpForwardPort: details.allocatedTcpForwardPort }
-        : {}),
+      ...(typeof details.allocatedTcpForwardPort === 'number' ? { allocatedTcpForwardPort: details.allocatedTcpForwardPort } : {}),
       spec: {
         nodeKey,
         name: displayName,
@@ -459,10 +378,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
           ? {
               ports: [{ containerPort: extContainerPort, protocol: extProtocol }],
               publicAccess: {
-                mode:
-                  extMode === 'http_proxy' || extMode === 'tcp_port_forward'
-                    ? extMode
-                    : 'none',
+                mode: extMode === 'http_proxy' || extMode === 'tcp_port_forward' ? extMode : 'none',
                 containerPort: extContainerPort,
                 protocol: extProtocol,
               },
@@ -484,42 +400,35 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     externalAccess: Record<string, unknown>;
   }): Promise<boolean> {
     if (!this.poolService || !lease.hostKey || lease.hostKey === 'pending') return false;
-    const hostHydrated = await this.hydrateHostIntoPool(lease.hostKey, lease.cloudWorkspaceId);
-    if (!hostHydrated) return false;
+    if (!(await this.hydrateHostIntoPool(lease.hostKey, lease.cloudWorkspaceId))) return false;
 
     if (lease.leaseKind === 'range_hybrid') {
       if (typeof this.poolService.hydrateRangeLease !== 'function') return false;
       const details = lease.deploymentDetails ?? {};
       const host = this.poolService.getHost(lease.hostKey, lease.cloudWorkspaceId);
-      const rawDeployments = Array.isArray(details.deployments)
-        ? (details.deployments as Array<Record<string, unknown>>)
-        : [];
       const deployments: ManagedContainerDeployment[] = [];
-      for (const item of rawDeployments) {
+      for (const item of Array.isArray(details.deployments) ? (details.deployments as Array<Record<string, unknown>>) : []) {
         const dep = this.buildDeploymentFromLeaseRow({
           instanceId: lease.instanceId,
           ownerUserId: lease.ownerUserId,
-          hostKey: typeof item.hostKey === 'string' && item.hostKey.trim() ? item.hostKey.trim() : lease.hostKey,
+          hostKey: readNonEmpty(item.hostKey) || lease.hostKey,
           leaseKind: 'range_hybrid',
           status: typeof item.status === 'string' ? item.status : lease.status,
           deploymentDetails: item,
         });
         if (dep) deployments.push(dep);
       }
-      const rawAttachedZones = Array.isArray(details.attachedZones)
-        ? (details.attachedZones as Array<Record<string, unknown>>)
-        : [];
+
       const hostAttachedByZone = host?.attachedZonePorts ?? {};
       const attachedZones: AttachedZoneHostInterface[] = [];
       const seenPortIds = new Set<string>();
-      for (const z of rawAttachedZones) {
+      for (const z of Array.isArray(details.attachedZones) ? (details.attachedZones as Array<Record<string, unknown>>) : []) {
         const zoneKey = typeof z.zoneKey === 'string' ? z.zoneKey : '';
         const portId = typeof z.portId === 'string' ? z.portId : '';
         if (!portId || seenPortIds.has(portId)) continue;
         seenPortIds.add(portId);
-        const fromHost = zoneKey ? hostAttachedByZone[zoneKey] : undefined;
         attachedZones.push(
-          fromHost ?? {
+          (zoneKey ? hostAttachedByZone[zoneKey] : undefined) ?? {
             zoneKey: zoneKey || 'default',
             networkId: typeof z.networkId === 'string' ? z.networkId : '',
             subnetId: typeof z.subnetId === 'string' ? z.subnetId : '',
@@ -559,78 +468,38 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   }
 
   async hydrateActiveLeasesIntoPool(cloudWorkspaceId?: string): Promise<number> {
-    if (!this.poolService || typeof this.prisma.containerHostLease?.findMany !== 'function') {
-      return 0;
-    }
+    if (!this.poolService || typeof this.prisma.containerHostLease?.findMany !== 'function') return 0;
     const rows = await this.prisma.containerHostLease.findMany({
-      where: {
-        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
-        status: { in: ['active', 'stopped'] },
-      },
+      where: { ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}), status: { in: ['active', 'stopped'] } },
       orderBy: [{ createdAt: 'asc' }],
     });
     let hydrated = 0;
     for (const row of rows) {
-      const ok = await this.hydrateLeaseRecordIntoPool({
-        cloudWorkspaceId: row.cloudWorkspaceId,
-        hostKey: row.hostKey,
-        leaseKind: row.leaseKind,
-        instanceId: row.instanceId,
-        ownerUserId: row.ownerUserId,
-        status: row.status,
-        deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-        externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-      });
-      if (ok) hydrated += 1;
+      if (await this.hydrateLeaseRecordIntoPool(normalizeLeaseRow(row))) hydrated += 1;
     }
     return hydrated;
   }
 
   async hydrateLeaseIntoPool(cloudWorkspaceId: string, instanceId: string): Promise<boolean> {
     if (!this.poolService) return false;
-    let rows: Array<{
+    let rows: Array<Parameters<typeof normalizeLeaseRow>[0] & {
       cloudWorkspaceId: string;
       hostKey: string;
       leaseKind: string;
       instanceId: string;
       ownerUserId: string | null;
       status: string;
-      deploymentDetails: unknown;
-      externalAccess: unknown;
     }> = [];
+    const where = { cloudWorkspaceId, instanceId, status: { in: ['active', 'stopped'] } };
     if (typeof this.prisma.containerHostLease?.findMany === 'function') {
-      rows = await this.prisma.containerHostLease.findMany({
-        where: {
-          cloudWorkspaceId,
-          instanceId,
-          status: { in: ['active', 'stopped'] },
-        },
-        orderBy: [{ createdAt: 'asc' }],
-      });
+      rows = await this.prisma.containerHostLease.findMany({ where, orderBy: [{ createdAt: 'asc' }] });
     } else if (typeof this.prisma.containerHostLease?.findFirst === 'function') {
-      const one = await this.prisma.containerHostLease.findFirst({
-        where: {
-          cloudWorkspaceId,
-          instanceId,
-          status: { in: ['active', 'stopped'] },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      const one = await this.prisma.containerHostLease.findFirst({ where, orderBy: { createdAt: 'desc' } });
       if (one) rows = [one];
     }
     let hydratedAny = false;
     for (const row of rows) {
-      const ok = await this.hydrateLeaseRecordIntoPool({
-        cloudWorkspaceId: row.cloudWorkspaceId,
-        hostKey: row.hostKey,
-        leaseKind: row.leaseKind,
-        instanceId: row.instanceId,
-        ownerUserId: row.ownerUserId,
-        status: row.status,
-        deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-        externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-      });
-      if (ok) hydratedAny = true;
+      if (await this.hydrateLeaseRecordIntoPool(normalizeLeaseRow(row))) hydratedAny = true;
     }
     return hydratedAny;
   }
@@ -640,15 +509,10 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     const wsId = cloudWorkspaceId?.trim() || undefined;
     if (this.poolService.getHost(hostKey, wsId)) return true;
     const row = await this.prisma.containerHostPoolNode.findFirst({
-      where: {
-        hostKey,
-        ...(wsId ? { cloudWorkspaceId: wsId } : {}),
-        state: { not: 'destroyed' },
-      },
+      where: { hostKey, ...(wsId ? { cloudWorkspaceId: wsId } : {}), state: { not: 'destroyed' } },
       orderBy: { updatedAt: 'desc' },
     });
-    if (!row) return false;
-    return this.hydratePersistedRowIntoPool(row);
+    return row ? this.hydratePersistedRowIntoPool(row) : false;
   }
 
   async recordLease(input: {
@@ -663,20 +527,15 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     billingStartAt?: Date;
   }): Promise<PersistedContainerHostLease> {
     const hostNode = await this.prisma.containerHostPoolNode.findFirst({
-      where: {
-        cloudWorkspaceId: input.cloudWorkspaceId,
-        hostKey: input.hostKey,
-      },
+      where: { cloudWorkspaceId: input.cloudWorkspaceId, hostKey: input.hostKey },
       select: { id: true },
     });
-
     const billingStartAt = input.billingStartAt ?? new Date();
-    const initialHistory = Array.isArray(input.deploymentDetails.stateHistory)
-      ? input.deploymentDetails.stateHistory
-      : [{ state: 'running', at: billingStartAt.toISOString() }];
     const enrichedDetails: Record<string, unknown> = {
       ...input.deploymentDetails,
-      stateHistory: initialHistory,
+      stateHistory: Array.isArray(input.deploymentDetails.stateHistory)
+        ? input.deploymentDetails.stateHistory
+        : [{ state: 'running', at: billingStartAt.toISOString() }],
     };
 
     const row = await this.prisma.containerHostLease.create({
@@ -707,12 +566,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       status: 'active',
       isNewLease: true,
     });
-
-    return {
-      ...row,
-      deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-    };
+    return normalizeLeaseRow(row);
   }
 
   async updateLeaseStatus(
@@ -725,27 +579,17 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     let matchingLeases: PersistedContainerHostLease[] = [];
     if (typeof this.prisma.containerHostLease?.findMany === 'function') {
       const rows = await this.prisma.containerHostLease.findMany({
-        where: {
-          cloudWorkspaceId,
-          instanceId,
-          status: { not: 'released' },
-        },
+        where: { cloudWorkspaceId, instanceId, status: { not: 'released' } },
         orderBy: { createdAt: 'desc' },
       });
-      matchingLeases = rows.map((row) => ({
-        ...row,
-        deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-        externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-      }));
+      matchingLeases = rows.map(normalizeLeaseRow);
     } else {
       const single = await this.findActiveLeaseByInstanceId(cloudWorkspaceId, instanceId);
       if (single) matchingLeases = [single];
     }
+
     const existing = matchingLeases[0] ?? null;
-    const mergedDetails: Record<string, unknown> = {
-      ...(existing?.deploymentDetails ?? {}),
-      ...(extra?.deploymentDetails ?? {}),
-    };
+    const mergedDetails: Record<string, unknown> = { ...(existing?.deploymentDetails ?? {}), ...(extra?.deploymentDetails ?? {}) };
     const priorHistory = Array.isArray(mergedDetails.stateHistory)
       ? [...(mergedDetails.stateHistory as Array<{ state: string; at: string }>)]
       : [];
@@ -757,8 +601,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
 
     if (status === 'active' || status === 'stopped') {
       const nextState = status === 'stopped' ? 'stopped' : 'running';
-      const last = priorHistory[priorHistory.length - 1];
-      if (!last || last.state !== nextState) {
+      if (priorHistory[priorHistory.length - 1]?.state !== nextState) {
         priorHistory.push({ state: nextState, at: now.toISOString() });
       }
       mergedDetails.stateHistory = priorHistory;
@@ -771,11 +614,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     }
 
     await this.prisma.containerHostLease.updateMany({
-      where: {
-        cloudWorkspaceId,
-        instanceId,
-        status: { not: 'released' },
-      },
+      where: { cloudWorkspaceId, instanceId, status: { not: 'released' } },
       data: {
         status,
         deploymentDetails: mergedDetails as Prisma.InputJsonValue,
@@ -786,29 +625,24 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
 
     if (status === 'released' || status === 'failed') {
       if (existing?.id) {
-        await this.portMappings
-          ?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', existing.id)
-          .catch(() => undefined);
+        await this.portMappings?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', existing.id).catch(() => undefined);
       }
-      await this.portMappings
-        ?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', instanceId)
-        .catch(() => undefined);
+      await this.portMappings?.releaseMappingsForResource(cloudWorkspaceId, 'single_container', instanceId).catch(() => undefined);
     }
 
     if (matchingLeases.length > 0 && !neverStarted && status !== 'creating' && status !== 'failed') {
       for (const leaseRow of matchingLeases) {
-        const perLeaseDetails: Record<string, unknown> = {
-          ...leaseRow.deploymentDetails,
-          ...(extra?.deploymentDetails ?? {}),
-          stateHistory: mergedDetails.stateHistory ?? leaseRow.deploymentDetails.stateHistory ?? [],
-        };
         await this.syncContainerBillingLedger(cloudWorkspaceId, {
           leaseId: leaseRow.id,
           instanceId: leaseRow.instanceId,
           ownerUserId: leaseRow.ownerUserId,
           hostKey: leaseRow.hostKey,
           leaseKind: leaseRow.leaseKind,
-          deploymentDetails: perLeaseDetails,
+          deploymentDetails: {
+            ...leaseRow.deploymentDetails,
+            ...(extra?.deploymentDetails ?? {}),
+            stateHistory: mergedDetails.stateHistory ?? leaseRow.deploymentDetails.stateHistory ?? [],
+          },
           billingStartAt: leaseRow.billingStartAt,
           billingEndAt: effectiveBillingEndAt ?? (status === 'released' ? now : leaseRow.billingEndAt),
           status,
@@ -817,115 +651,61 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     }
   }
 
+  private async resolveBillingRegionId(
+    cloudWorkspaceId: string,
+    rangeInstance: { singleInstanceConfig: unknown; resourceSummary: unknown } | null,
+    workspace: { activeCloudAccountContextId: string | null } | null,
+  ): Promise<string> {
+    const fromInstance =
+      readNonEmpty(asObj(rangeInstance?.singleInstanceConfig).regionId) ||
+      readNonEmpty(asObj(asObj(rangeInstance?.resourceSummary).executionContext).regionId);
+    if (fromInstance) return fromInstance;
+    if (workspace?.activeCloudAccountContextId && typeof this.prisma.cloudAccountContext?.findUnique === 'function') {
+      const active = await this.prisma.cloudAccountContext
+        .findUnique({ where: { id: workspace.activeCloudAccountContextId }, select: { regionId: true } })
+        .catch(() => null);
+      if (readNonEmpty(active?.regionId)) return readNonEmpty(active?.regionId);
+    }
+    if (typeof this.prisma.cloudAccountContext?.findFirst === 'function') {
+      const fallback = await this.prisma.cloudAccountContext
+        .findFirst({
+          where: { cloudWorkspaceId, provider: 'openstack', status: 'ready' },
+          orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
+          select: { regionId: true },
+        })
+        .catch(() => null);
+      if (readNonEmpty(fallback?.regionId)) return readNonEmpty(fallback?.regionId);
+    }
+    return 'RegionOne';
+  }
+
   private async syncContainerBillingLedger(
     cloudWorkspaceId: string,
     lease: {
-      leaseId: string;
-      instanceId: string;
-      ownerUserId: string | null;
-      hostKey: string;
-      leaseKind: string;
-      deploymentDetails: Record<string, unknown>;
-      billingStartAt: Date;
-      billingEndAt: Date | null;
-      status: string;
-      isNewLease?: boolean;
+      leaseId: string; instanceId: string; ownerUserId: string | null; hostKey: string; leaseKind: string;
+      deploymentDetails: Record<string, unknown>; billingStartAt: Date; billingEndAt: Date | null; status: string; isNewLease?: boolean;
     },
   ): Promise<void> {
     if (typeof this.prisma.billingLedgerResource?.findFirst !== 'function') return;
     try {
-      const workspace =
+      const [workspace, rangeInstance] = await Promise.all([
         typeof this.prisma.cloudWorkspace?.findUnique === 'function'
-          ? await this.prisma.cloudWorkspace.findUnique({
-              where: { id: cloudWorkspaceId },
-              select: { accountUid: true, activeCloudAccountContextId: true },
-            })
-          : null;
-      const cloudAccountUid = workspace?.accountUid ?? null;
-
-      const rangeInstance =
+          ? this.prisma.cloudWorkspace.findUnique({ where: { id: cloudWorkspaceId }, select: { accountUid: true, activeCloudAccountContextId: true } })
+          : null,
         typeof this.prisma.rangeInstance?.findUnique === 'function'
-          ? await this.prisma.rangeInstance
-              .findUnique({
-                where: { id: lease.instanceId },
-                select: {
-                  id: true,
-                  singleInstanceBatchId: true,
-                  singleInstanceConfig: true,
-                  resourceSummary: true,
-                },
-              })
-              .catch(() => null)
-          : null;
-
+          ? this.prisma.rangeInstance.findUnique({ where: { id: lease.instanceId }, select: { id: true, singleInstanceBatchId: true, singleInstanceConfig: true, resourceSummary: true } }).catch(() => null)
+          : null,
+      ]);
       const createJob =
         rangeInstance && typeof this.prisma.provisionJob?.findFirst === 'function'
-          ? await this.prisma.provisionJob
-              .findFirst({
-                where: {
-                  rangeInstanceId: rangeInstance.id,
-                  jobType: { in: ['create', 'retry'] },
-                },
-                orderBy: { createdAt: 'desc' },
-                select: { id: true },
-              })
-              .catch(() => null)
+          ? await this.prisma.provisionJob.findFirst({ where: { rangeInstanceId: rangeInstance.id, jobType: { in: ['create', 'retry'] } }, orderBy: { createdAt: 'desc' }, select: { id: true } }).catch(() => null)
           : null;
 
-      const singleCfg =
-        rangeInstance?.singleInstanceConfig &&
-        typeof rangeInstance.singleInstanceConfig === 'object' &&
-        !Array.isArray(rangeInstance.singleInstanceConfig)
-          ? (rangeInstance.singleInstanceConfig as Record<string, unknown>)
-          : null;
-      const summary =
-        rangeInstance?.resourceSummary &&
-        typeof rangeInstance.resourceSummary === 'object' &&
-        !Array.isArray(rangeInstance.resourceSummary)
-          ? (rangeInstance.resourceSummary as Record<string, unknown>)
-          : null;
-      const execCtx =
-        summary?.executionContext &&
-        typeof summary.executionContext === 'object' &&
-        !Array.isArray(summary.executionContext)
-          ? (summary.executionContext as Record<string, unknown>)
-          : null;
-
-      let resolvedRegionId =
-        (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) ||
-        (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
-        '';
-      if (!resolvedRegionId && workspace?.activeCloudAccountContextId && typeof this.prisma.cloudAccountContext?.findUnique === 'function') {
-        const activeCtx = await this.prisma.cloudAccountContext
-          .findUnique({
-            where: { id: workspace.activeCloudAccountContextId },
-            select: { regionId: true },
-          })
-          .catch(() => null);
-        if (activeCtx?.regionId?.trim()) {
-          resolvedRegionId = activeCtx.regionId.trim();
-        }
-      }
-      if (!resolvedRegionId && typeof this.prisma.cloudAccountContext?.findFirst === 'function') {
-        const fallbackCtx = await this.prisma.cloudAccountContext
-          .findFirst({
-            where: { cloudWorkspaceId, provider: 'openstack', status: 'ready' },
-            orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
-            select: { regionId: true },
-          })
-          .catch(() => null);
-        if (fallbackCtx?.regionId?.trim()) {
-          resolvedRegionId = fallbackCtx.regionId.trim();
-        }
-      }
-      const regionId = resolvedRegionId || 'RegionOne';
-      const resolvedRangeInstanceId =
-        rangeInstance?.id ?? (lease.leaseKind === 'range_hybrid' ? lease.instanceId : null);
+      const regionId = await this.resolveBillingRegionId(cloudWorkspaceId, rangeInstance, workspace);
+      const resolvedRangeInstanceId = rangeInstance?.id ?? (lease.leaseKind === 'range_hybrid' ? lease.instanceId : null);
       const resolvedSingleInstanceBatchId = rangeInstance?.singleInstanceBatchId ?? null;
       const resolvedSourceProvisionJobId = createJob?.id ?? null;
-
       const ledgerResourceId = `container:${lease.leaseId}`;
-      const legacyResourceId = `container:${lease.instanceId}`;
       const quota = resolveContainerLeaseQuota(lease.deploymentDetails);
       const tagsSnapshot = {
         PlatformResourceType: 'container_instance',
@@ -938,62 +718,35 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
         ContainerStatus: lease.status,
       } as Prisma.InputJsonValue;
 
-      let existing = await this.prisma.billingLedgerResource.findFirst({
-        where: {
-          cloudWorkspaceId,
-          cloudProvider: 'openstack',
-          cloudResourceType: 'container_instance',
-          cloudResourceId: ledgerResourceId,
-        },
-        select: { id: true },
-      });
-
-      // Backward-compat lookup ONLY when updating an already-live pre-migration non-range_hybrid lease.
-      if (!existing && !lease.isNewLease && lease.leaseKind !== 'range_hybrid') {
-        existing = await this.prisma.billingLedgerResource.findFirst({
-          where: {
-            cloudWorkspaceId,
-            cloudProvider: 'openstack',
-            cloudResourceType: 'container_instance',
-            cloudResourceId: legacyResourceId,
-          },
+      const findLedger = (cloudResourceId: string) =>
+        this.prisma.billingLedgerResource.findFirst({
+          where: { cloudWorkspaceId, cloudProvider: 'openstack', cloudResourceType: 'container_instance', cloudResourceId },
           select: { id: true },
         });
-      }
+      const existing =
+        (await findLedger(ledgerResourceId)) ??
+        (!lease.isNewLease && lease.leaseKind !== 'range_hybrid' ? await findLedger(`container:${lease.instanceId}`) : null);
 
       if (existing) {
         await this.prisma.billingLedgerResource.update({
           where: { id: existing.id },
           data: {
-            regionId,
+            regionId, tagsSnapshot,
             ...(resolvedRangeInstanceId ? { rangeInstanceId: resolvedRangeInstanceId } : {}),
             ...(resolvedSingleInstanceBatchId ? { singleInstanceBatchId: resolvedSingleInstanceBatchId } : {}),
             ...(resolvedSourceProvisionJobId ? { sourceProvisionJobId: resolvedSourceProvisionJobId } : {}),
-            ...(lease.isNewLease
-              ? { billingStartAt: lease.billingStartAt, releasedAt: null }
-              : lease.billingEndAt
-                ? { releasedAt: lease.billingEndAt }
-                : {}),
-            tagsSnapshot,
+            ...(lease.isNewLease ? { billingStartAt: lease.billingStartAt, releasedAt: null } : lease.billingEndAt ? { releasedAt: lease.billingEndAt } : {}),
           },
         });
-      } else if (cloudAccountUid) {
+      } else if (workspace?.accountUid) {
         await this.prisma.billingLedgerResource.create({
           data: {
-            cloudWorkspaceId,
-            cloudProvider: 'openstack',
-            cloudAccountUid,
-            regionId,
-            cloudResourceId: ledgerResourceId,
-            cloudResourceType: 'container_instance',
-            billingScope: lease.ownerUserId ? 'user' : 'platform',
-            ownerUserId: lease.ownerUserId,
-            rangeInstanceId: resolvedRangeInstanceId,
-            singleInstanceBatchId: resolvedSingleInstanceBatchId,
-            sourceProvisionJobId: resolvedSourceProvisionJobId,
-            billingStartAt: lease.billingStartAt,
-            releasedAt: lease.billingEndAt,
-            tagsSnapshot,
+            cloudWorkspaceId, cloudProvider: 'openstack', cloudAccountUid: workspace.accountUid, regionId,
+            cloudResourceId: ledgerResourceId, cloudResourceType: 'container_instance',
+            billingScope: lease.ownerUserId ? 'user' : 'platform', ownerUserId: lease.ownerUserId,
+            rangeInstanceId: resolvedRangeInstanceId, singleInstanceBatchId: resolvedSingleInstanceBatchId,
+            sourceProvisionJobId: resolvedSourceProvisionJobId, billingStartAt: lease.billingStartAt,
+            releasedAt: lease.billingEndAt, tagsSnapshot,
           },
         });
       }
@@ -1002,22 +755,12 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     }
   }
 
-  async findActiveLeaseByInstanceIdAnyWorkspace(
-    instanceId: string,
-  ): Promise<PersistedContainerHostLease | null> {
+  async findActiveLeaseByInstanceIdAnyWorkspace(instanceId: string): Promise<PersistedContainerHostLease | null> {
     const row = await this.prisma.containerHostLease.findFirst({
-      where: {
-        instanceId,
-        status: { not: 'released' },
-      },
+      where: { instanceId, status: { not: 'released' } },
       orderBy: { createdAt: 'desc' },
     });
-    if (!row) return null;
-    return {
-      ...row,
-      deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-    };
+    return row ? normalizeLeaseRow(row) : null;
   }
 
   async listLeasesForBilling(cloudWorkspaceId: string): Promise<PersistedContainerHostLease[]> {
@@ -1045,12 +788,7 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (!row) return null;
-    return {
-      ...row,
-      deploymentDetails: (row.deploymentDetails as Record<string, unknown>) ?? {},
-      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
-    };
+    return row ? normalizeLeaseRow(row) : null;
   }
 
   async listLeases(
@@ -1065,45 +803,29 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
       orderBy: { createdAt: 'desc' },
     });
-    const ownerIds = [...new Set(rows.map((row) => row.ownerUserId?.trim()).filter((id): id is string => Boolean(id)))];
+    const ownerIds = [...new Set(rows.map((r) => r.ownerUserId?.trim()).filter((id): id is string => Boolean(id)))];
     const usernames = new Map<string, string>();
     if (ownerIds.length > 0 && typeof this.prisma.platformUser?.findMany === 'function') {
       const users = await runInSystemCloudWorkspaceScope(() =>
         this.prisma.platformUser.findMany({
-          where: {
-            id: { in: ownerIds },
-            OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }],
-          },
+          where: { id: { in: ownerIds }, OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] },
           select: { id: true, username: true },
         }),
       );
-      for (const user of users) {
-        if (user?.id && typeof user.username === 'string' && user.username.trim()) {
-          usernames.set(user.id, user.username.trim());
-        }
+      for (const u of users) {
+        if (u?.id && readNonEmpty(u.username)) usernames.set(u.id, u.username.trim());
       }
     }
     return rows.map((row) => {
-      const details = (row.deploymentDetails as Record<string, unknown>) ?? {};
-      const resolvedUsername =
-        (row.ownerUserId ? usernames.get(row.ownerUserId) : undefined) ||
-        (typeof details.ownerUsername === 'string' && details.ownerUsername.trim() && details.ownerUsername.trim() !== '未记录'
-          ? details.ownerUsername.trim()
-          : undefined) ||
-        '未记录';
-      const rawStorageQuota = details.storageQuotaGb ?? details.diskQuotaGb;
-      const parsedStorageQuota =
-        typeof rawStorageQuota === 'number' && Number.isFinite(rawStorageQuota) && rawStorageQuota > 0
-          ? rawStorageQuota
-          : typeof rawStorageQuota === 'string' && Number.isFinite(Number(rawStorageQuota)) && Number(rawStorageQuota) > 0
-            ? Number(rawStorageQuota)
-            : 10;
+      const normalized = normalizeLeaseRow(row);
+      const details = normalized.deploymentDetails;
+      const fallbackUser = readNonEmpty(details.ownerUsername);
+      const rawQuota = details.storageQuotaGb ?? details.diskQuotaGb;
+      const numericQuota = typeof rawQuota === 'number' ? rawQuota : typeof rawQuota === 'string' ? Number(rawQuota) : Number.NaN;
       return {
-        ...row,
-        ownerUsername: resolvedUsername,
-        storageQuotaGb: parsedStorageQuota,
-        deploymentDetails: details,
-        externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
+        ...normalized,
+        ownerUsername: (row.ownerUserId ? usernames.get(row.ownerUserId) : undefined) || (fallbackUser && fallbackUser !== '未记录' ? fallbackUser : '未记录'),
+        storageQuotaGb: Number.isFinite(numericQuota) && numericQuota > 0 ? numericQuota : 10,
       };
     });
   }
@@ -1151,11 +873,10 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
     });
     return {
-      ...row,
+      ...normalizeLeaseRow(row),
       ownerUsername: input.ownerUsername?.trim() || '未记录',
       storageQuotaGb: input.storageQuotaGb,
       deploymentDetails,
-      externalAccess: (row.externalAccess as Record<string, unknown>) ?? {},
     };
   }
 
@@ -1168,45 +889,16 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     ownerUsername?: string;
   }): Promise<{ updated: boolean }> {
     const hostNode = await this.prisma.containerHostPoolNode.findFirst({
-      where: {
-        cloudWorkspaceId: input.cloudWorkspaceId,
-        hostKey: input.container.hostKey,
-      },
+      where: { cloudWorkspaceId: input.cloudWorkspaceId, hostKey: input.container.hostKey },
       select: { id: true },
     });
     const now = new Date();
-    const storageQuotaGb = input.container.spec.storageQuotaGb ?? input.container.spec.diskQuotaGb ?? 10;
-    const leaseKind =
-      input.container.deploymentMode === 'single_dedicated_fallback'
-        ? 'single_dedicated_fallback'
-        : 'single_isolated';
-    const deploymentDetails: Record<string, unknown> = {
-      containerId: input.container.containerId,
-      displayName: input.container.spec.name,
-      containerName: input.container.containerName,
-      nodeKey: input.container.nodeKey,
-      zoneKey: input.container.zoneKey,
-      dockerNetworkName: input.container.dockerNetworkName,
-      dockerNetworkId: input.container.dockerNetworkId,
-      image: input.container.spec.image,
-      cpuLimit: input.container.spec.cpuLimit ?? 1,
-      memoryLimitMb: input.container.spec.memoryLimitMb ?? 512,
-      storageQuotaGb,
-      ...(input.ownerUsername ? { ownerUsername: input.ownerUsername } : {}),
-      allocatedProxyPort: input.container.allocatedProxyPort ?? null,
-      allocatedTcpForwardPort: input.container.allocatedTcpForwardPort ?? null,
-      status: input.container.status,
-      stateHistory: [{ state: 'running', at: now.toISOString() }],
-    };
+    const leaseKind = singleLeaseKind(input.container.deploymentMode);
+    const deploymentDetails = buildSingleDeploymentDetails(input.container, input.ownerUsername, [{ state: 'running', at: now.toISOString() }]);
 
-    // P1-3: Conditionally transition creating -> active FIRST before upserting host state or billing,
-    // so a lease cancelled/destroyed mid-launch never resurrects a destroyed dedicated host as ready.
+    // P1-3: Transition creating -> active FIRST before upserting host state or billing.
     const result = await this.prisma.containerHostLease.updateMany({
-      where: {
-        id: input.leaseId,
-        cloudWorkspaceId: input.cloudWorkspaceId,
-        status: 'creating',
-      },
+      where: { id: input.leaseId, cloudWorkspaceId: input.cloudWorkspaceId, status: 'creating' },
       data: {
         hostPoolNodeId: hostNode?.id ?? null,
         hostKey: input.container.hostKey,
@@ -1218,13 +910,9 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       },
     });
     if (result.count > 0) {
-      const latestHost =
-        this.poolService?.getHost?.(input.container.hostKey, input.cloudWorkspaceId) ?? input.host;
+      const latestHost = this.poolService?.getHost?.(input.container.hostKey, input.cloudWorkspaceId) ?? input.host;
       if (latestHost && latestHost.state !== 'destroyed') {
-        await this.upsertHostNode(input.cloudWorkspaceId, latestHost, {
-          stateOverride: 'ready',
-          roleOverride: latestHost.role ?? latestHost.state,
-        });
+        await this.upsertHostNode(input.cloudWorkspaceId, latestHost, { stateOverride: 'ready', roleOverride: latestHost.role ?? latestHost.state });
       }
       await this.syncContainerBillingLedger(input.cloudWorkspaceId, {
         leaseId: input.leaseId,
@@ -1251,28 +939,21 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
   }): Promise<void> {
     const now = new Date();
     const existing = await this.findActiveLeaseByInstanceId(input.cloudWorkspaceId, input.instanceId);
-    const mergedDetails: Record<string, unknown> = {
-      ...(existing?.deploymentDetails ?? {}),
-      status: 'failed',
-      errorMessage: input.errorMessage,
-      lastError: input.lastError ?? input.errorMessage,
-      failedAt: now.toISOString(),
-    };
     await this.prisma.containerHostLease.updateMany({
-      where: {
-        id: input.leaseId,
-        cloudWorkspaceId: input.cloudWorkspaceId,
-        status: { not: 'released' },
-      },
+      where: { id: input.leaseId, cloudWorkspaceId: input.cloudWorkspaceId, status: { not: 'released' } },
       data: {
         status: 'failed',
         billingEndAt: now,
-        deploymentDetails: mergedDetails as Prisma.InputJsonValue,
+        deploymentDetails: {
+          ...(existing?.deploymentDetails ?? {}),
+          status: 'failed',
+          errorMessage: input.errorMessage,
+          lastError: input.lastError ?? input.errorMessage,
+          failedAt: now.toISOString(),
+        } as Prisma.InputJsonValue,
       },
     });
-    await this.portMappings
-      ?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.leaseId)
-      .catch(() => undefined);
+    await this.portMappings?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.leaseId).catch(() => undefined);
   }
 
   async recordSingleDeployment(
@@ -1282,45 +963,20 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     externalAccess: PlannedSingleContainerExternalAccess,
   ): Promise<PersistedContainerHostLease> {
     if (host) {
-      await this.upsertHostNode(cloudWorkspaceId, host, {
-        stateOverride: 'ready',
-        roleOverride: host.role ?? host.state,
-      });
+      await this.upsertHostNode(cloudWorkspaceId, host, { stateOverride: 'ready', roleOverride: host.role ?? host.state });
     }
-    const storageQuotaGb = container.spec.storageQuotaGb ?? container.spec.diskQuotaGb ?? 10;
     return this.recordLease({
       cloudWorkspaceId,
       hostKey: container.hostKey,
-      leaseKind:
-        container.deploymentMode === 'single_dedicated_fallback'
-          ? 'single_dedicated_fallback'
-          : 'single_isolated',
+      leaseKind: singleLeaseKind(container.deploymentMode),
       instanceId: container.instanceId,
       ownerUserId: container.ownerId,
-      deploymentDetails: {
-        containerId: container.containerId,
-        displayName: container.spec.name,
-        containerName: container.containerName,
-        nodeKey: container.nodeKey,
-        zoneKey: container.zoneKey,
-        dockerNetworkName: container.dockerNetworkName,
-        dockerNetworkId: container.dockerNetworkId,
-        image: container.spec.image,
-        cpuLimit: container.spec.cpuLimit ?? 1,
-        memoryLimitMb: container.spec.memoryLimitMb ?? 512,
-        storageQuotaGb,
-        allocatedProxyPort: container.allocatedProxyPort ?? null,
-        allocatedTcpForwardPort: container.allocatedTcpForwardPort ?? null,
-        status: container.status,
-      },
+      deploymentDetails: buildSingleDeploymentDetails(container),
       externalAccess,
     });
   }
 
-  /**
-   * Implements OPENSTACK_CONTAINER_CLEANUP_HOOK for ResourceAlertReclaimer (Step 0 cleanup).
-   * Releases containers & hotplug NICs before Neutron/OpenTofu range ports are deleted.
-   */
+  /** Step 0 cleanup hook for ResourceAlertReclaimer: releases containers & hotplug NICs before Neutron/OpenTofu destroy. */
   async cleanupRangeContainers(input: {
     rangeInstanceId: string;
     cloudWorkspaceId: string;
@@ -1338,74 +994,39 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     if (this.poolService) {
       releasedViaPool.attempted = true;
       try {
-        const hasInMemory =
-          typeof this.poolService.listRangeDeployments === 'function' &&
-          this.poolService.listRangeDeployments(input.rangeInstanceId).length > 0;
-        if (!hasInMemory) {
-          await this.hydrateLeaseIntoPool(input.cloudWorkspaceId, input.rangeInstanceId).catch(() => false);
-        }
+        const hasInMemory = (this.poolService.listRangeDeployments?.(input.rangeInstanceId)?.length ?? 0) > 0;
+        if (!hasInMemory) await this.hydrateLeaseIntoPool(input.cloudWorkspaceId, input.rangeInstanceId).catch(() => false);
         await this.poolService.destroyRangeContainers(input.rangeInstanceId);
         releasedViaPool.released = true;
       } catch (error) {
         releasedViaPool.error = error instanceof Error ? error.message : String(error);
-        this.logger.warn(
-          `ContainerHostPoolService.destroyRangeContainers(${input.rangeInstanceId}) returned warning: ${releasedViaPool.error}`,
-        );
+        this.logger.warn(`ContainerHostPoolService.destroyRangeContainers(${input.rangeInstanceId}) returned warning: ${releasedViaPool.error}`);
       }
     }
 
-    const persistedLeasedNodes: Array<{
-      hostKey: string;
-      novaServerId: string;
-      managementPortId: string | null;
-      attachedPortIds: string[];
-      attachedZonesJson?: unknown;
-    }> =
+    const persistedLeasedNodes =
       typeof this.prisma.containerHostPoolNode?.findMany === 'function'
         ? await this.prisma.containerHostPoolNode
-            .findMany({
-              where: {
-                cloudWorkspaceId: input.cloudWorkspaceId,
-                leasedRangeInstanceId: input.rangeInstanceId,
-                state: { not: 'destroyed' },
-              },
-            })
+            .findMany({ where: { cloudWorkspaceId: input.cloudWorkspaceId, leasedRangeInstanceId: input.rangeInstanceId, state: { not: 'destroyed' } } })
             .catch(() => [])
         : [];
 
-    // Collect hotplug / container_host_port attachments from BOTH input.resources and persisted host nodes.
     const detachTargets = new Map<string, { serverId: string; portId: string }>();
+    const addDetach = (serverId: string, portId: string) => {
+      if (serverId && portId) detachTargets.set(`${serverId}:${portId}`, { serverId, portId });
+    };
     for (const res of input.resources) {
-      const isRangeContainerPort =
+      const isRangePort =
         (res.type === 'eni' && res.containerPortKind === 'hotplug') ||
         (res.type === 'openstack_port' && res.containerPortKind === 'container_host_port');
-      if (isRangeContainerPort && res.attachedInstanceId) {
-        detachTargets.set(`${res.attachedInstanceId}:${res.id}`, {
-          serverId: res.attachedInstanceId,
-          portId: res.id,
-        });
-      }
+      if (isRangePort && res.attachedInstanceId) addDetach(res.attachedInstanceId, res.id);
     }
     if (!releasedViaPool.released) {
       for (const node of persistedLeasedNodes) {
-        if (!node.novaServerId) continue;
-        for (const portId of node.attachedPortIds ?? []) {
-          if (portId) {
-            detachTargets.set(`${node.novaServerId}:${portId}`, {
-              serverId: node.novaServerId,
-              portId,
-            });
-          }
-        }
-        if (node.attachedZonesJson && typeof node.attachedZonesJson === 'object' && !Array.isArray(node.attachedZonesJson)) {
-          for (const zone of Object.values(node.attachedZonesJson as Record<string, { portId?: unknown }>)) {
-            if (typeof zone?.portId === 'string' && zone.portId.trim()) {
-              detachTargets.set(`${node.novaServerId}:${zone.portId}`, {
-                serverId: node.novaServerId,
-                portId: zone.portId,
-              });
-            }
-          }
+        for (const portId of node.attachedPortIds ?? []) addDetach(node.novaServerId, portId);
+        for (const zone of Object.values(asObj(node.attachedZonesJson))) {
+          const portId = readNonEmpty(asObj(zone).portId);
+          if (portId) addDetach(node.novaServerId, portId);
         }
       }
     }
@@ -1413,16 +1034,12 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     const hotplugDetachedPortIds: string[] = [];
     const hostDestroyErrors: Array<{ hostKey: string; error: string }> = [];
     const destroyedHostKeys: string[] = [];
-    const openStackClient =
-      input.account.provider === 'openstack' ? createOpenStackClient(input.account) : null;
+    const openStackClient = input.account.provider === 'openstack' ? createOpenStackClient(input.account) : null;
 
     if (detachTargets.size > 0 && openStackClient) {
       for (const target of detachTargets.values()) {
         await openStackClient
-          .detachServerInterface(target.serverId, target.portId, {
-            ignoreNotFound: true,
-            regionId: input.account.defaultRegion,
-          })
+          .detachServerInterface(target.serverId, target.portId, { ignoreNotFound: true, regionId: input.account.defaultRegion })
           .catch(() => undefined);
         hotplugDetachedPortIds.push(target.portId);
       }
@@ -1432,93 +1049,39 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
     if (!releasedViaPool.released && persistedLeasedNodes.length > 0) {
       for (const node of persistedLeasedNodes) {
         try {
+          let destroyedViaPool = false;
           if (this.poolService && typeof this.poolService.destroyHostByKey === 'function') {
             await this.hydrateHostIntoPool(node.hostKey, input.cloudWorkspaceId).catch(() => false);
             if (this.poolService.getHost?.(node.hostKey, input.cloudWorkspaceId)) {
               await this.poolService.destroyHostByKey(node.hostKey, input.cloudWorkspaceId);
-            } else if (openStackClient) {
-              await openStackClient.deleteServer(node.novaServerId, {
-                ignoreNotFound: true,
-                regionId: input.account.defaultRegion,
-              });
-              if (node.managementPortId) {
-                await openStackClient
-                  .deletePort(node.managementPortId, {
-                    ignoreNotFound: true,
-                    regionId: input.account.defaultRegion,
-                  })
-                  .catch(() => undefined);
-              }
-            } else {
+              destroyedViaPool = true;
+            }
+          }
+          if (!destroyedViaPool) {
+            if (!openStackClient) {
               throw new Error(`Unable to destroy leased container host "${node.hostKey}": pool host missing and no OpenStack client.`);
             }
-          } else if (openStackClient) {
-            await openStackClient.deleteServer(node.novaServerId, {
-              ignoreNotFound: true,
-              regionId: input.account.defaultRegion,
-            });
+            await openStackClient.deleteServer(node.novaServerId, { ignoreNotFound: true, regionId: input.account.defaultRegion });
             if (node.managementPortId) {
               await openStackClient
-                .deletePort(node.managementPortId, {
-                  ignoreNotFound: true,
-                  regionId: input.account.defaultRegion,
-                })
+                .deletePort(node.managementPortId, { ignoreNotFound: true, regionId: input.account.defaultRegion })
                 .catch(() => undefined);
             }
-          } else {
-            throw new Error(`Unable to destroy leased container host "${node.hostKey}": no driver available.`);
           }
           destroyedHostKeys.push(node.hostKey);
           await this.markHostDestroyed(input.cloudWorkspaceId, node.hostKey);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          hostDestroyErrors.push({ hostKey: node.hostKey, error: message });
+          hostDestroyErrors.push({ hostKey: node.hostKey, error: err instanceof Error ? err.message : String(err) });
           // NEVER return a tainted leased host back to the warm pool on destroy failure!
           await this.prisma.containerHostPoolNode.updateMany({
-            where: {
-              cloudWorkspaceId: input.cloudWorkspaceId,
-              hostKey: node.hostKey,
-            },
-            data: {
-              state: 'draining',
-              healthy: false,
-            },
+            where: { cloudWorkspaceId: input.cloudWorkspaceId, hostKey: node.hostKey },
+            data: { state: 'draining', healthy: false },
           });
         }
       }
     }
 
-    const now = new Date();
-    if (hostDestroyErrors.length === 0) {
-      await this.updateLeaseStatus(input.cloudWorkspaceId, input.rangeInstanceId, 'released', {
-        releasedAt: now,
-        billingEndAt: now,
-      });
-      if (input.preserveVmPortMappings === true) {
-        await this.portMappings
-          ?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.rangeInstanceId)
-          .catch(() => undefined);
-      } else {
-        await this.portMappings
-          ?.releaseAllMappingsForResourceId(input.cloudWorkspaceId, input.rangeInstanceId)
-          .catch(() => undefined);
-      }
-      // NEVER transition previously leased range hosts back to `warm`; mark destroyed when teardown succeeded.
-      if (releasedViaPool.released || persistedLeasedNodes.length === 0) {
-        await this.prisma.containerHostPoolNode.updateMany({
-          where: {
-            cloudWorkspaceId: input.cloudWorkspaceId,
-            leasedRangeInstanceId: input.rangeInstanceId,
-          },
-          data: {
-            leasedRangeInstanceId: null,
-            state: 'destroyed',
-            healthy: false,
-            attachedPortIds: [],
-          },
-        });
-      }
-    } else {
+    if (hostDestroyErrors.length > 0) {
       throw new Error(
         `Failed to destroy leased range container host(s) for ${input.rangeInstanceId}; marked draining and kept out of warm pool: ${hostDestroyErrors
           .map((e) => `${e.hostKey} (${e.error})`)
@@ -1526,11 +1089,20 @@ export class ContainerHostPoolPersistenceService implements OpenStackContainerCl
       );
     }
 
-    return {
-      rangeInstanceId: input.rangeInstanceId,
-      releasedViaPool,
-      hotplugDetachedPortIds,
-      destroyedHostKeys,
-    };
+    const now = new Date();
+    await this.updateLeaseStatus(input.cloudWorkspaceId, input.rangeInstanceId, 'released', { releasedAt: now, billingEndAt: now });
+    if (input.preserveVmPortMappings === true) {
+      await this.portMappings?.releaseMappingsForResource(input.cloudWorkspaceId, 'single_container', input.rangeInstanceId).catch(() => undefined);
+    } else {
+      await this.portMappings?.releaseAllMappingsForResourceId(input.cloudWorkspaceId, input.rangeInstanceId).catch(() => undefined);
+    }
+    if (releasedViaPool.released || persistedLeasedNodes.length === 0) {
+      await this.prisma.containerHostPoolNode.updateMany({
+        where: { cloudWorkspaceId: input.cloudWorkspaceId, leasedRangeInstanceId: input.rangeInstanceId },
+        data: { leasedRangeInstanceId: null, state: 'destroyed', healthy: false, attachedPortIds: [] },
+      });
+    }
+
+    return { rangeInstanceId: input.rangeInstanceId, releasedViaPool, hotplugDetachedPortIds, destroyedHostKeys };
   }
 }
