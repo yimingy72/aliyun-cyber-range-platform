@@ -25,9 +25,10 @@ test('classifyChangedFiles skips all heavy jobs for docs-only PRs', () => {
   });
 });
 
-test('classifyChangedFiles triggers only scripts_deploy for deploy script and root test changes', () => {
+test('classifyChangedFiles triggers only scripts_deploy for deploy script, skills, and root test changes', () => {
   const result = classifyChangedFiles([
     'scripts/deploy/rebind-public-url.sh',
+    'skills/multi/cyber-range-shared/SKILL.md',
     'test/deploy-portable-scripts.test.mjs',
   ]);
   assert.equal(result.run_all, false);
@@ -37,6 +38,10 @@ test('classifyChangedFiles triggers only scripts_deploy for deploy script and ro
   assert.equal(result.mcp, false);
   assert.equal(result.opentofu, false);
   assert.equal(result.docker_build, false);
+
+  const skillOnly = classifyChangedFiles(['skills/multi/cyber-range-cloud/SKILL.md']);
+  assert.equal(skillOnly.scripts_deploy, true);
+  assert.equal(skillOnly.api, false);
 });
 
 test('classifyChangedFiles triggers only web for web-only PRs', () => {
@@ -318,6 +323,7 @@ test('.github/workflows/ci.yml preserves trigger hygiene, concurrency, and verif
   assert.match(workflowText, /workflow_dispatch:/);
   assert.match(workflowText, /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/master'\s*\}\}/);
   assert.match(workflowText, /api-postgres:[\s\S]*?pnpm --filter @aliyun-cyber-range\/api build/);
+  assert.doesNotMatch(workflowText, /smoke:workspace-migration/);
   assert.match(workflowText, /\n  verify:\n/);
   assert.match(workflowText, /if:\s*always\(\)/);
   assert.match(workflowText, /Triggered job '.*' ended with result/);

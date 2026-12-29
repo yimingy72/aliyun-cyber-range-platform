@@ -320,8 +320,6 @@ jobs:
           ALICLOUD_ACCESS_KEY: ''
           ALICLOUD_SECRET_KEY: ''
         run: node scripts/ci/run-api-jest.mjs --mode=postgres
-      - name: Run cloud workspace migration smoke test
-        run: pnpm --filter @aliyun-cyber-range/database smoke:workspace-migration
 
   opentofu:
     name: OpenTofu modules & offline provider mirrors

@@ -2,18 +2,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkSkillContracts } from '../skills/check-skill-contracts.mjs';
+
 const LEGACY_ROLE_ADMIN_ALLOWLIST = new Set([
   'apps/web/components/admin/cloud-workspace-provider.tsx',
   'apps/web/components/admin/range-instances-screen.tsx',
   'apps/web/components/admin/use-admin-session.ts',
-  'apps/web/components/admin/users-screen.tsx',
 ]);
 
 const SCREEN_POLLING_ALLOWLIST = new Set([
-  'apps/web/components/admin/image-center-screen.tsx',
   'apps/web/components/admin/packed-image-tasks-dialog.tsx',
-  'apps/web/components/admin/range-instance-detail-screen.tsx',
-  'apps/web/components/admin/resource-alerts-screen.tsx',
   'apps/web/components/admin/single-instances-screen.tsx',
 ]);
 
@@ -169,12 +167,20 @@ function checkDocHygiene(rootDir, errors, maxAgentsBytes) {
 }
 
 export function checkRepoInvariants(rootDir, options = {}) {
-  const { checkDocs = false, maxAgentsBytes = 6144 } = options;
+  const { checkDocs = false, checkSkills, maxAgentsBytes = 6144 } = options;
   const errors = [];
   checkWebComponentsAndStyles(rootDir, errors);
   checkApiControllers(rootDir, errors);
   if (checkDocs) {
     checkDocHygiene(rootDir, errors, maxAgentsBytes);
+  }
+  const shouldCheckSkills =
+    checkSkills ??
+    (existsSync(resolve(rootDir, 'skills/multi')) ||
+      existsSync(resolve(rootDir, 'packages/scenario-runtime/src/mcp-tool-catalog.ts')));
+  if (shouldCheckSkills) {
+    const skillResult = checkSkillContracts(rootDir);
+    errors.push(...skillResult.errors);
   }
   return errors;
 }
@@ -188,5 +194,5 @@ if (isMain) {
     for (const err of errors) console.error(err);
     process.exit(1);
   }
-  console.log(`Repo invariants passed (${checkDocs ? 'code + docs' : 'code'}).`);
+  console.log(`Repo invariants passed (${checkDocs ? 'code + docs + skills' : 'code + skills'}).`);
 }

@@ -31,7 +31,12 @@ import { once } from 'node:events';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import http from 'supertest';
-import { fromBuffer } from 'yauzl';
+import {
+  assertLocalTestDatabaseUrl,
+  cleanupR12ImportData,
+  seedR12WorkspacesAndClass,
+  unzipBuffer,
+} from './support/postgres-teaching-harness';
 
 describe('ui01-password-postgres', () => {
 jest.setTimeout(60000);
@@ -99,8 +104,7 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
   });
 
   beforeAll(async () => {
-    if (new URL(databaseUrl!).pathname !== '/ui01_password_test') throw new Error('UI01 tests require their dedicated database');
-    if (!['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(new URL(databaseUrl!).hostname)) throw new Error('Requires isolated local R1.2 PostgreSQL');
+    assertLocalTestDatabaseUrl(databaseUrl!, 'UI01 password test', '/ui01_password_test');
     server = createServer(async (req, res) => {
       const path = req.url!;
       directoryCalls.push({ method: req.method!, path });
@@ -210,47 +214,13 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
     passwordWrites.length = 0; resetModes.clear(); logoutFailures.clear(); heldResetResponse = undefined; enteredReset = undefined;
     createMode = 'normal'; heldResponse = undefined; enteredCreate = undefined; onIdentityRead = undefined;
     heldPolicyResponse = undefined; heldIdentityResponse = undefined; heldIdentityBody = undefined; holdIdentityUsername = undefined; enteredIdentityRead = undefined; enterPolicy = undefined; policyFault = false; policyReadCount = 0; policyText = ''; onPolicyRead = undefined;
-    await db.cloudWorkspace.createMany({ data: ['a', 'b'].map(name => ({ id: id(`space-${name}`), provider: 'alibaba_cloud', accountUid: id(`account-${name}`), displayName: name })) });
-    for (const name of ['admin', 'teacher', 'copartner', 'outsider']) {
-      const workspaceId = name === 'admin' ? null : id('space-a');
-      const subject = id(`subject-${name}`);
-      identities.set(subject, { id: subject, username: id(name), firstName: name, enabled: true });
-      await db.platformUser.create({ data: { id: id(name), username: id(name), loginUsername: id(name), passwordHash: '', oidcIssuer: issuer(),
-        oidcSubject: subject, lifecycleType: 'staff', cloudWorkspaceId: workspaceId } });
-      await db.userRoleAssignment.create({ data: { id: id(`grant-${name}`), userId: id(name), roleId: name === 'admin' ? 'role-platform-admin' : 'role-teacher',
-        scopeType: name === 'admin' ? 'platform' : 'workspace', scopeId: workspaceId ?? '' } });
-      if (workspaceId) await db.workspaceMembership.create({ data: { id: randomUUID(), userId: id(name), cloudWorkspaceId: workspaceId, source: 'fixture' } });
-    }
-    await db.teachingClass.create({ data: { id: id('class'), name: '本班', code: id('code'), cloudWorkspaceId: id('space-a'), createdByUserId: id('teacher'),
-      expiresAt: new Date('2099-01-01'), teachers: { create: [{ userId: id('teacher') }, { userId: id('copartner') }] } } });
+    await seedR12WorkspacesAndClass(db, { id, issuer: issuer(), identities });
   }));
 
   afterEach(async () => scoped(async () => {
     jest.useRealTimers();
     heldResponse?.destroy(); heldPolicyResponse?.destroy(); heldResetResponse?.destroy(); heldIdentityResponse?.destroy();
-    const batches = await db.importBatch.findMany({ where: { actorUserId: { startsWith: prefix } }, select: { id: true } });
-    const batchIds = batches.map(batch => batch.id);
-    const operations = await db.identityAccountOperation.findMany({ where: { actorUserId: { startsWith: prefix } }, select: { targetUserId: true } });
-    const targetIds = operations.map(op => op.targetUserId);
-    const userWhere = { OR: [{ id: { startsWith: prefix } }, { id: { in: targetIds } }] };
-    const userIds = (await db.platformUser.findMany({ where: userWhere, select: { id: true } })).map(user => user.id);
-    await db.platformAuditEvent.deleteMany({ where: { OR: [{ actorUserId: { startsWith: prefix } }, { targetId: { in: [...batchIds, ...targetIds] } }] } });
-    await db.importCredentialRecoveryRow.deleteMany({ where: { recovery: { batchId: { in: batchIds } } } });
-    await db.importCredentialRecovery.deleteMany({ where: { batchId: { in: batchIds } } });
-    await db.importRow.deleteMany({ where: { batchId: { in: batchIds } } });
-    await db.importBatch.deleteMany({ where: { id: { in: batchIds } } });
-    await db.identityProvisioning.deleteMany({ where: { id: { startsWith: prefix } } });
-    await db.classIdentityOperation.deleteMany({ where: { userId: { in: userIds } } });
-    await db.identityAccountOperation.deleteMany({ where: { actorUserId: { startsWith: prefix } } });
-    await db.classEnrollment.deleteMany({ where: { userId: { in: userIds } } });
-    await db.classTeacher.deleteMany({ where: { classId: { startsWith: prefix } } });
-    await db.teachingClass.deleteMany({ where: { id: { startsWith: prefix } } });
-    await db.userRoleAssignment.deleteMany({ where: { userId: { in: userIds } } });
-    await db.workspaceMembership.deleteMany({ where: { userId: { in: userIds } } });
-    await db.platformUser.deleteMany({ where: { id: { in: userIds }, accountDeletedAt: null } });
-    await db.platformRolePermission.deleteMany({ where: { roleId: { startsWith: prefix } } });
-    await db.platformRole.deleteMany({ where: { id: { startsWith: prefix } } });
-    await db.cloudWorkspace.deleteMany({ where: { id: { startsWith: prefix }, platformUserRows: { none: {} } } });
+    await cleanupR12ImportData(db, prefix, { preserveDeletedUsers: true });
   }));
   afterAll(async () => { await app?.close(); await db?.$disconnect(); await new Promise<void>(resolve => server?.close(() => resolve())); process.env = env; });
 
@@ -266,22 +236,7 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
     return module.get(TeachingLearnerLifecycleService).password(request(), userId, { operationId: id(name), expectedVersion: user.identitySyncVersion, password }, id('space-a'));
   };
   const writes = () => directoryCalls.filter(call => call.method === 'PUT' || call.method === 'POST' && !call.path.endsWith('/token')).length;
-  const unzip = (file: Buffer) => new Promise<Record<string, string>>((resolve, reject) => {
-    fromBuffer(file, { lazyEntries: true }, (error, zip) => {
-      if (error || !zip) { reject(error ?? new Error('Missing ZIP')); return; }
-      const contents: Record<string, string> = {};
-      zip.on('error', reject);
-      zip.on('end', () => resolve(contents));
-      zip.on('entry', entry => zip.openReadStream(entry, (readError, stream) => {
-        if (readError || !stream) { reject(readError ?? new Error('Missing ZIP entry')); return; }
-        const chunks: Buffer[] = [];
-        stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
-        stream.on('error', reject);
-        stream.on('end', () => { contents[entry.fileName] = Buffer.concat(chunks).toString('utf8'); zip.readEntry(); });
-      }));
-      zip.readEntry();
-    });
-  });
+  const unzip = unzipBuffer;
 
   const transferImported = async (originalTeacherManagesTarget: boolean) => {
     await confirm(['转班前别名'], 'TransferPreserved!123'); await drain();
@@ -973,26 +928,10 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
     await db.userRoleAssignment.update({ where: { id: id('grant-teacher') }, data: { roleId } });
   });
   const readable = (operationIds: string[], name = 'teacher') => batches.passwordRecords(request(name), id('batch'), { operationIds }, id('space'));
-  const workbookText = (file: Buffer) => new Promise<string>((resolve, reject) => {
-    fromBuffer(file, { lazyEntries: true }, (error, zip) => {
-      if (error || !zip) return reject(error ?? new Error('Missing ZIP'));
-      const texts: string[] = [];
-      zip.on('error', reject); zip.on('end', () => resolve(texts.join('\n')));
-      zip.on('entry', entry => zip.openReadStream(entry, (readError, stream) => {
-        if (readError || !stream) return reject(readError ?? new Error('Missing ZIP entry'));
-        const chunks: Buffer[] = [];
-        stream.on('error', reject); stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
-        stream.on('end', () => { texts.push(Buffer.concat(chunks).toString('utf8')); zip.readEntry(); });
-      }));
-      zip.readEntry();
-    });
-  });
+  const workbookText = async (file: Buffer) => Object.values(await unzipBuffer(file)).join('\n');
 
   beforeAll(async () => {
-    const url = new URL(databaseUrl!);
-    if (url.pathname !== '/ui01_password_test' || !['localhost', '127.0.0.1', '::1', 'r12-postgres', 'teaching-ci-postgres'].includes(url.hostname)) {
-      throw new Error('Bulk integration requires its dedicated local ui01_password_test database');
-    }
+    assertLocalTestDatabaseUrl(databaseUrl!, 'UI01 bulk password reset test', '/ui01_password_test');
     server = createServer(async (req, res) => {
       const path = req.url!;
       res.setHeader('Content-Type', 'application/json');

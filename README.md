@@ -9,12 +9,12 @@
 | 模块 | 核心能力 |
 | --- | --- |
 | 靶场编排与实训 | **编排中心**：在线编辑网络与云主机拓扑，支持草稿保存、版本发布、模板克隆与从模板生成综合靶场。<br>**编排实例**：管理综合靶场生命周期、节点目录、运行中拓扑草稿变更应用、DNS 核验、节点重置与资源告警。<br>**实例管理**：基于平台镜像批量创建单实例，支持规格校验、任务重试、重启、VNC、镜像打包、自动到期销毁以及阿里云按量付费 VPC ECS 节省停机与定时预约。 |
-| 镜像中心 | 统一管理平台镜像、个人镜像以及阿里云/腾讯云自定义与公共镜像来源；支持墨攻镜像目录同步与虚拟机/容器资产收录；支持阿里云 ACR 企业版容器镜像目录同步与对照。 |
+| 镜像中心 | 统一管理平台镜像、个人镜像以及阿里云 / OpenStack 自定义、公共与容器镜像来源；支持阿里云 ACR 企业版与 Harbor/OCI 容器镜像目录同步与对照。 |
 | 教学培训与考核 | **教学管理**：班级、教师、学员管理与学员批量导入；题库与试卷管理；理论及实操班级任务发布与进度跟踪；教学视角下的实例、编排实例与费用视图。<br>**学习中心**：学员在线练习、考核作答以及历史成绩与作答记录查询。 |
-| 统一工作台与权限 | 基于 Keycloak 统一认证与平台 RBAC 的工作台，提供平台用户、角色权限分配、操作记录审计，以及阿里云/腾讯云多账号工作空间隔离配置。 |
+| 统一工作台与权限 | 基于 Keycloak 统一认证与平台 RBAC 的工作台，提供平台用户、角色权限分配、操作记录审计，以及阿里云 / OpenStack 多账号工作空间隔离配置。 |
 | 账单与成本管理 | 展示平台总应付、公共费用与按单次成功开通分组的资源费用，支持展开审计云账单项；教学模式下支持按班级与教学维度核对费用。 |
-| 平台数据备份与换机恢复 | 配合 Linux 宿主机备份代理（`apps/platform-backup`），通过显式绑定的阿里云 OSS 桶执行加密备份（业务库、Keycloak 身份库、教学附件、镜像目录、墨攻档案与 OpenTofu 状态），支持新机空白平台自动导入与停旧接管。 |
-| MCP Gateway | 提供受 OIDC 保护的 Streamable HTTP MCP 接口（`POST /mcp`、`GET /healthz`），支持 Codex、Claude Code 等 MCP 客户端按当前用户身份、角色、scope 与工作空间调用平台能力。 |
+| 平台数据备份与换机恢复 | 配合 Linux 宿主机备份代理（`apps/platform-backup`），通过显式绑定的阿里云 OSS 桶执行加密备份（业务库、Keycloak 身份库、教学附件、镜像目录与 OpenTofu 状态），支持新机空白平台自动导入与停旧接管。 |
+| MCP Gateway 与 MultiSkill | 提供受 OIDC 保护的 Streamable HTTP MCP 接口（`POST /mcp`、`GET /healthz`）与 4 层渐进式 Schema 发现，配套 1+5 DWS 风格 Agent MultiSkill 套件（`skills/multi/cyber-range-*`），支持 Codex、Claude Code 等客户端按身份、角色、scope 与工作空间调用平台能力。 |
 
 ## 系统架构概览
 
@@ -22,7 +22,7 @@
 Web 后台 / 教学与学习端 (apps/web) ──┐
                                      ├── 核心 API (apps/api) ── PostgreSQL (业务库)
 MCP 客户端 ── MCP Gateway (apps/mcp) ┘    │        │
-      │             │                     │        ├── provisioner-worker ── OpenTofu / 阿里云・腾讯云
+      │             │                     │        ├── provisioner-worker ── OpenTofu / 阿里云・OpenStack
       └───── Keycloak 26.8.2 ─────────────┘        ├── billing-worker ────── 云账单对账台账
                │                                   └── platform-backup ───── 宿主机代理 / OSS 备份恢复
          PostgreSQL (身份库)
@@ -37,7 +37,8 @@ MCP 客户端 ── MCP Gateway (apps/mcp) ┘    │        │
 - `apps/mcp`：MCP Gateway，负责入站 OIDC 令牌验证（及统一认证模式下的 OAuth Broker）并按原调用者身份访问平台 API。
 - `Keycloak` 与 `PostgreSQL`：Keycloak 26.8.2 提供统一 OIDC 登录与令牌签发/交换，与业务库各自使用独立的 PostgreSQL 16 实例。
 - `apps/platform-backup`：Linux 宿主机 systemd 备份与换机恢复代理，通过 Unix socket 与运行时目录配合 `api`、`provisioner-worker` 和 `billing-worker` 完成停写快照与新机恢复。
-- `infra/opentofu`：阿里云与腾讯云的综合靶场、单实例批次及网络 OpenTofu 模块与示例。
+- `infra/opentofu`：阿里云与 OpenStack 的综合靶场、单实例批次及网络 OpenTofu 模块与示例。
+- `skills/multi/cyber-range-*`：与 `MCP_TOOL_CATALOG` 双向强校验的 1+5 渐进披露 Agent MultiSkill 套件，可通过 `scripts/skills/install-skills.sh` 安装到目标 Agent 目录（详见 [MultiSkill 套件说明](skills/README.md)）。
 - `packages/`：
   - `packages/database`：Prisma 数据模型、数据库迁移及备份运行时辅助。
   - `packages/scenario-runtime`：拓扑图到编排执行规格的编译、校验、机型目录及密码/DNS 策略。
@@ -157,7 +158,7 @@ docker compose ps
 
 MCP Gateway 基于 **Streamable HTTP** 协议暴露 `POST /mcp`，健康检查为 `GET /healthz`。网关仅接受 OIDC Bearer access token（静态 Bearer Token 已停用），在经典模式下通过 Token Exchange 交换下游 API 令牌，在统一认证模式（`PLATFORM_AUTH_MODE=keycloak`）下通过 OAuth Broker 签发网关凭据，并向 API 换发短时内部凭据。每次请求都会实时核验平台用户状态、角色、工具 scope 与云账号工作空间隔离。
 
-完整客户端配置（Codex、Claude Code 等）、鉴权流程、只读 smoke 与排错指南见 [平台 MCP 客户端接入手册](docs/product/2026-07-15-MCP客户端接入示例.md) 与 [MCP Gateway 说明](apps/mcp/README.md)。
+完整客户端配置（Codex、Claude Code 等）、鉴权流程、只读 smoke 与排错指南见 [平台 MCP 客户端接入手册](docs/product/2026-07-15-MCP客户端接入示例.md) 与 [MCP Gateway 说明](apps/mcp/README.md)。AI Agent 配套 1+5 MultiSkill 套件（`skills/multi/cyber-range-*`）与安装脚本（`scripts/skills/install-skills.sh`）见 [MultiSkill 套件说明](skills/README.md)。
 
 ## 文档导航
 
@@ -166,7 +167,9 @@ MCP Gateway 基于 **Streamable HTTP** 协议暴露 `POST /mcp`，健康检查�
 | [当前系统部署说明](deploy/current-system/README.md) | 生产/交接部署步骤、离线镜像包与备份启动脚本说明 |
 | [Let's Encrypt IP 证书部署](deploy/current-system/letsencrypt-ip/README.md) | 公网 IP 的可信 HTTPS 证书签发与自动续期 |
 | [平台 MCP 客户端接入手册](docs/product/2026-07-15-MCP客户端接入示例.md) | MCP 远程接入配置、OIDC 鉴权与排错唯一详细手册 |
-| [MCP Gateway 说明](apps/mcp/README.md) | MCP 服务运行配置、功能合同与容器化验证 |
+| [MCP Gateway 说明](apps/mcp/README.md) | MCP 服务运行配置、4 层渐进 Schema 与容器化验证 |
+| [MultiSkill 套件说明](skills/README.md) | 1+5 渐进披露 Agent MultiSkill（`skills/multi/cyber-range-*`）与 `scripts/skills/install-skills.sh` 安装指南 |
+| [OpenStack 生产部署手册](docs/openstack-production-deployment.md) | OpenStack 工作空间、Harbor/OCI 镜像、WireGuard 隧道与生产部署配置 |
 | [平台数据备份与换机](docs/operations/platform-oss-recovery.md) | OSS 备份权限、加密机制与新服务器整机恢复流程 |
 | [Keycloak 统一认证迁移](docs/operations/keycloak-unified-migration.md) | Keycloak 26.8.2 单客户端、`platform-browser-login` 与 MCP OAuth 迁移 |
 | [云账号工作空间隔离](docs/operations/2026-10-10-cloud-workspace-isolation.md) | 多云账号工作空间隔离原则与历史数据迁移验证 |
@@ -209,6 +212,6 @@ node --test test/*.test.mjs
 ### 安全与运行边界
 
 - **本地与 CI 验证**：代码与文档不变量通过 `pnpm lint:invariants` 校验，完整自动化验证由 `.github/workflows/ci.yml` 按变更域并行执行。
-- **真实云资源授权边界**：未获明确授权不得连接或变更真实阿里云/腾讯云账号、生产数据或公网部署；本地演练使用 `RANGE_PROVISIONER_MODE=dry-run` 或隔离测试替身；经授权的真云 smoke 须使用最小资源集并在结束后立即销毁并核验释放。
+- **真实云资源授权边界**：未获明确授权不得连接或变更真实阿里云/OpenStack 账号、生产数据或公网部署；本地演练使用 `RANGE_PROVISIONER_MODE=dry-run` 或隔离测试替身；经授权的真云 smoke 须使用最小资源集并在结束后立即销毁并核验释放。
 - **凭据与访问保护**：严禁提交 `.env`、真实云 AK/SK、OIDC/加密密钥或 SSH/VNC 凭据；MCP 调用受角色、scope、资源归属与工作空间约束，不要将 access token 或实例凭据交给不受信任的客户端或 Agent。
 - **账单口径说明**：平台账单用于费用可见性、班级分摊与归属审计；原始云账单及最终结算金额仍以云厂商官方账单为准。

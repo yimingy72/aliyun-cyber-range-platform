@@ -49,6 +49,7 @@ const MCP_PATTERNS = [
 
 const SCRIPTS_DEPLOY_PATTERNS = [
   /^scripts\//,
+  /^skills\//,
   /^deploy\//,
   /^docker-compose[^/]*\.ya?ml$/,
   /^infra\/keycloak(?:-unified)?\//,

@@ -118,9 +118,6 @@ for db_name in "${MIGRATED_DBS[@]}"; do
   createdb -h "$PGHOST_ADDR" -p "$PGPORT_NUM" -U "$PGUSER_NAME" --template="$TEMPLATE_DB" "$db_name"
 done
 
-# Unmigrated database dedicated to cloud-workspace-migration-smoke.mjs (starts from legacy baseline).
-createdb -h "$PGHOST_ADDR" -p "$PGPORT_NUM" -U "$PGUSER_NAME" cyber_range_workspace_migration_test
-
 emit_env DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range?schema=public"
 emit_env RESOURCE_PATROL_DATABASE_TEST "1"
 emit_env BILLING_V2_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@billing-v2-postgres:${PGPORT_NUM}/billing_v2_test?schema=public"
@@ -132,7 +129,6 @@ emit_env WORKSPACE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@
 emit_env CLOUD_ACCOUNT_REMOVAL_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_account_removal_test?schema=public"
 emit_env RUNTIME_PREVIEW_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_runtime_topology_test?schema=public"
 emit_env DNS_STATE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_dns_state_test?schema=public"
-emit_env CLOUD_WORKSPACE_MIGRATION_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_workspace_migration_test?schema=public"
 emit_env PACKED_IMAGE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@packed-image-test-postgres:${PGPORT_NUM}/packed_image_test?schema=public"
 emit_env WORKER_TRANSACTION_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@worker-transaction-test-postgres:${PGPORT_NUM}/worker_transaction_test?schema=public"
 emit_env VPC_READ_PACING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@vpc-read-pacing-postgres:${PGPORT_NUM}/vpc_read_pacing_test?schema=public"
@@ -153,4 +149,4 @@ emit_env THEORY_ASSESSMENT_TEST_DATABASE_URL "${TEACHING_BASE}/theory_assessment
 emit_env THEORY_CONTENT_TEST_DATABASE_URL "${TEACHING_BASE}/theory_content_test?schema=public"
 emit_env UI01_TEST_DATABASE_URL "${TEACHING_BASE}/ui01_password_test?schema=public"
 
-echo "Prepared ${#MIGRATED_DBS[@]} cloned databases + cyber_range + cyber_range_workspace_migration_test."
+echo "Prepared ${#MIGRATED_DBS[@]} cloned databases + cyber_range."

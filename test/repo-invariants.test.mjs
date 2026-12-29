@@ -23,8 +23,8 @@ function withTempRepo(files, fn) {
   }
 }
 
-test('live repository satisfies all executable code invariants', () => {
-  const errors = checkRepoInvariants(repoRoot);
+test('live repository satisfies all executable code, doc, and skill contract invariants', () => {
+  const errors = checkRepoInvariants(repoRoot, { checkDocs: true });
   assert.deepEqual(errors, []);
 });
 
