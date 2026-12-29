@@ -1,37 +1,34 @@
-import type { ToolDefinition } from './tool-context';
 import * as z from 'zod/v4';
+
+import { defineTool, pickOperation } from './framework';
 import {
+  imageAssetOperationInputSchema,
   imageCatalogCustomDeleteInputSchema,
   imageCatalogListInputSchema,
   imageCatalogSyncInputSchema,
-  imageAssetOperationInputSchema,
   imageCollectInputSchema,
   imageImportJobListInputSchema,
   imageImportJobRetryInputSchema,
   imageListInputSchema,
-  imageTagListInputSchema,
+  imageRenameInputSchema,
   imageTagCreateInputSchema,
   imageTagDeleteInputSchema,
+  imageTagListInputSchema,
   imageTagsSetInputSchema,
-  imageRenameInputSchema,
 } from './input-schemas';
 import {
-  imageCatalogOutputSchema,
-  imageTagOutputSchema,
-  imageTagListOutputSchema,
   customImageCleanupOutputSchema,
+  imageCatalogOutputSchema,
   imageImportJobListOutputSchema,
   imageImportJobSchema,
+  imageTagListOutputSchema,
+  imageTagOutputSchema,
   removedOutputSchema,
   resourceListOutputSchema,
   resourceOutputSchema,
   resultOutputSchema,
 } from './output-schemas';
-
-const operation = (args: { idempotencyKey?: string; confirmationId?: string }) => ({
-  idempotencyKey: args.idempotencyKey,
-  confirmationId: args.confirmationId,
-});
+import type { ToolDefinition } from './tool-context';
 
 const acrListInput = z.strictObject({
   page: z.number().int().min(1).max(999999).optional(),
@@ -42,215 +39,101 @@ const acrListOutput = resultOutputSchema(z.object({
   state: z.enum(['idle', 'running', 'ready', 'failed']), error: z.string().nullable(), syncedAt: z.string().nullable(),
   regionCount: z.number(), instanceCount: z.number(), repositoryCount: z.number(), imageCount: z.number(),
   page: z.number(), pageSize: z.number(), total: z.number(),
-  items: z.array(z.object({ id: z.string(), region: z.string(), instance: z.string(), repository: z.string(), tag: z.string(),
-    digest: z.string().nullable(), domains: z.array(z.string()), status: z.string(), updatedAt: z.string().nullable() })),
+  items: z.array(z.object({
+    id: z.string(), region: z.string(), instance: z.string(), repository: z.string(), tag: z.string(),
+    digest: z.string().nullable(), domains: z.array(z.string()), status: z.string(), updatedAt: z.string().nullable(),
+  })),
 }));
 
 export const imageTools: ToolDefinition[] = [
-  {
-    name: 'acr_image_catalog_list', title: '查询 ACR 容器镜像',
-    description: '仅管理员查询当前阿里云工作空间上次同步的 ACR 企业版镜像版本，包含同步状态和分页。',
-    requiredScopes: ['images:read'], adminOnly: true, readOnlyHint: true, inputSchema: acrListInput, outputSchema: acrListOutput,
-    call(context, args) { return context.client.listAcrImageCatalog(args as z.infer<typeof acrListInput>); },
-  },
-  {
-    name: 'acr_image_catalog_sync', title: '同步 ACR 容器镜像',
-    description: '仅管理员发起当前阿里云工作空间的企业版实例、仓库、标签目录同步，不修改 ACR 镜像。用 acr_image_catalog_list 查看结果。',
-    requiredScopes: ['images:read'], adminOnly: true, annotations: { destructiveHint: false, idempotentHint: true },
-    inputSchema: z.strictObject({}), outputSchema: resultOutputSchema(z.object({ state: z.literal('running') })),
-    call(context) { return context.client.syncAcrImageCatalog(); },
-  },
-  {
-    name: 'platform_container_image_list', title: '查询平台容器镜像',
-    description: '查询当前工作空间已收录的容器镜像资产；暂不支持创建容器实例，也不返回仓库凭据或镜像引用。',
-    requiredScopes: ['images:read'], readOnlyHint: true,
-    inputSchema: z.strictObject({}), outputSchema: resourceListOutputSchema,
-    call(context) { return context.client.listPlatformContainerImages(); },
-  },
-  {
-    name: 'platform_image_tag_list', title: '查询镜像标签字典',
-    description: '查询当前工作空间的镜像标签定义（id、name），用于选择资产关联标签或由管理员删除定义。',
-    requiredScopes: ['images:read'], readOnlyHint: true,
-    inputSchema: imageTagListInputSchema, outputSchema: imageTagListOutputSchema,
-    call(context) { return context.client.listPlatformImageTags(); },
-  },
-  {
-    name: 'platform_image_tag_create', title: '创建镜像标签定义',
-    description: '仅管理员创建当前工作空间镜像标签定义，不自动关联资产。名称在工作空间内唯一；调用前取得用户确认。',
-    requiredScopes: ['images:write'], adminOnly: true, annotations: { destructiveHint: false, idempotentHint: false },
-    inputSchema: imageTagCreateInputSchema, outputSchema: imageTagOutputSchema,
-    call(context, args) {
-      const input = args as { name: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.createPlatformImageTag(input.name, operation(input));
+  defineTool('acr_image_catalog_list', {
+    requiredScopes: ['images:read'], inputSchema: acrListInput, outputSchema: acrListOutput,
+    call: ({ client }, args) => client.listAcrImageCatalog(args as z.infer<typeof acrListInput>),
+  }),
+  defineTool('acr_image_catalog_sync', {
+    requiredScopes: ['images:read'], inputSchema: z.strictObject({}), outputSchema: resultOutputSchema(z.object({ state: z.literal('running') })),
+    call: ({ client }) => client.syncAcrImageCatalog(),
+  }),
+  defineTool('platform_container_image_list', {
+    requiredScopes: ['images:read'], inputSchema: z.strictObject({}), outputSchema: resourceListOutputSchema,
+    call: ({ client }) => client.listPlatformContainerImages(),
+  }),
+  defineTool('platform_image_tag_list', {
+    requiredScopes: ['images:read'], inputSchema: imageTagListInputSchema, outputSchema: imageTagListOutputSchema,
+    call: ({ client }) => client.listPlatformImageTags(),
+  }),
+  defineTool('platform_image_tag_create', {
+    requiredScopes: ['images:write'], inputSchema: imageTagCreateInputSchema, outputSchema: imageTagOutputSchema,
+    call: ({ client }, args) => client.createPlatformImageTag(args.name as string, pickOperation(args)),
+  }),
+  defineTool('platform_image_tag_delete', {
+    requiredScopes: ['images:write'], inputSchema: imageTagDeleteInputSchema, outputSchema: removedOutputSchema('platformImageTagId'),
+    call: ({ client }, args) => client.deletePlatformImageTag(args.platformImageTagId as string, pickOperation(args)),
+  }),
+  defineTool('platform_image_tags_set', {
+    requiredScopes: ['images:write'], inputSchema: imageTagsSetInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => client.setPlatformImageTags(args.platformImageAssetId as string, args.tagIds as string[], pickOperation(args)),
+  }),
+  defineTool('platform_image_list', {
+    requiredScopes: ['images:read'], inputSchema: imageListInputSchema, outputSchema: resourceListOutputSchema,
+    call: ({ client }, args) => client.listPlatformImages((args.view as 'platform' | 'mine' | undefined) ?? 'platform'),
+  }),
+  defineTool('platform_image_collect', {
+    requiredScopes: ['images:write'], inputSchema: imageCollectInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => {
+      const visibility = args.visibility as 'private' | undefined;
+      return client.collectPlatformImage(
+        { snapshotId: args.snapshotId as string, displayName: args.displayName as string, ...(visibility ? { visibility } : {}) },
+        pickOperation(args),
+      );
     },
-  },
-  {
-    name: 'platform_image_tag_delete', title: '删除镜像标签定义',
-    description: '仅管理员删除当前工作空间的准确标签定义，同时移除该空间全部镜像的此标签关联；保留镜像、快照和云资源。调用前确认删除范围，按服务端二阶段确认执行。',
-    requiredScopes: ['images:write'], adminOnly: true, annotations: { destructiveHint: true, idempotentHint: false },
-    inputSchema: imageTagDeleteInputSchema, outputSchema: removedOutputSchema('platformImageTagId'),
-    call(context, args) {
-      const input = args as { platformImageTagId: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.deletePlatformImageTag(input.platformImageTagId, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_tags_set', title: '替换镜像标签关联',
-    description: 'owner或管理员按完整tagIds集合替换准确镜像资产的全部标签关联；[]清空关联。普通用户不能修改他人资产，公开可见不等于可修改。保留全局标签定义，不操作云标签/资源；调用前取得用户确认。',
-    requiredScopes: ['images:write'], annotations: { destructiveHint: false, idempotentHint: true },
-    inputSchema: imageTagsSetInputSchema, outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { platformImageAssetId: string; tagIds: string[]; idempotencyKey?: string; confirmationId?: string };
-      return context.client.setPlatformImageTags(input.platformImageAssetId, input.tagIds, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_list',
-    title: '查询平台镜像',
-    description: '对应镜像中心的“平台镜像/我的镜像”列表。返回当前调用者可见的平台镜像资产；创建独立实例或转换拓扑前，用返回的资产 ID 与 imageId 精确定位镜像。',
-    requiredScopes: ['images:read'],
-    readOnlyHint: true,
-    inputSchema: imageListInputSchema,
-    outputSchema: resourceListOutputSchema,
-    call(context, args) {
-      return context.client.listPlatformImages((args as { view?: 'platform' | 'mine' }).view ?? 'platform');
-    },
-  },
-  {
-    name: 'platform_image_collect',
-    title: '收录镜像为平台资产',
-    description: '对应镜像中心的“收录”。仅管理员将已同步的云镜像快照纳入平台镜像资产；会创建可管理资产，visibility=private 仅收录到我的镜像，省略则收录到平台镜像；已有资产的归属和可见性不变。',
-    requiredScopes: ['images:write'], adminOnly: true,
-    inputSchema: imageCollectInputSchema,
-    outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { snapshotId: string; displayName: string; visibility?: 'private'; idempotencyKey?: string; confirmationId?: string };
-      return context.client.collectPlatformImage({ snapshotId: input.snapshotId, displayName: input.displayName, ...(input.visibility ? { visibility: input.visibility } : {}) }, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_rename',
-    title: '重命名平台镜像',
-    description: '对应镜像中心的“重命名”。只修改指定平台镜像资产的显示名称，不改变云镜像内容；调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    inputSchema: imageRenameInputSchema,
-    outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { platformImageAssetId: string; displayName: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.renamePlatformImage(input.platformImageAssetId, input.displayName, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_publish',
-    title: '发布平台镜像',
-    description: '对应镜像中心的“发布到平台”。所有者将自己的可用镜像设为平台可见，供其他用户使用；调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    inputSchema: imageAssetOperationInputSchema,
-    outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { platformImageAssetId: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.publishPlatformImage(input.platformImageAssetId, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_unpublish',
-    title: '取消发布平台镜像',
-    description: '对应镜像中心的“取消发布”。所有者或管理员将已发布的用户镜像恢复为私有可见性；调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    inputSchema: imageAssetOperationInputSchema,
-    outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { platformImageAssetId: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.unpublishPlatformImage(input.platformImageAssetId, operation(input));
-    },
-  },
-  {
-    name: 'platform_image_remove',
-    title: '移除镜像收录',
-    description: '仅移除管理员维护的无个人归属目录条目或本人的公共镜像收录，保留云镜像。发布镜像回退为私有请使用取消发布工具。',
-    requiredScopes: ['images:write'],
-    annotations: { destructiveHint: true, idempotentHint: false },
-    inputSchema: imageAssetOperationInputSchema,
-    outputSchema: removedOutputSchema('platformImageAssetId'),
-    async call(context, args) {
-      const input = args as { platformImageAssetId: string; idempotencyKey?: string; confirmationId?: string };
-      const id = input.platformImageAssetId;
-      await context.client.removePlatformImage(id, operation(input));
+  }),
+  defineTool('platform_image_rename', {
+    requiredScopes: ['images:write'], inputSchema: imageRenameInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => client.renamePlatformImage(args.platformImageAssetId as string, args.displayName as string, pickOperation(args)),
+  }),
+  defineTool('platform_image_publish', {
+    requiredScopes: ['images:write'], inputSchema: imageAssetOperationInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => client.publishPlatformImage(args.platformImageAssetId as string, pickOperation(args)),
+  }),
+  defineTool('platform_image_unpublish', {
+    requiredScopes: ['images:write'], inputSchema: imageAssetOperationInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => client.unpublishPlatformImage(args.platformImageAssetId as string, pickOperation(args)),
+  }),
+  defineTool('platform_image_remove', {
+    requiredScopes: ['images:write'], inputSchema: imageAssetOperationInputSchema, outputSchema: removedOutputSchema('platformImageAssetId'),
+    async call({ client }, args) {
+      const id = args.platformImageAssetId as string;
+      await client.removePlatformImage(id, pickOperation(args));
       return { removed: true, platformImageAssetId: id };
     },
-  },
-  {
-    name: 'platform_image_delete_owned',
-    title: '删除本人云镜像',
-    description: '对应“我的镜像”的删除。仅所有者可删除来源可核验的本人导入或打包云镜像及平台记录，保留关联快照；调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    annotations: { destructiveHint: true, idempotentHint: false },
-    inputSchema: imageAssetOperationInputSchema,
-    outputSchema: resourceOutputSchema,
-    call(context, args) {
-      const input = args as { platformImageAssetId: string; idempotencyKey?: string; confirmationId?: string };
-      return context.client.deleteOwnedPlatformImage(input.platformImageAssetId, operation(input));
-    },
-  },
-  {
-    name: 'image_catalog_list',
-    title: '查询云镜像目录',
-    description: '对应镜像中心的公共镜像或自定义镜像目录。返回云镜像快照及已收录条目；自定义目录只返回当前云账号范围内的镜像。',
-    requiredScopes: ['images:read'],
-    readOnlyHint: true,
-    inputSchema: imageCatalogListInputSchema,
-    outputSchema: imageCatalogOutputSchema,
-    call(context, args) {
-      return context.client.listImageCatalog((args as { scope: 'public' | 'custom' }).scope);
-    },
-  },
-  {
-    name: 'image_catalog_sync',
-    title: '同步云镜像目录',
-    description: '对应镜像中心的“同步镜像”。从当前已验证云账号刷新公共或自定义镜像目录缓存，不上传、不创建或删除云镜像。',
-    requiredScopes: ['images:read'],
-    annotations: { idempotentHint: true },
-    inputSchema: imageCatalogSyncInputSchema,
-    outputSchema: imageCatalogOutputSchema,
-    call(context, args) {
-      return context.client.syncImageCatalog((args as { scope: 'public' | 'custom' }).scope);
-    },
-  },
-  {
-    name: 'image_catalog_custom_delete',
-    title: '删除自定义云镜像',
-    description: '永久删除指定云自定义镜像。显式deleteOwnedSnapshots=true时，仅对平台新打包且有完整来源证明的镜像回收确切快照，拒绝共享/外部快照，不强制删除。云终态确认后removed=true；失败保留材料用相同目标重试。调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    annotations: { destructiveHint: true, idempotentHint: false },
-    inputSchema: imageCatalogCustomDeleteInputSchema,
-    outputSchema: customImageCleanupOutputSchema,
-    async call(context, args) {
-      const input = args as { snapshotId: string; deleteOwnedSnapshots?: boolean; idempotencyKey?: string; confirmationId?: string };
-      return context.client.removeCustomImageSnapshot(input.snapshotId, { deleteOwnedSnapshots: input.deleteOwnedSnapshots }, operation(input));
-    },
-  },
-  {
-    name: 'image_import_job_list',
-    title: '查询镜像导入任务',
-    description: '对应镜像中心“我的镜像”中的导入任务状态。返回当前调用者可见的本地文件镜像导入记录，不返回预签名上传地址。',
-    requiredScopes: ['images:read'],
-    readOnlyHint: true,
-    inputSchema: imageImportJobListInputSchema,
-    outputSchema: imageImportJobListOutputSchema,
-    call(context) {
-      return context.client.listImageImportJobs();
-    },
-  },
-  {
-    name: 'image_import_job_retry',
-    title: '重试镜像导入任务',
-    description: '对应镜像中心导入失败后的“重试”。仅对失败导入任务重新提交云端镜像导入，可能创建云镜像资源；调用前必须取得用户确认。',
-    requiredScopes: ['images:write'],
-    annotations: { destructiveHint: false, idempotentHint: false },
-    inputSchema: imageImportJobRetryInputSchema,
-    outputSchema: resultOutputSchema(imageImportJobSchema),
-    call(context, args) {
-      return context.client.retryImageImport((args as { imageImportJobId: string }).imageImportJobId);
-    },
-  },
+  }),
+  defineTool('platform_image_delete_owned', {
+    requiredScopes: ['images:write'], inputSchema: imageAssetOperationInputSchema, outputSchema: resourceOutputSchema,
+    call: ({ client }, args) => client.deleteOwnedPlatformImage(args.platformImageAssetId as string, pickOperation(args)),
+  }),
+  defineTool('image_catalog_list', {
+    requiredScopes: ['images:read'], inputSchema: imageCatalogListInputSchema, outputSchema: imageCatalogOutputSchema,
+    call: ({ client }, args) => client.listImageCatalog(args.scope as 'public' | 'custom'),
+  }),
+  defineTool('image_catalog_sync', {
+    requiredScopes: ['images:read'], inputSchema: imageCatalogSyncInputSchema, outputSchema: imageCatalogOutputSchema,
+    call: ({ client }, args) => client.syncImageCatalog(args.scope as 'public' | 'custom'),
+  }),
+  defineTool('image_catalog_custom_delete', {
+    requiredScopes: ['images:write'], inputSchema: imageCatalogCustomDeleteInputSchema, outputSchema: customImageCleanupOutputSchema,
+    call: ({ client }, args) => client.removeCustomImageSnapshot(
+      args.snapshotId as string,
+      { deleteOwnedSnapshots: args.deleteOwnedSnapshots as boolean | undefined },
+      pickOperation(args),
+    ),
+  }),
+  defineTool('image_import_job_list', {
+    requiredScopes: ['images:read'], inputSchema: imageImportJobListInputSchema, outputSchema: imageImportJobListOutputSchema,
+    call: ({ client }) => client.listImageImportJobs(),
+  }),
+  defineTool('image_import_job_retry', {
+    requiredScopes: ['images:write'], inputSchema: imageImportJobRetryInputSchema, outputSchema: resultOutputSchema(imageImportJobSchema),
+    call: ({ client }, args) => client.retryImageImport(args.imageImportJobId as string),
+  }),
 ];
