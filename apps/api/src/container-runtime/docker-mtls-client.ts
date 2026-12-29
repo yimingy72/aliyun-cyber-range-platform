@@ -746,9 +746,10 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
 
     return new Promise<DockerExecStreamHandle>((resolve, reject) => {
       let settled = false;
-      const failOnce = (err: DockerMtlsError) => {
+      const failOnce = (err: DockerMtlsError, beforeReject?: () => void) => {
         if (settled) return;
         settled = true;
+        beforeReject?.();
         reject(err);
       };
 
@@ -763,15 +764,18 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => chunks.push(chunk));
           res.on('error', (err) => failOnce(this.dockerError('POST', requestPath, `Docker exec response error: ${err.message}`, { code: (err as NodeJS.ErrnoException).code })));
-          res.on('end', () =>
-            failOnce(this.dockerError('POST', requestPath, `Docker exec start expected HTTP 101 Upgrade, got ${res.statusCode ?? 'unknown'}: ${Buffer.concat(chunks).toString('utf8')}`, { statusCode: res.statusCode })),
-          );
+          res.on('end', () => {
+            req.setTimeout(0);
+            failOnce(this.dockerError('POST', requestPath, `Docker exec start expected HTTP 101 Upgrade, got ${res.statusCode ?? 'unknown'}: ${Buffer.concat(chunks).toString('utf8')}`, { statusCode: res.statusCode }));
+          });
         },
       );
 
       req.setTimeout(this.timeoutMs, () => {
-        req.destroy();
-        failOnce(this.dockerError('POST', requestPath, `Docker exec upgrade timed out after ${this.timeoutMs}ms`, { code: 'ETIMEDOUT' }));
+        failOnce(
+          this.dockerError('POST', requestPath, `Docker exec upgrade timed out after ${this.timeoutMs}ms`, { code: 'ETIMEDOUT' }),
+          () => req.destroy(),
+        );
       });
 
       req.on('upgrade', (_res: http.IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -941,13 +945,16 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
     return new Promise((resolve, reject) => {
       let settled = false;
       let responseReceived = false;
-      const failOnce = (err: DockerMtlsError) => {
+      let req: http.ClientRequest | undefined;
+      const failOnce = (err: DockerMtlsError, beforeReject?: () => void) => {
         if (settled) return;
         settled = true;
+        req?.setTimeout?.(0);
+        beforeReject?.();
         reject(err);
       };
 
-      const req = this.requestImpl(this.buildHttpsOptions(method, fullPath, headers), (res) => {
+      req = this.requestImpl(this.buildHttpsOptions(method, fullPath, headers), (res) => {
         responseReceived = true;
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -966,6 +973,7 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
         res.on('end', () => {
           if (settled) return;
           settled = true;
+          req?.setTimeout?.(0);
           const statusCode = res.statusCode ?? 0;
           const body = Buffer.concat(chunks).toString('utf8');
           const ok = options?.allowedStatusCodes ? options.allowedStatusCodes.includes(statusCode) : statusCode >= 200 && statusCode < 300;
@@ -983,10 +991,12 @@ export class DockerMtlsClient implements DockerMtlsClientLike {
       });
 
       req.setTimeout(effectiveTimeoutMs, () => {
-        req.destroy();
-        failOnce(this.dockerError(method, path, `Docker API ${method} ${path} timed out after ${effectiveTimeoutMs}ms`, {
-          code: 'ETIMEDOUT', beforeResponse: !responseReceived,
-        }));
+        failOnce(
+          this.dockerError(method, path, `Docker API ${method} ${path} timed out after ${effectiveTimeoutMs}ms`, {
+            code: 'ETIMEDOUT', beforeResponse: !responseReceived,
+          }),
+          () => req?.destroy(),
+        );
       });
 
       req.on('error', (err) =>

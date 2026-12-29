@@ -684,7 +684,7 @@ export class TheoryAssessmentService {
     return classes.filter((row) => row.cloudWorkspaceId && hasTeachingPermission(grants, actor.id, 'module.teaching.access', row.cloudWorkspaceId, row.id));
   }
 
-  schedule(request: Request, zone: unknown) {
+  async schedule(request: Request, zone: unknown) {
     const timeZone = scheduleTimeZone(zone);
     return this.transaction(async (tx) => {
       const classes = await this.teacherClassScope(tx, request, 'teaching.task.read');
@@ -693,7 +693,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  learnerSchedule(request: Request, zone: unknown) {
+  async learnerSchedule(request: Request, zone: unknown) {
     const timeZone = scheduleTimeZone(zone);
     return this.transaction(async (tx) => {
       const now = new Date();
@@ -753,7 +753,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  tasks(request: Request, query: TaskListQuery, gradeOnly = false) {
+  async tasks(request: Request, query: TaskListQuery, gradeOnly = false) {
     const { page, pageSize, take, skip } = pagination(query);
     const search = stringValue(query.search, 120, '搜索关键词过长。', true);
     const window = scheduleWindow(query);
@@ -857,7 +857,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  participants(request: Request, taskId: string, query: Query, withGrades = false) {
+  async participants(request: Request, taskId: string, query: Query, withGrades = false) {
     const { page, pageSize, take, skip } = pagination(query);
     const search = stringValue(query.search, 120, '搜索关键词过长。', true);
     return this.transaction(async (tx) => {
@@ -919,7 +919,7 @@ export class TheoryAssessmentService {
     }, withGrades ? Prisma.TransactionIsolationLevel.RepeatableRead : undefined);
   }
 
-  publish(request: Request, taskId: string, expected: unknown) {
+  async publish(request: Request, taskId: string, expected: unknown) {
     const revision = boundedInteger(expected, MAX_REVISION, '任务版本无效。');
     return withVerifiedAttachmentObjects(
       (check) =>
@@ -992,7 +992,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  learnerTasks(request: Request, query: LearnerTaskQuery) {
+  async learnerTasks(request: Request, query: LearnerTaskQuery) {
     const { page, pageSize, take, skip } = pagination(query);
     const search = stringValue(query.search, 120, '搜索关键词过长。', true);
     const kind = taskKind(query.kind) ?? 'assessment';
@@ -1066,7 +1066,7 @@ export class TheoryAssessmentService {
     return tx.$queryRaw`SELECT "id" FROM "TheoryAssessmentAttempt" WHERE "id" = ${attemptId} FOR UPDATE`;
   }
 
-  start(request: Request, taskId: string, operation: unknown, replace?: { attemptId: unknown; expectedRevision: unknown }) {
+  async start(request: Request, taskId: string, operation: unknown, replace?: { attemptId: unknown; expectedRevision: unknown }) {
     const operationId = identifier(operation, '请求编号无效。');
     const restart = replace && { attemptId: identifier(replace.attemptId), revision: boundedInteger(replace.expectedRevision, MAX_REVISION, '作答版本无效。') };
     return this.transaction(async (tx) => {
@@ -1219,7 +1219,7 @@ export class TheoryAssessmentService {
     return { ...file, stream };
   }
 
-  save(request: Request, attemptId: string, questionId: string, expected: unknown, selection: unknown, textAnswer?: unknown) {
+  async save(request: Request, attemptId: string, questionId: string, expected: unknown, selection: unknown, textAnswer?: unknown) {
     const revision = boundedInteger(expected, MAX_REVISION, '作答版本无效。');
     return this.transaction(async (tx) => {
       const { attempt, now, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
@@ -1254,7 +1254,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  submit(request: Request, attemptId: string, expected: unknown) {
+  async submit(request: Request, attemptId: string, expected: unknown) {
     const revision = boundedInteger(expected, MAX_REVISION, '作答版本无效。');
     return this.transaction(async (tx) => {
       const { attempt, now, cloudWorkspaceId } = await this.ownAttempt(tx, request, attemptId);
@@ -1264,7 +1264,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  results(request: Request, taskId: string, query: Query) {
+  async results(request: Request, taskId: string, query: Query) {
     const { page, pageSize, take, skip } = pagination(query);
     return this.transaction(async (tx) => {
       const { task } = await this.teacherTask(tx, request, taskId, 'teaching.grade.read');
@@ -1302,7 +1302,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  publishResults(request: Request, taskId: string, expected: unknown) {
+  async publishResults(request: Request, taskId: string, expected: unknown) {
     const revision = boundedInteger(expected, MAX_REVISION, '任务版本无效。');
     return this.transaction(async (tx) => {
       const { task } = await this.teacherTask(tx, request, taskId, 'teaching.grade.publish', true);
@@ -1313,7 +1313,7 @@ export class TheoryAssessmentService {
     });
   }
 
-  revoke(request: Request, taskId: string, userId: string, expected: unknown) {
+  async revoke(request: Request, taskId: string, userId: string, expected: unknown) {
     const revision = boundedInteger(expected, MAX_REVISION, '任务版本无效。');
     return this.transaction(async (tx) => {
       const { task } = await this.teacherTask(tx, request, taskId, 'teaching.task.manage', true);
@@ -1359,7 +1359,7 @@ export class TheoryAssessmentService {
     return rows.map((row) => publishedRecord(row, now, aggregates.get(row.taskId), includeExplanations, metaCache));
   }
 
-  records(request: Request, query: RecordQuery) {
+  async records(request: Request, query: RecordQuery) {
     const { page, pageSize, take, skip } = pagination(query);
     const taskId = query.taskId === undefined ? undefined : identifier(query.taskId, '任务编号无效。');
     const kind = taskKind(query.kind);

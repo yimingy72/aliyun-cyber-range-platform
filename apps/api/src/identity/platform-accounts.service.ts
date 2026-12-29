@@ -253,13 +253,13 @@ export class PlatformAccountsService implements OnModuleInit, OnModuleDestroy {
         this.isAdminActor(request, tx),
         tx.platformUser.count({ where }),
       ]);
-      const issuer = this.issuer();
+      let cachedIssuer: string | undefined;
       return {
         items: accounts.map((account) => {
           const operation = operations.find((item) => item.targetUserId === account.id);
           const ownOperation = operation?.actorUserId === request.adminUser.id && (operation.requestData as OperationData).teacherWorkspaceId === workspaceId ? operation : null;
           const pending = Boolean(account.identityActiveOperationId || (operation && !terminal.has(operation.state)));
-          const canEdit = !pending && account.id !== request.adminUser.id && account.oidcIssuer === issuer && Boolean(account.oidcSubject);
+          const canEdit = !pending && account.id !== request.adminUser.id && account.oidcIssuer === (cachedIssuer ??= this.issuer()) && Boolean(account.oidcSubject);
           return {
             id: account.id, username: account.loginUsername, displayName: account.displayName, status: account.status,
             classes: account.classTeacherSeats.filter((s) => !s.class.deletedAt && s.class.cloudWorkspaceId === workspaceId).map((s) => ({ id: s.class.id, name: s.class.name })),

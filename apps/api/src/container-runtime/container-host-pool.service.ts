@@ -348,12 +348,12 @@ export class ContainerHostPoolService {
     else this.pendingSingleContainerCountByHost.set(key, next);
   }
 
-  registerHost(host: ContainerHostRecord): void {
+  private storeHostRecord(host: ContainerHostRecord): ContainerHostRecord {
     const wsId = host.cloudWorkspaceId?.trim() || undefined;
     const storageKey = hostStorageKey(host.hostKey, wsId);
     if (this.hosts.get(storageKey)?.registryPullHost !== host.registryPullHost) this.evictDockerClient(storageKey);
     this.reserveHostKey(host.hostKey, wsId);
-    this.hosts.set(storageKey, {
+    const stored: ContainerHostRecord = {
       ...host,
       ...(wsId ? { cloudWorkspaceId: wsId } : {}),
       role: host.role ?? host.state,
@@ -363,7 +363,13 @@ export class ContainerHostPoolService {
       allocatedProxyPorts: { ...(host.allocatedProxyPorts ?? {}) },
       allocatedTcpForwardPorts: { ...(host.allocatedTcpForwardPorts ?? {}) },
       attachedZonePorts: { ...host.attachedZonePorts },
-    });
+    };
+    this.hosts.set(storageKey, stored);
+    return stored;
+  }
+
+  registerHost(host: ContainerHostRecord): void {
+    this.storeHostRecord(host);
   }
 
   getHost(hostKey: string, cloudWorkspaceId?: string): ContainerHostRecord | undefined {
@@ -1367,9 +1373,8 @@ export class ContainerHostPoolService {
       attachedZonePorts: created.attachedZonePorts ?? {},
       lastUsedAt: this.clock().toISOString(),
     };
-    this.registerHost(hostRecord);
-    const stored = this.hosts.get(hostStorageKey(hostRecord.hostKey, input.cloudWorkspaceId))!;
-    await this.notifyObserver((obs) => obs.onHostReady?.(this.cloneHost(stored), input.cloudWorkspaceId));
+    const stored = this.storeHostRecord(hostRecord);
+    await this.notifyObserver((obs) => obs.onHostReady?.(this.cloneHost(stored), stored.cloudWorkspaceId ?? input.cloudWorkspaceId));
     return stored;
   }
 

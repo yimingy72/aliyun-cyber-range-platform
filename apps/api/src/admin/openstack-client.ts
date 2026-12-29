@@ -704,11 +704,12 @@ export class OpenStackClient {
     return this.deleteById('network', 'deleteFloatingIp', 'floatingIpId', floatingIpId, (id) => `/floatingips/${id}`, options, 'v2.0');
   }
 
-  removeRouterInterface(routerId: string, target: { subnetId?: string; portId?: string }, options: OpenStackDeleteOptions = {}): Promise<void> {
+  async removeRouterInterface(routerId: string, target: { subnetId?: string; portId?: string }, options: OpenStackDeleteOptions = {}): Promise<void> {
+    const id = this.encodeId(routerId, 'routerId', 'network', 'removeRouterInterface');
     if (!target.subnetId && !target.portId) {
       throw this.clientError(400, 'INVALID_ROUTER_INTERFACE', 'removeRouterInterface requires subnetId or portId', 'network', 'removeRouterInterface');
     }
-    return this.updateRouterInterface('remove', routerId, target, options);
+    return this.updateRouterInterface('remove', id, target, options, true);
   }
 
   addRouterInterface(routerId: string, target: { subnetId?: string; portId?: string }, regionId?: string): Promise<void> {
@@ -969,9 +970,10 @@ export class OpenStackClient {
     routerId: string,
     target: { subnetId?: string; portId?: string },
     options: OpenStackDeleteOptions = {},
+    alreadyEncoded = false,
   ): Promise<void> {
     const operation = action === 'add' ? 'addRouterInterface' : 'removeRouterInterface';
-    const id = this.encodeId(routerId, 'routerId', 'network', operation);
+    const id = alreadyEncoded ? routerId : this.encodeId(routerId, 'routerId', 'network', operation);
     const { url } = await this.resolveServiceUrl('network', `/routers/${id}/${action}_router_interface`, undefined, options.regionId, 'v2.0');
     try {
       const response = await this.authedRequest({
