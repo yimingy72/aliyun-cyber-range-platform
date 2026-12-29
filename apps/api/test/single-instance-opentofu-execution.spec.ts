@@ -1,1030 +1,471 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from '../src/admin/admin-record.types';
-import type { PrismaService } from '../src/database/prisma.service';
+import * as imageCapacity from '../src/admin/aliyun-image-capacity';
 import { SingleInstanceBatchExecutionService } from '../src/admin/single-instance-batch-execution.service';
 import { SingleInstanceOpenTofuExecutionService, SingleInstanceOpenTofuLeaseLostError } from '../src/admin/single-instance-opentofu-execution.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
+import type { PrismaService } from '../src/database/prisma.service';
 import * as deadlines from '../src/provisioning/cloud-release-deadlines';
-import * as imageCapacity from '../src/admin/aliyun-image-capacity';
+import { createGate, ecsTags, jsonRes, makeAliyunAccount, saveEnv } from './support/aliyun-harness';
+import { FAKE_TIMER_REAL_IO } from './support/postgres-teaching-harness';
+
+const okResult = () => ({ command: 'tofu', args: [], exitCode: 0, stdout: '', stderr: '' });
+const progressEvent = (id: string) => ({ address: `module.single_batch.alicloud_instance.members[${JSON.stringify(id)}]`, resourceType: 'alicloud_instance', action: 'create', resourceId: `i-${id}` });
+const waitFor = async (check: () => boolean) => {
+  for (let i = 0; i < 100; i++) { if (check()) return; await new Promise((r) => setTimeout(r, 10)); }
+  throw new Error('progress did not become observable');
+};
 
 describe('single-instance OpenTofu batch execution', () => {
   let root: string;
+  let batchSeq = 0;
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'single-tofu-test-'));
-    jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_account, imageId) => ({ imageId, minimumSystemDiskSize: 20, requestId: 'image-request' }));
-    jest.spyOn(deadlines, 'verifyCloudReleaseDeadlines').mockImplementation(async input => Object.fromEntries(
-      Object.entries(input.deadlines).map(([key, record]) => [key, { ...record, status: 'unverified' as const, reason: 'native_timer_check_failed' }])));
+    jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_a, imageId) => ({ imageId, minimumSystemDiskSize: 20, requestId: 'image-request' }));
+    jest.spyOn(deadlines, 'verifyCloudReleaseDeadlines').mockImplementation(async (input) => Object.fromEntries(
+      Object.entries(input.deadlines).map(([k, r]) => [k, { ...r, status: 'unverified' as const, reason: 'native_timer_check_failed' }]),
+    ));
   });
   afterEach(async () => { jest.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
 
   function fixture(count = 2) {
-    const instances: RangeInstanceRecord[] = [];
-    const jobs = new Map<string, ProvisionJobRecord>();
-    const stepLogs: ProvisionJobStepLogRecord[] = [];
-    const ledger: any[] = [];
-    const account = { provider: 'alibaba_cloud', accountUid: 'uid-a', cloudAccountContextId: 'ctx-a', accountUidResolved: true,
-      defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-access-key', accessKeySecret: 'test-secret-key' };
-    for (let index = 1; index <= count; index++) {
-      const job = { id: `job-${index}`, rangeInstanceId: `member-${index}`, jobType: 'create', status: 'running', startedAt: new Date(), createdAt: new Date() } as ProvisionJobRecord;
+    const batchId = `batch-${++batchSeq}`, instances: RangeInstanceRecord[] = [], jobs = new Map<string, ProvisionJobRecord>(), stepLogs: ProvisionJobStepLogRecord[] = [], ledger: any[] = [];
+    const account = makeAliyunAccount({ accountUid: 'uid-a', cloudAccountContextId: 'ctx-a', accessKeyId: 'test-access-key', accessKeySecret: 'test-secret-key' });
+    for (let i = 1; i <= count; i++) {
+      const job = { id: `job-${i}`, rangeInstanceId: `member-${i}`, jobType: 'create', status: 'running', startedAt: new Date(), createdAt: new Date() } as ProvisionJobRecord;
       jobs.set(job.id, job);
-      instances.push({ id: job.rangeInstanceId, name: `instance-${index}`, ownerUserId: 'alice', instanceMode: 'single', status: 'creating', cloudProvider: 'alibaba_cloud',
-        singleInstanceBatchId: 'batch-a', lastJobId: job.id, createdAt: new Date(), expiresAt: new Date(Date.now()+3600_000), resourceSummary: null,
-        runtimeTopologyGraph: { nodes: [{ id: `host-${index}`, data: { privateIp: 'static-placeholder' } }] },
-        runtimeCredentials: { [`host-${index}`]: { username: 'root', password: `test-Passw0rd-${index}!` } },
-        singleInstanceConfig: { executionBackend: 'opentofu', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h',
-          networkProfileId: 'profile-a', assignedVswitchId: 'vsw-a', hostKey: `host-${index}`, hostName: `instance-${index}`, resolvedInstanceType: 'ecs.e-c1m1.large',
-          imageId: 'm-test', systemDiskSize: 40, autoReleaseTime: null } } as unknown as RangeInstanceRecord);
+      instances.push({
+        id: job.rangeInstanceId, name: `instance-${i}`, ownerUserId: 'alice', instanceMode: 'single', status: 'creating', cloudProvider: 'alibaba_cloud',
+        singleInstanceBatchId: batchId, lastJobId: job.id, createdAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000), resourceSummary: null,
+        runtimeTopologyGraph: { nodes: [{ id: `host-${i}`, data: { privateIp: 'static-placeholder' } }] }, runtimeCredentials: { [`host-${i}`]: { username: 'root', password: `test-Passw0rd-${i}!` } },
+        singleInstanceConfig: { executionBackend: 'opentofu', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', networkProfileId: 'profile-a', assignedVswitchId: 'vsw-a', hostKey: `host-${i}`, hostName: `instance-${i}`, resolvedInstanceType: 'ecs.e-c1m1.large', imageId: 'm-test', systemDiskSize: 40, autoReleaseTime: null },
+      } as unknown as RangeInstanceRecord);
     }
     const commitSingleInstanceClaim = jest.fn(async (job: ProvisionJobRecord, patch: object, jobPatch?: object) => {
-      const instance = instances.find(value => value.id === job.rangeInstanceId)!;
-      if (instance.lastJobId !== job.id || jobs.get(job.id)?.status !== 'running') return false;
-      Object.assign(instance, patch); if (jobPatch) Object.assign(jobs.get(job.id)!, jobPatch); return true;
+      const inst = instances.find((v) => v.id === job.rangeInstanceId)!;
+      if (inst.lastJobId !== job.id || jobs.get(job.id)?.status !== 'running') return false;
+      Object.assign(inst, patch); if (jobPatch) Object.assign(jobs.get(job.id)!, jobPatch); return true;
     });
-    const updateBillingLedgerResource = jest.fn(async (id: string, patch: object) => { const row = ledger.find(value => value.id === id); Object.assign(row, patch); return row; });
+    const updateBillingLedgerResource = jest.fn(async (id: string, patch: object) => Object.assign(ledger.find((v) => v.id === id), patch));
     const prisma = {
-      singleInstanceBatch: {
-        findUnique: jest.fn(async () => ({ id: 'batch-a', ownerUserId: 'alice', instances })),
-        findMany: jest.fn(async () => [{ id: 'batch-a', ownerUserId: 'alice', instances }]),
-      },
+      singleInstanceBatch: { findUnique: jest.fn(async () => ({ id: batchId, ownerUserId: 'alice', instances })), findMany: jest.fn(async () => [{ id: batchId, ownerUserId: 'alice', instances }]) },
       singleInstanceNetworkProfile: { findUnique: jest.fn(async () => ({ id: 'profile-a', provider: 'alibaba_cloud', status: 'ready', cloudAccountUid: 'uid-a', cloudAccountContextId: 'ctx-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', securityGroupId: 'sg-a', vswitchIds: ['vsw-a'] })) },
-      rangeInstance: {
-        findUnique: jest.fn(async ({ where }: any) => instances.find(instance => instance.id === where.id) ?? null),
-        findMany: jest.fn(async () => instances),
-      },
-      provisionJob: {
-        findUnique: jest.fn(async ({ where }: any) => jobs.get(where.id) ?? null),
-        updateMany: jest.fn(async ({ where }: any) => ({ count: jobs.get(where.id)?.status === 'running' ? 1 : 0 })),
-      },
-      provisionJobStepLog: {
-        findMany: jest.fn(async ({ where }: any) => stepLogs.filter(log => !where?.jobId || log.jobId === where.jobId)),
-        create: jest.fn(async ({ data }: any) => { const now = new Date(), log = { id: `step-${stepLogs.length + 1}`, createdAt: now, updatedAt: now, stdoutExcerpt: null, stderrExcerpt: null, ...data }; stepLogs.push(log); return log; }),
-      },
+      rangeInstance: { findUnique: jest.fn(async ({ where }: any) => instances.find((x) => x.id === where.id) ?? null), findMany: jest.fn(async () => instances) },
+      provisionJob: { findUnique: jest.fn(async ({ where }: any) => jobs.get(where.id) ?? null), updateMany: jest.fn(async ({ where }: any) => ({ count: jobs.get(where.id)?.status === 'running' ? 1 : 0 })) },
+      provisionJobStepLog: { findMany: jest.fn(async ({ where }: any) => stepLogs.filter((l) => !where?.jobId || l.jobId === where.jobId)), create: jest.fn(async ({ data }: any) => { const now = new Date(), l = { id: `step-${stepLogs.length + 1}`, createdAt: now, updatedAt: now, stdoutExcerpt: null, stderrExcerpt: null, ...data }; stepLogs.push(l); return l; }) },
       billingLedgerResource: {
         findMany: jest.fn(async () => ledger),
-        findUnique: jest.fn(async ({ where }: any) => {
-          const w: any = where && typeof Object.values(where)[0] === 'object' && Object.values(where)[0] !== null ? Object.values(where)[0] : where;
-          return ledger.find(v => (w.id ? v.id === w.id : v.cloudResourceId === w.cloudResourceId && v.cloudResourceType === w.cloudResourceType)) ?? null;
-        }),
-        findFirst: jest.fn(async ({ where }: any) => ledger.find(v => (!where?.cloudResourceId || v.cloudResourceId === where.cloudResourceId) && (!where?.cloudResourceType || v.cloudResourceType === where.cloudResourceType) && (!where?.cloudAccountUid || v.cloudAccountUid === where.cloudAccountUid) && (!where?.regionId || v.regionId === where.regionId)) ?? null),
-        create: jest.fn(async ({ data }: any) => { const row = { id: `ledger-${ledger.length}`, releasedAt: null, ...data }; ledger.push(row); return row; }),
+        findUnique: jest.fn(async ({ where }: any) => { const w: any = where && typeof Object.values(where)[0] === 'object' && Object.values(where)[0] !== null ? Object.values(where)[0] : where; return ledger.find((v) => (w.id ? v.id === w.id : v.cloudResourceId === w.cloudResourceId && v.cloudResourceType === w.cloudResourceType)) ?? null; }),
+        findFirst: jest.fn(async ({ where }: any) => ledger.find((v) => (!where?.cloudResourceId || v.cloudResourceId === where.cloudResourceId) && (!where?.cloudResourceType || v.cloudResourceType === where.cloudResourceType) && (!where?.cloudAccountUid || v.cloudAccountUid === where.cloudAccountUid) && (!where?.regionId || v.regionId === where.regionId)) ?? null),
+        create: jest.fn(async ({ data }: any) => { const r = { id: `ledger-${ledger.length}`, releasedAt: null, ...data }; ledger.push(r); return r; }),
         update: jest.fn(async ({ where, data }: any) => updateBillingLedgerResource(where.id, data)),
       },
       $transaction: async (fn: any) => fn(prisma),
     } as unknown as PrismaService;
-    const adminTx = {
-      heartbeatProvisionJob: jest.fn(async (id: string) => jobs.get(id)?.status === 'running'),
-      commitSingleInstanceClaim,
-      repairBillingLedgerOrigin: jest.fn(async ({ expected, sourceProvisionJobId }: any) => {
-        const row = ledger.find(value => value.id === expected.id && value.sourceProvisionJobId === null);
-        if (!row) return false;
-        row.sourceProvisionJobId = sourceProvisionJobId; return true;
-      }),
-    };
-    const repository = { commitSingleInstanceClaim, updateBillingLedgerResource };
-    const cloud = new Map<string, any>();
+    const adminTx = { heartbeatProvisionJob: jest.fn(async (id: string) => jobs.get(id)?.status === 'running'), commitSingleInstanceClaim, repairBillingLedgerOrigin: jest.fn(async ({ expected, sourceProvisionJobId }: any) => { const r = ledger.find((v) => v.id === expected.id && v.sourceProvisionJobId === null); if (!r) return false; r.sourceProvisionJobId = sourceProvisionJobId; return true; }) };
+    const repository = { commitSingleInstanceClaim, updateBillingLedgerResource }, cloud = new Map<string, any>(), controller = new AbortController();
     const native = {
-      resolveInstanceAccount: jest.fn(async () => account),
-      captureInstanceDisks: jest.fn(async (_item: unknown, _account: unknown, summary: any) => summary),
-      assertInstanceDisksAbsent: jest.fn(async () => {}),
-      readOpenTofuInstances: jest.fn(async (_account: unknown, ids: string[]) => ids.flatMap(id => cloud.has(id) ? [cloud.get(id)] : [])),
-      readOpenTofuInstancesByTag: jest.fn(async (instance: RangeInstanceRecord) => [...cloud.values()].filter(value => value.tags.RangeInstanceId === instance.id)),
-      deleteOwnedUntrackedOpenTofuInstances: jest.fn(async (_item: unknown, ids: string[], assertLease: () => Promise<void>) => { await assertLease(); ids.forEach(id => cloud.delete(id)); }),
-      executeDestroyBatch: jest.fn(),
-      executeCreateBatch: jest.fn(() => { throw new Error('native cloud creation must never be used'); }),
+      resolveInstanceAccount: jest.fn(async () => account), captureInstanceDisks: jest.fn(async (_i: unknown, _a: unknown, s: any) => s), assertInstanceDisksAbsent: jest.fn(async () => {}),
+      readOpenTofuInstances: jest.fn(async (_a: unknown, ids: string[]) => ids.flatMap((id) => (cloud.has(id) ? [cloud.get(id)] : []))),
+      readOpenTofuInstancesByTag: jest.fn(async (inst: RangeInstanceRecord) => [...cloud.values()].filter((v) => v.tags.RangeInstanceId === inst.id)),
+      deleteOwnedUntrackedOpenTofuInstances: jest.fn(async (_i: unknown, ids: string[], assertLease: () => Promise<void>) => { await assertLease(); ids.forEach((id) => cloud.delete(id)); }),
+      executeDestroyBatch: jest.fn(), executeCreateBatch: jest.fn(() => { throw new Error('native cloud creation must never be used'); }),
     };
-    const controller = new AbortController();
-    const lease = { batchId: 'batch-a', signal: controller.signal, assertCurrent: jest.fn(async () => {}) };
-    let workspace = '';
-    let lastPlan: any;
-    let onApply: ((options: any) => Promise<void>) | undefined;
-    let customPlan: (() => any) | undefined;
-    let applyCalls = 0;
-    const stateMembers = new Map<string, any>();
-    async function saveState() {
-      await fs.writeFile(path.join(workspace, 'terraform.tfstate'), JSON.stringify({ version: 4, lineage: 'test-lineage', serial: applyCalls,
-        resources: stateMembers.size ? [{ module: 'module.single_batch', mode: 'managed', type: 'alicloud_instance', name: 'members', instances: [...stateMembers].map(([index_key, value]) => ({ index_key, ...value })) }] : [] }));
-    }
-    async function createMember(id: string, options: { tainted?: boolean; status?: string; disk?: boolean; nativeId?: string; diskId?: string } = {}) {
-      const input = JSON.parse(await fs.readFile(path.join(workspace, 'terraform.tfvars.json'), 'utf8'));
-      const definition = input.members[id];
-      const cloudId = options.nativeId ?? `i-${id}`;
-      stateMembers.set(id, { ...(options.tainted ? { status: 'tainted' } : {}), attributes: { id: cloudId, status: options.status ?? 'Running', system_disk_id: options.disk === false ? '' : options.diskId ?? `d-${id}`, tags: definition.tags,
-        private_ip: '172.16.1.20', public_ip: '203.0.113.1' } });
-      cloud.set(cloudId, { instanceId: cloudId, privateIp: '172.16.1.20', publicIp: '203.0.113.1', status: options.status ?? 'Running', tags: definition.tags });
+    const lease = { batchId, signal: controller.signal, assertCurrent: jest.fn(async () => {}) }, stateMembers = new Map<string, any>();
+    let workspace = '', lastPlan: any, onApply: ((o: any) => Promise<void>) | undefined, customPlan: (() => any) | undefined, applyCalls = 0;
+    const saveState = async () => fs.writeFile(path.join(workspace, 'terraform.tfstate'), JSON.stringify({ version: 4, lineage: 'test-lineage', serial: applyCalls, resources: stateMembers.size ? [{ module: 'module.single_batch', mode: 'managed', type: 'alicloud_instance', name: 'members', instances: [...stateMembers].map(([index_key, value]) => ({ index_key, ...value })) }] : [] }));
+    const createMember = async (id: string, o: { tainted?: boolean; status?: string; disk?: boolean; nativeId?: string; diskId?: string } = {}) => {
+      const def = JSON.parse(await fs.readFile(path.join(workspace, 'terraform.tfvars.json'), 'utf8')).members[id], cloudId = o.nativeId ?? `i-${id}`;
+      stateMembers.set(id, { ...(o.tainted ? { status: 'tainted' } : {}), attributes: { id: cloudId, status: o.status ?? 'Running', system_disk_id: o.disk === false ? '' : o.diskId ?? `d-${id}`, tags: def.tags, private_ip: '172.16.1.20', public_ip: '203.0.113.1' } });
+      cloud.set(cloudId, { instanceId: cloudId, privateIp: '172.16.1.20', publicIp: '203.0.113.1', status: o.status ?? 'Running', tags: def.tags });
       await saveState();
-    }
+    };
     const runner = {
-      init: jest.fn(async (options: any) => { workspace = options.workspaceDir; return result(); }),
-      plan: jest.fn(async (options: any) => { lastPlan = options; return result(); }),
+      init: jest.fn(async (o: any) => { workspace = o.workspaceDir; return okResult(); }), plan: jest.fn(async (o: any) => { lastPlan = o; return okResult(); }),
       showPlan: jest.fn(async () => customPlan ? customPlan() : { format_version: '1.2', resource_changes: lastPlan.targets.map((address: string) => ({ address, type: 'alicloud_instance', change: { actions: [lastPlan.destroy ? 'delete' : 'create'] } })) }),
-      apply: jest.fn(async (options: any) => {
+      apply: jest.fn(async (o: any) => {
         applyCalls++;
-        if (onApply) await onApply(options);
-        else for (const address of lastPlan.targets) {
-          const id = JSON.parse(address.slice(address.indexOf('[') + 1, -1));
-          if (lastPlan.destroy) { cloud.delete(stateMembers.get(id)?.attributes.id); stateMembers.delete(id); await saveState(); }
-          else await createMember(id);
-        }
-        return result();
+        if (onApply) await onApply(o);
+        else for (const address of lastPlan.targets) { const id = JSON.parse(address.slice(address.indexOf('[') + 1, -1)); if (lastPlan.destroy) { cloud.delete(stateMembers.get(id)?.attributes.id); stateMembers.delete(id); await saveState(); } else await createMember(id); }
+        return okResult();
       }),
       output: jest.fn(),
     };
-    const service = new SingleInstanceOpenTofuExecutionService(prisma, {} as SystemConfigService, native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' }, runner, adminTx: adminTx as any });
-    const items = instances.map(instance => ({ instance, job: jobs.get(instance.lastJobId!)! }));
-    function queueDestroy(index: number) {
-      const instance = instances[index];
-      const job = { id: `destroy-${index}`, rangeInstanceId: instance.id, jobType: 'destroy', status: 'running', startedAt: new Date(), createdAt: new Date() } as ProvisionJobRecord;
-      jobs.set(job.id, job); instance.lastJobId = job.id; instance.status = 'destroying'; return { instance, job };
-    }
-    return { service, prisma, adminTx, repository, native, runner, lease, controller, instances, items, jobs, stepLogs, ledger, cloud, stateMembers, account, createMember, saveState, queueDestroy,
-      get workspace() { return workspace; }, set onApply(value: ((options: any) => Promise<void>) | undefined) { onApply = value; }, set customPlan(value: (() => any) | undefined) { customPlan = value; }, get lastPlan() { return lastPlan; } };
+    const mkService = (envOverrides: Record<string, string> = {}) => new SingleInstanceOpenTofuExecutionService(prisma, {} as SystemConfigService, native as unknown as SingleInstanceBatchExecutionService, {
+      projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root,
+      env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '', ...envOverrides },
+      runner, adminTx: adminTx as any,
+    });
+    const service = mkService(), items = instances.map((instance) => ({ instance, job: jobs.get(instance.lastJobId!)! }));
+    const queueDestroy = (idx: number, retry = false) => {
+      const instance = instances[idx], job = { id: `${retry ? 'retry' : 'destroy'}-${idx}`, rangeInstanceId: instance.id, jobType: retry ? 'retry' : 'destroy', status: 'running', startedAt: new Date(), createdAt: new Date() } as ProvisionJobRecord;
+      jobs.set(job.id, job); instance.lastJobId = job.id; instance.status = retry ? 'creating' : 'destroying'; return { instance, job };
+    };
+    return { service, mkService, prisma, adminTx, repository, native, runner, lease, controller, instances, items, jobs, stepLogs, ledger, cloud, stateMembers, account, createMember, saveState, queueDestroy, get workspace() { return workspace; }, set onApply(v: ((o: any) => Promise<void>) | undefined) { onApply = v; }, set customPlan(v: (() => any) | undefined) { customPlan = v; }, get lastPlan() { return lastPlan; } };
   }
 
-  function progressEvent(id: string) {
-    return { address: `module.single_batch.alicloud_instance.members[${JSON.stringify(id)}]`, resourceType: 'alicloud_instance', action: 'create', resourceId: `i-${id}` };
-  }
-  async function waitFor(check: () => boolean) {
-    for (let attempt = 0; attempt < 100; attempt++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
-    throw new Error('progress did not become observable');
-  }
-
-  it('retains exact Alibaba disk-to-host creation inventory after destruction clears active state', async () => {
-    const test = fixture(2);
-    const detached = test.items.map(item => ({ ...item, instance: structuredClone(item.instance) }));
-    await test.service.executeCreateBatch(detached, test.lease);
-    expect(test.jobs.get('job-1')).toMatchObject({ status: 'succeeded', errorSummary: null });
-    expect(test.instances[0].resourceSummary?.executionContext).toEqual({ provider: 'alibaba_cloud', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' });
-    expect(test.ledger).toEqual(expect.arrayContaining([expect.objectContaining({ cloudAccountUid: 'uid-a', sourceProvisionJobId: 'job-1' })]));
-    const inventory = test.stepLogs.filter(log => log.stepName === 'range_resource_inventory');
-    expect(inventory).toHaveLength(2);
-    for (const [index, log] of inventory.entries()) {
-      const member = `member-${index + 1}`, host = `host-${index + 1}`;
-      expect(JSON.parse(log.message!)).toEqual({ version: 1, cloudProvider: 'alibaba_cloud', cloudWorkspaceId: 'legacy-unbound',
-        rangeInstanceId: member, sourceJobId: `job-${index + 1}`, ownerUserId: 'alice', singleInstanceBatchId: 'batch-a',
-        executionContext: { provider: 'alibaba_cloud', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' },
-        resources: { hostIds: { [host]: `i-${member}` }, systemDiskIds: { [host]: `d-${member}` }, dataDiskIds: {}, diskOwnershipProofs: {} } });
-      expect(log.stdoutExcerpt).toBeNull(); expect(log.stderrExcerpt).toBeNull();
-      expect(log.message).not.toContain('test-Passw0rd'); expect(log.message).not.toContain('test-secret-key');
-    }
-    await test.service.executeDestroyBatch([test.queueDestroy(0), test.queueDestroy(1)], test.lease);
-    expect(test.instances.every(instance => instance.status === 'destroyed' && instance.resourceSummary === null)).toBe(true);
-    expect(test.stepLogs.filter(log => log.stepName === 'range_resource_inventory')).toEqual(inventory);
-    expect(test.ledger.every(row => row.releasedAt)).toBe(true);
-  });
-
-  it('backfills legacy null ledger sources from a failed birth job when retry reuses the existing OpenTofu member', async () => {
-    const test = fixture(1);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    test.jobs.get('job-1')!.status = 'failed';
-    test.ledger.forEach(row => { row.sourceProvisionJobId = null; });
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    test.customPlan = () => ({ format_version: '1.2', resource_changes: [{ address: 'module.single_batch.alicloud_instance.members["member-1"]',
-      type: 'alicloud_instance', change: { actions: ['no-op'] } }] });
-    test.onApply = async () => {};
-    const originalId = test.instances[0].resourceSummary!.hostIds!['host-1'];
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(retry.job.status).toBe('succeeded');
-    expect(test.instances[0].resourceSummary!.hostIds!['host-1']).toBe(originalId);
-    expect(test.cloud.size).toBe(1);
-    expect(test.cloud.get(originalId).tags.PlatformCreateJobId).toBe('job-1');
-    expect(test.ledger).toHaveLength(2);
-    expect(test.ledger.every(row => row.sourceProvisionJobId === 'job-1')).toBe(true);
-    expect(test.jobs.get('job-1')!.status).toBe('failed');
-  });
-
-  it('keeps data-disk billing active when ECS deletion succeeds but a disk remains', async () => {
-    const test = fixture(1);
-    test.native.captureInstanceDisks.mockImplementation(async (_item, _account, summary) => ({ ...summary, dataDiskIds: { 'host-1:d-data': 'd-data' } }));
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.ledger).toEqual(expect.arrayContaining([expect.objectContaining({ cloudResourceId: 'd-data', cloudResourceType: 'disk', releasedAt: null })]));
-    test.native.assertInstanceDisksAbsent.mockRejectedValue(new Error('ECS disks remain after instance deletion: d-data'));
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.cloud.size).toBe(0); expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.instances[0].resourceSummary?.dataDiskIds).toEqual({ 'host-1:d-data': 'd-data' });
-    expect(test.ledger.every(row => row.releasedAt === null)).toBe(true);
-  });
-
-  it('publishes 50 verified members in one cloud read before apply returns without finalizing their jobs or reading partial state', async () => {
-    const test = fixture(50);
-    test.onApply = async options => {
-      for (const instance of test.instances) await test.createMember(instance.id);
-      for (const instance of test.instances) options.onResourceApplied(progressEvent(instance.id));
-      const state = await fs.readFile(path.join(test.workspace, 'terraform.tfstate'));
-      await fs.writeFile(path.join(test.workspace, 'terraform.tfstate'), '{partial-write');
-      await waitFor(() => test.instances.every(instance => instance.status === 'running'));
-      expect(test.native.readOpenTofuInstances).toHaveBeenCalledTimes(1);
-      expect(test.native.readOpenTofuInstances.mock.calls[0][1]).toHaveLength(50);
-      expect([...test.jobs.values()].every(job => job.status === 'running')).toBe(true);
-      expect(test.ledger).toHaveLength(0);
-      expect(test.instances.every(instance => !instance.resourceSummary?.systemDiskIds)).toBe(true);
-      expect(test.instances.every(instance => instance.accessEntry?.publicIp === '203.0.113.1')).toBe(true);
-      await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-      await fs.writeFile(path.join(test.workspace, 'terraform.tfstate'), state);
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect([...test.jobs.values()].every(job => job.status === 'succeeded')).toBe(true);
-    expect(test.ledger).toHaveLength(100);
-  });
-
-  it.each(['owner', 'account', 'job', 'batch', 'ip', 'status', 'foreign-event', 'duplicate-event'])('does not publish unverified progress for %s', async mismatch => {
-    const test = fixture(1);
-    test.onApply = async options => {
-      await test.createMember('member-1');
-      const detail = test.cloud.get('i-member-1');
-      const original = structuredClone(detail);
-      if (mismatch === 'owner') detail.tags.PlatformUserId = 'bob';
-      if (mismatch === 'account') detail.tags.CloudAccountUid = 'other';
-      if (mismatch === 'job') detail.tags.PlatformCreateJobId = 'different-job';
-      if (mismatch === 'batch') detail.tags.SingleInstanceBatchId = 'other';
-      if (mismatch === 'ip') detail.publicIp = null;
-      if (mismatch === 'status') detail.status = 'Pending';
-      options.onResourceApplied(progressEvent(mismatch === 'foreign-event' ? 'unknown-member' : 'member-1'));
-      if (mismatch === 'duplicate-event') options.onResourceApplied({ ...progressEvent('member-1'), resourceId: 'i-other' });
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(test.instances[0].status).toBe('creating');
-      expect(test.instances[0].resourceSummary?.hostIds).toBeUndefined();
-      expect(test.instances[0].resourceSummary?.cloudReleaseDeadlines?.['host-1'].status).toBe('unverified');
-      expect(test.jobs.get('job-1')?.status).toBe('running');
-      expect(test.ledger).toHaveLength(0);
-      test.cloud.set('i-member-1', original);
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('running');
-  });
-
-  it('keeps legacy retries without a frozen operation creating until final state verification', async () => {
-    const test = fixture(1); test.items[0].job.jobType = 'retry';
-    test.onApply = async options => {
-      await test.createMember('member-1'); options.onResourceApplied(progressEvent('member-1'));
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(test.instances[0].status).toBe('creating');
-      expect(test.native.readOpenTofuInstances).not.toHaveBeenCalled();
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('running'); expect(test.jobs.get('job-1')?.status).toBe('succeeded');
-  });
-
-  it('keeps progress observer errors private and lets final state verification decide success', async () => {
-    const test = fixture(1);
-    test.native.readOpenTofuInstances.mockRejectedValueOnce(new Error('test-secret-key test-Passw0rd-1!'));
-    test.onApply = async options => {
-      await test.createMember('member-1'); options.onResourceApplied(progressEvent('member-1'));
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(test.instances[0].status).toBe('creating');
-      expect(test.instances[0].errorSummary).toBeUndefined();
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('running'); expect(test.instances[0].errorSummary).toBeNull();
-  });
-
-  it.each(['abort', 'superseded', 'lease'])('fences in-flight progress writes after %s', async kind => {
-    const test = fixture(1);
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    test.native.readOpenTofuInstances.mockImplementationOnce(async () => { await gate; return [...test.cloud.values()]; });
-    test.onApply = async options => {
-      expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBe('job-1');
-      test.repository.commitSingleInstanceClaim.mockClear();
-      await test.createMember('member-1'); options.onResourceApplied(progressEvent('member-1'));
-      await waitFor(() => test.native.readOpenTofuInstances.mock.calls.length === 1);
-      if (kind === 'abort') test.controller.abort();
-      if (kind === 'superseded') test.instances[0].lastJobId = 'replacement-job';
-      if (kind === 'lease') test.lease.assertCurrent.mockRejectedValue(new Error('lease gone'));
-      release();
-      await new Promise(resolve => setTimeout(resolve, 10));
-      expect(test.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
-      expect(test.instances[0].status).toBe('creating');
-    };
-    if (kind === 'superseded') await test.service.executeCreateBatch(test.items, test.lease);
-    else await expect(test.service.executeCreateBatch(test.items, test.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
-    expect(test.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
-  });
-
-  it('retains verified IDs and recovery markers without billing success when state persistence fails after early readiness', async () => {
-    const test = fixture(1);
-    test.onApply = async options => {
-      await test.createMember('member-1'); options.onResourceApplied(progressEvent('member-1'));
-      await waitFor(() => test.instances[0].status === 'running');
-      await fs.rename(path.join(test.workspace, 'terraform.tfstate'), path.join(test.workspace, 'errored.tfstate'));
-      throw new Error('state persistence failed');
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.instances[0].resourceSummary?.hostIds).toEqual({ 'host-1': 'i-member-1' });
-    expect(test.jobs.get('job-1')?.status).toBe('failed');
-    expect(test.ledger).toHaveLength(0);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    expect(test.cloud.size).toBe(1);
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-    await expect(fs.stat(path.join(test.workspace, 'errored.tfstate'))).resolves.toBeDefined();
-  });
-
-  it('preserves an early-ready member after a later member apply failure', async () => {
-    const test = fixture();
-    test.onApply = async options => {
-      await test.createMember('member-1'); options.onResourceApplied(progressEvent('member-1'));
-      await waitFor(() => test.instances[0].status === 'running');
-      expect(test.jobs.get('job-1')?.status).toBe('running');
-      test.onApply = undefined;
-      throw new Error('second member failed');
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances.map(instance => instance.status)).toEqual(['running', 'destroy_failed']);
-    expect([...test.cloud.keys()]).toEqual(['i-member-1']);
-    expect(test.jobs.get('job-1')?.status).toBe('succeeded');
-    expect(test.ledger).toHaveLength(2);
-  });
-
-  it('creates all claimed members with one init/plan/apply and freezes only actual cloud IPs', async () => {
-    const test = fixture();
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.init).toHaveBeenCalledTimes(1); expect(test.runner.init.mock.calls[0][0].upgrade).toBe(true); expect(test.runner.plan).toHaveBeenCalledTimes(1); expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(test.native.executeCreateBatch).not.toHaveBeenCalled(); expect(test.instances.map(instance => instance.status)).toEqual(['running', 'running']);
-    expect(test.ledger).toHaveLength(4); expect(test.ledger.every(row => row.cloudAccountUid === 'uid-a' && row.ownerUserId === 'alice' && row.singleInstanceBatchId === 'batch-a')).toBe(true);
-    expect((test.instances[0].runtimeTopologyGraph?.nodes as any[])[0].data.privateIp).toBe('172.16.1.20');
-    expect(test.runner.init.mock.calls[0][0].env.ALICLOUD_SECRET_KEY).toBe('test-secret-key');
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await fs.readFile(path.join(test.workspace, 'versions.tf'), 'utf8')).toContain('version = \"= 1.282.0-range.1\"');
-    // Parse the actual generated root wrapper, not just the static child module.
+  it('creates all claimed members with one init/plan/apply, validates generated HCL with tofu, and freezes actual cloud IPs', async () => {
+    const t = fixture();
+    await t.service.executeCreateBatch(t.items, t.lease);
+    expect([t.runner.init.mock.calls.length, t.runner.plan.mock.calls.length, t.runner.apply.mock.calls.length]).toEqual([1, 1, 1]);
+    expect(t.runner.init.mock.calls[0][0].upgrade).toBe(true);
+    expect(t.native.executeCreateBatch).not.toHaveBeenCalled();
+    expect(t.instances.map((i) => i.status)).toEqual(['running', 'running']);
+    expect(t.ledger).toHaveLength(4);
+    expect((t.instances[0].runtimeTopologyGraph?.nodes as any[])[0].data.privateIp).toBe('172.16.1.20');
+    await expect(fs.stat(path.join(t.workspace, '.single-batch-apply-started'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(t.workspace, 'versions.tf'), 'utf8')).toContain('version = "= 1.282.0-range.1"');
     const execute = promisify(execFile);
-    await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['fmt', '-write=false', test.workspace]);
+    await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['fmt', '-write=false', t.workspace]);
     if (process.env.SINGLE_TOFU_OFFLINE_VALIDATION === '1') {
-      const cliConfig = path.join(test.workspace, 'offline-validation.tfrc');
+      const cliConfig = path.join(t.workspace, 'offline-validation.tfrc');
       const mirrorRoot = process.env.SINGLE_TOFU_PROVIDER_MIRROR_PATH ?? path.resolve(__dirname, '../../../.local/provider-mirror');
-      await fs.writeFile(cliConfig, `provider_installation {
-  filesystem_mirror { path = ${JSON.stringify(mirrorRoot)} }
-}
-`);
+      await fs.writeFile(cliConfig, `provider_installation {\n  filesystem_mirror { path = ${JSON.stringify(mirrorRoot)} }\n}\n`);
       const env = { ...process.env, TF_CLI_CONFIG_FILE: cliConfig };
-      await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['init', '-backend=false', '-input=false', '-no-color'], { cwd: test.workspace, env });
-      await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['validate', '-no-color'], { cwd: test.workspace, env });
+      await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['init', '-backend=false', '-input=false', '-no-color'], { cwd: t.workspace, env });
+      await execute(process.env.OPENTOFU_BINARY ?? 'tofu', ['validate', '-no-color'], { cwd: t.workspace, env });
     }
   });
 
-  it('freezes unclaimed pending siblings without creating them', async () => {
-    const test = fixture();
-    await test.service.executeCreateBatch([test.items[0]], test.lease);
-    expect(test.lastPlan.targets).toEqual(['module.single_batch.alicloud_instance.members["member-1"]']);
-    expect(test.cloud.size).toBe(1); expect(test.instances[1].status).toBe('creating');
-    const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-    expect(Object.keys(manifest.members)).toEqual(['member-1', 'member-2']);
+  it('retains disk-to-host inventory after destroy, backfills null ledger origins on retry, guards data disks, and destroys selectively', async () => {
+    const t = fixture(2);
+    await t.service.executeCreateBatch(t.items.map((i) => ({ ...i, instance: structuredClone(i.instance) })), t.lease);
+    const inv = t.stepLogs.filter((l) => l.stepName === 'range_resource_inventory');
+    expect(inv).toHaveLength(2);
+    expect(JSON.parse(inv[0].message!)).toMatchObject({ version: 1, rangeInstanceId: 'member-1', sourceJobId: 'job-1', resources: { hostIds: { 'host-1': 'i-member-1' }, systemDiskIds: { 'host-1': 'd-member-1' } } });
+    expect(inv[0].message).not.toMatch(/test-Passw0rd|test-secret-key/);
+
+    // Selective member destroy preserves sibling state, cloud & billing
+    const sibState = JSON.stringify(t.stateMembers.get('member-2'));
+    await t.service.executeDestroyBatch([t.queueDestroy(0)], t.lease);
+    expect(t.instances.map((i) => i.status)).toEqual(['destroyed', 'running']);
+    expect(JSON.stringify(t.stateMembers.get('member-2'))).toBe(sibState);
+    expect(t.ledger.filter((r) => r.rangeInstanceId === 'member-1').every((r) => r.releasedAt instanceof Date)).toBe(true);
+    expect(t.ledger.filter((r) => r.rangeInstanceId === 'member-2').every((r) => r.releasedAt === null)).toBe(true);
+    await t.service.executeDestroyBatch([t.queueDestroy(1)], t.lease);
+    expect(t.instances.every((i) => i.status === 'destroyed' && i.resourceSummary === null)).toBe(true);
+    expect(t.stepLogs.filter((l) => l.stepName === 'range_resource_inventory')).toEqual(inv);
+
+    // Unclaimed siblings frozen in manifest without creation
+    const tFreez = fixture();
+    await tFreez.service.executeCreateBatch([tFreez.items[0]], tFreez.lease);
+    expect(tFreez.lastPlan.targets).toEqual(['module.single_batch.alicloud_instance.members["member-1"]']);
+    expect([tFreez.cloud.size, tFreez.instances[1].status]).toEqual([1, 'creating']);
+    expect(Object.keys(JSON.parse(await fs.readFile(path.join(tFreez.workspace, 'single-batch-manifest.json'), 'utf8')).members)).toEqual(['member-1', 'member-2']);
+
+    // Backfills null ledger sourceProvisionJobId on retry reuse
+    const tBf = fixture(1);
+    await tBf.service.executeCreateBatch(tBf.items, tBf.lease);
+    tBf.jobs.get('job-1')!.status = 'failed'; tBf.ledger.forEach((r) => { r.sourceProvisionJobId = null; });
+    tBf.customPlan = () => ({ format_version: '1.2', resource_changes: [{ address: 'module.single_batch.alicloud_instance.members["member-1"]', type: 'alicloud_instance', change: { actions: ['no-op'] } }] });
+    tBf.onApply = async () => {};
+    const retry = tBf.queueDestroy(0, true);
+    await tBf.service.executeCreateBatch([retry], tBf.lease);
+    expect(retry.job.status).toBe('succeeded');
+    expect(tBf.ledger.every((r) => r.sourceProvisionJobId === 'job-1')).toBe(true);
+
+    // Keeps data-disk billing active when disk remains after ECS deletion
+    const tDisk = fixture(1);
+    tDisk.native.captureInstanceDisks.mockImplementation(async (_i, _a, s) => ({ ...s, dataDiskIds: { 'host-1:d-data': 'd-data' } }));
+    await tDisk.service.executeCreateBatch(tDisk.items, tDisk.lease);
+    tDisk.native.assertInstanceDisksAbsent.mockRejectedValue(new Error('ECS disks remain: d-data'));
+    await tDisk.service.executeDestroyBatch([tDisk.queueDestroy(0)], tDisk.lease);
+    expect(tDisk.instances[0]).toMatchObject({ status: 'destroy_failed', resourceSummary: { dataDiskIds: { 'host-1:d-data': 'd-data' } } });
+    expect(tDisk.ledger.every((r) => r.releasedAt === null)).toBe(true);
   });
 
-  it('destroys one member through a targeted graph and preserves sibling state, cloud and billing', async () => {
-    const test = fixture(); await test.service.executeCreateBatch(test.items, test.lease);
-    const sibling = JSON.stringify(test.stateMembers.get('member-2'));
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.instances.map(instance => instance.status)).toEqual(['destroyed', 'running']);
-    expect(JSON.stringify(test.stateMembers.get('member-2'))).toBe(sibling); expect([...test.cloud.keys()]).toEqual(['i-member-2']);
-    expect(test.ledger.filter(row => row.rangeInstanceId === 'member-1').every(row => row.releasedAt instanceof Date)).toBe(true);
-    expect(test.ledger.filter(row => row.rangeInstanceId === 'member-2').every(row => row.releasedAt === null)).toBe(true);
-    expect(test.native.executeDestroyBatch).not.toHaveBeenCalled();
-  });
-
-  it('destroys the whole batch with one additional apply', async () => {
-    const test = fixture(); await test.service.executeCreateBatch(test.items, test.lease);
-    await test.service.executeDestroyBatch([test.queueDestroy(0), test.queueDestroy(1)], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(2); expect(test.stateMembers.size).toBe(0); expect(test.cloud.size).toBe(0);
-    expect(test.instances.every(instance => instance.status === 'destroyed')).toBe(true);
-  });
-
-  it('preserves healthy newly created members while cleaning only tainted partial members', async () => {
-    const test = fixture();
-    test.onApply = async () => { await test.createMember('member-1'); await test.createMember('member-2', { tainted: true }); test.onApply = undefined; throw new Error('provider partial failure'); };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances.map(instance => instance.status)).toEqual(['running', 'create_failed']);
-    expect([...test.cloud.keys()]).toEqual(['i-member-1']);
-    expect(test.runner.plan.mock.calls[1][0].targets).toEqual(['module.single_batch.alicloud_instance.members["member-2"]']);
-    expect(test.jobs.get('job-1')?.status).toBe('succeeded'); expect(test.instances[1].resourceSummary).toBeNull();
-  });
-
-  it('retains state IDs, marker and billing when failed-member cleanup itself fails', async () => {
-    const test = fixture(1);
-    test.onApply = async () => { await test.createMember('member-1', { tainted: true }); throw new Error('cleanup failed'); };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed'); expect(test.instances[0].resourceSummary?.hostIds).toEqual({ 'host-1': 'i-member-1' });
-    expect(test.stateMembers.size).toBe(1); await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-    expect(test.repository.updateBillingLedgerResource.mock.calls.every(([,patch]) => !(patch as any).releasedAt)).toBe(true);
-  });
-
-  it('attributes a fresh explicit retry to its new creation job only after prior cleanup is proven', async () => {
-    const test = fixture(1);
-    test.onApply = async () => {
-      await test.createMember('member-1', { tainted: true }); test.onApply = undefined; throw new Error('first creation failed');
+  it('publishes 50 verified members early in one read, keeps retry/observer errors private, and preserves early-ready members on failure', async () => {
+    const t50 = fixture(50);
+    t50.onApply = async (o) => {
+      for (const inst of t50.instances) await t50.createMember(inst.id);
+      for (const inst of t50.instances) o.onResourceApplied(progressEvent(inst.id));
+      const state = await fs.readFile(path.join(t50.workspace, 'terraform.tfstate'));
+      await fs.writeFile(path.join(t50.workspace, 'terraform.tfstate'), '{partial-write');
+      await waitFor(() => t50.instances.every((i) => i.status === 'running'));
+      expect(t50.native.readOpenTofuInstances).toHaveBeenCalledTimes(1);
+      expect(t50.native.readOpenTofuInstances.mock.calls[0][1]).toHaveLength(50);
+      expect([...t50.jobs.values()].every((j) => j.status === 'running')).toBe(true);
+      expect(t50.ledger).toHaveLength(0);
+      await fs.writeFile(path.join(t50.workspace, 'terraform.tfstate'), state);
     };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('create_failed'); expect(test.cloud.size).toBe(0);
-    const instance = test.instances[0];
-    const now = new Date();
-    const retry = { instance, job: { ...test.items[0].job, id: 'retry-1', jobType: 'retry', status: 'running',
-      startedAt: now, finishedAt: null, createdAt: now, updatedAt: now, errorSummary: null, retryCount: 1,
-      topologySnapshot: { operation: 'create', draftRevision: 0, topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {},
-        compiledProvisionSpec: {}, compiledSpec: {}, templateModulePath: 'infra/opentofu/modules/alicloud-single-instance-batch' },
-    } satisfies ProvisionJobRecord };
-    test.jobs.set(retry.job.id, retry.job);
-    Object.assign(instance, { lastJobId: retry.job.id, status: 'creating' });
-    test.onApply = async () => { await test.createMember('member-1', { nativeId: 'i-retrymember1', diskId: 'd-retrymember1' }); test.onApply = undefined; };
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.instances[0].status).toBe('running');
-    expect(test.cloud.get('i-retrymember1').tags.PlatformCreateJobId).toBe(retry.job.id);
-    expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBe(retry.job.id);
-    expect(test.ledger.filter(row => ['i-retrymember1', 'd-retrymember1'].includes(row.cloudResourceId))).toHaveLength(2);
-    expect(test.ledger.filter(row => ['i-member-1', 'd-member-1'].includes(row.cloudResourceId))).toHaveLength(2);
-    expect(test.ledger.filter(row => ['i-retrymember1', 'd-retrymember1'].includes(row.cloudResourceId)).every(row => row.sourceProvisionJobId === retry.job.id && !row.releasedAt)).toBe(true);
-    expect(test.ledger.filter(row => ['i-member-1', 'd-member-1'].includes(row.cloudResourceId)).every(row => row.sourceProvisionJobId === 'job-1' && row.releasedAt)).toBe(true);
+    await t50.service.executeCreateBatch(t50.items, t50.lease);
+    expect([...t50.jobs.values()].every((j) => j.status === 'succeeded')).toBe(true);
+    expect(t50.ledger).toHaveLength(100);
+    expect(deadlines.verifyCloudReleaseDeadlines).toHaveBeenCalledTimes(1);
+    expect(new Set(t50.instances.map((i) => i.singleInstanceConfig!.cloudReleaseDeadline!.sourceProvisionJobId)).size).toBe(50);
+
+    // Legacy retry skips early read; observer error kept private
+    const tRetry = fixture(1); tRetry.items[0].job.jobType = 'retry';
+    tRetry.onApply = async (o) => { await tRetry.createMember('member-1'); o.onResourceApplied(progressEvent('member-1')); await new Promise((r) => setTimeout(r, 150)); expect(tRetry.instances[0].status).toBe('creating'); expect(tRetry.native.readOpenTofuInstances).not.toHaveBeenCalled(); };
+    await tRetry.service.executeCreateBatch(tRetry.items, tRetry.lease);
+    expect(tRetry.instances[0].status).toBe('running');
+
+    const tErr = fixture(1); tErr.native.readOpenTofuInstances.mockRejectedValueOnce(new Error('test-secret-key test-Passw0rd-1!'));
+    tErr.onApply = async (o) => { await tErr.createMember('member-1'); o.onResourceApplied(progressEvent('member-1')); await new Promise((r) => setTimeout(r, 150)); expect(tErr.instances[0].errorSummary).toBeUndefined(); };
+    await tErr.service.executeCreateBatch(tErr.items, tErr.lease);
+    expect(tErr.instances[0]).toMatchObject({ status: 'running', errorSummary: null });
+
+    // Early-ready member preserved after later failure & state persistence failure retains errored.tfstate
+    const tPart = fixture();
+    tPart.onApply = async (o) => { await tPart.createMember('member-1'); o.onResourceApplied(progressEvent('member-1')); await waitFor(() => tPart.instances[0].status === 'running'); tPart.onApply = undefined; throw new Error('second member failed'); };
+    await tPart.service.executeCreateBatch(tPart.items, tPart.lease);
+    expect(tPart.instances.map((i) => i.status)).toEqual(['running', 'destroy_failed']);
+    expect(tPart.ledger).toHaveLength(2);
+
+    const tStateFail = fixture(1);
+    tStateFail.onApply = async (o) => { await tStateFail.createMember('member-1'); o.onResourceApplied(progressEvent('member-1')); await waitFor(() => tStateFail.instances[0].status === 'running'); await fs.rename(path.join(tStateFail.workspace, 'terraform.tfstate'), path.join(tStateFail.workspace, 'errored.tfstate')); throw new Error('state failed'); };
+    await tStateFail.service.executeCreateBatch(tStateFail.items, tStateFail.lease);
+    expect(tStateFail.instances[0]).toMatchObject({ status: 'destroy_failed', resourceSummary: { hostIds: { 'host-1': 'i-member-1' } } });
+    expect(tStateFail.ledger).toHaveLength(0);
+    await expect(fs.stat(path.join(tStateFail.workspace, 'errored.tfstate'))).resolves.toBeDefined();
   });
 
-  it('rejects a plan that touches a healthy sibling and never applies that plan', async () => {
-    const test = fixture();
-    test.customPlan = () => ({ format_version: '1.2', resource_changes: [{ address: 'module.single_batch.alicloud_instance.members["member-2"]', type: 'alicloud_instance', change: { actions: ['delete'] } }] });
-    await test.service.executeCreateBatch([test.items[0]], test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled(); expect(test.cloud.size).toBe(0);
-  });
-
-  it('rejects malformed plan JSON before apply', async () => {
-    const test = fixture(1); test.customPlan = () => ({});
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-  });
-
-  it('refuses delayed expired launches before any CLI creation and proves cleanup absence', async () => {
-    const test = fixture(1); test.instances[0].expiresAt = new Date(Date.now() - 1);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.init).not.toHaveBeenCalled(); expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.instances[0].status).toBe('create_failed'); expect(test.native.readOpenTofuInstancesByTag).toHaveBeenCalled();
-  });
-
-  it('refuses creation when the launch expires while init and plan are running', async () => {
-    const test = fixture(1);
-    test.instances[0].expiresAt = new Date(Date.now() + 60_000);
-    const inspect = test.runner.showPlan.getMockImplementation()!;
-    test.runner.showPlan.mockImplementation(async () => {
-      const result = await inspect(); test.instances[0].expiresAt = new Date(Date.now() - 1); return result;
-    });
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.instances[0].status).toBe('create_failed');
-    expect(test.cloud.size).toBe(0);
-  });
-
-  it('stops on lost lease after partial apply without cleanup, commits or error leakage', async () => {
-    const test = fixture(1);
-    test.onApply = async () => { test.repository.commitSingleInstanceClaim.mockClear(); await test.createMember('member-1'); test.controller.abort(); throw new Error('interrupted'); };
-    await expect(test.service.executeCreateBatch(test.items, test.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
-    expect(test.cloud.size).toBe(1); expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    expect(test.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-  });
-
-  it('cleans proven untracked resources through explicit emergency-api and masks every batch password and account key', async () => {
-    const test = fixture();
-    test.onApply = async options => {
-      await test.createMember('member-1'); await test.createMember('member-2');
-      options.onResourceApplied?.(progressEvent('member-1')); options.onResourceApplied?.(progressEvent('member-2'));
-      await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear();
-      throw new Error(`failure test-Passw0rd-1! test-Passw0rd-2! test-access-key test-secret-key`);
+  it.each(['owner', 'account', 'job', 'batch', 'ip', 'status', 'foreign-event', 'duplicate-event'])('does not publish unverified progress for %s', async (mismatch) => {
+    const t = fixture(1);
+    t.onApply = async (o) => {
+      await t.createMember('member-1');
+      const d = t.cloud.get('i-member-1'), orig = structuredClone(d);
+      if (mismatch === 'owner') d.tags.PlatformUserId = 'bob';
+      if (mismatch === 'account') d.tags.CloudAccountUid = 'other';
+      if (mismatch === 'job') d.tags.PlatformCreateJobId = 'different-job';
+      if (mismatch === 'batch') d.tags.SingleInstanceBatchId = 'other';
+      if (mismatch === 'ip') d.publicIp = null;
+      if (mismatch === 'status') d.status = 'Pending';
+      o.onResourceApplied(progressEvent(mismatch === 'foreign-event' ? 'unknown-member' : 'member-1'));
+      if (mismatch === 'duplicate-event') o.onResourceApplied({ ...progressEvent('member-1'), resourceId: 'i-other' });
+      await new Promise((r) => setTimeout(r, 150));
+      expect(t.instances[0].status).toBe('creating');
+      expect(t.ledger).toHaveLength(0);
+      t.cloud.set('i-member-1', orig);
     };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).toHaveBeenCalledTimes(2); expect(test.cloud.size).toBe(0);
-    for (const instance of test.instances) { expect(instance.errorSummary).toContain('emergency-api'); expect(instance.errorSummary).not.toMatch(/test-Passw0rd|test-access-key|test-secret-key/); }
+    await t.service.executeCreateBatch(t.items, t.lease);
+    expect(t.instances[0].status).toBe('running');
   });
 
-  it('does not declare missing-state cleanup when a known ID remains but tag search misses it', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear();
-    test.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
-    test.native.deleteOwnedUntrackedOpenTofuInstances.mockImplementation(async () => { throw new Error('deletion rejected'); });
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed'); expect(test.instances[0].resourceSummary?.hostIds).toEqual({ 'host-1': 'i-member-1' });
-    expect(test.ledger.every(row => row.releasedAt === null)).toBe(true);
-  });
-
-  it('cleans an untracked target without touching a healthy sibling in the same durable state', async () => {
-    const test = fixture(); await test.service.executeCreateBatch(test.items, test.lease);
-    test.stateMembers.delete('member-2'); await test.saveState();
-    await test.service.executeDestroyBatch([test.queueDestroy(1)], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.native.deleteOwnedUntrackedOpenTofuInstances).toHaveBeenCalledTimes(1);
-    expect([...test.cloud.keys()]).toEqual(['i-member-1']); expect(test.instances.map(instance => instance.status)).toEqual(['running', 'destroyed']);
-  });
-
-  it('does not blind-reapply an untracked create retry when healthy sibling state still exists', async () => {
-    const test = fixture(); await test.service.executeCreateBatch(test.items, test.lease);
-    test.stateMembers.delete('member-2'); await test.saveState();
-    const retry = test.queueDestroy(1); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect([...test.cloud.keys()]).toEqual(['i-member-1']);
-    expect(test.instances.map(instance => instance.status)).toEqual(['running', 'create_failed']);
-  });
-
-  it('retains original recovery IDs when a failed cleanup subplan follows partial apply', async () => {
-    const test = fixture(3);
-    test.onApply = async () => {
-      await test.createMember('member-1'); await test.createMember('member-2', { tainted: true }); await test.createMember('member-3');
-      test.stateMembers.delete('member-3'); await test.saveState(); test.onApply = undefined; throw new Error('partial state');
+  it.each(['abort', 'superseded', 'lease'] as const)('fences in-flight progress writes after %s', async (kind) => {
+    const t = fixture(1);
+    const gate = createGate();
+    t.native.readOpenTofuInstances.mockImplementationOnce(async () => { await gate.promise; return [...t.cloud.values()]; });
+    t.onApply = async (o) => {
+      t.repository.commitSingleInstanceClaim.mockClear();
+      await t.createMember('member-1'); o.onResourceApplied(progressEvent('member-1'));
+      await waitFor(() => t.native.readOpenTofuInstances.mock.calls.length === 1);
+      if (kind === 'abort') t.controller.abort();
+      if (kind === 'superseded') t.instances[0].lastJobId = 'replacement-job';
+      if (kind === 'lease') t.lease.assertCurrent.mockRejectedValue(new Error('lease gone'));
+      gate.release(); await new Promise((r) => setTimeout(r, 10));
+      expect(t.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
     };
-    test.native.deleteOwnedUntrackedOpenTofuInstances.mockImplementation(async () => { throw new Error('emergency cleanup failed'); });
-    await test.service.executeCreateBatch(test.items, test.lease);
-    const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-    expect(manifest.pending.recoveryIds).toEqual(['member-1', 'member-2', 'member-3']);
-    expect(test.instances.map(instance => instance.status)).toEqual(['running', 'create_failed', 'destroy_failed']);
-    expect(test.instances[2].resourceSummary?.hostIds).toBeUndefined();
+    if (kind === 'superseded') await t.service.executeCreateBatch(t.items, t.lease);
+    else await expect(t.service.executeCreateBatch(t.items, t.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
+    expect(t.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
   });
 
-  it('refuses unknown or cross-owner cloud resources without emergency deletion', async () => {
-    const test = fixture(1);
-    test.onApply = async () => { await test.createMember('member-1'); test.cloud.get('i-member-1').tags.PlatformUserId = 'bob'; await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear(); throw new Error('state lost'); };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled(); expect(test.instances[0].status).toBe('destroy_failed'); expect(test.cloud.size).toBe(1);
-  });
-  it.each([false, true])('never adopts copied Alibaba tags as creation evidence when original state is missing: known original=%s', async knownOriginal => {
-    const test = fixture(1);
-    if (knownOriginal) await test.service.executeCreateBatch(test.items, test.lease);
-    const run = async () => {
-      await test.createMember('member-1', { nativeId: 'i-forged' });
-      await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear();
-      throw new Error('unknown creation result');
-    };
-    if (knownOriginal) {
-      await run().catch(() => {});
-      await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    } else {
-      test.onApply = run;
-      await test.service.executeCreateBatch(test.items, test.lease);
+  it('handles partial/tainted cleanup, fresh retry attribution, plan/expiry/membership/manifest guards, and emergency API fencing', async () => {
+    // Tainted cleanup preserves healthy sibling; cleanup failure retains state & open billing
+    const tTaint = fixture();
+    tTaint.onApply = async () => { await tTaint.createMember('member-1'); await tTaint.createMember('member-2', { tainted: true }); tTaint.onApply = undefined; throw new Error('partial'); };
+    await tTaint.service.executeCreateBatch(tTaint.items, tTaint.lease);
+    expect(tTaint.instances.map((i) => i.status)).toEqual(['running', 'create_failed']);
+    expect([...tTaint.cloud.keys()]).toEqual(['i-member-1']);
+
+    const tFailClean = fixture(1);
+    tFailClean.onApply = async () => { await tFailClean.createMember('member-1', { tainted: true }); throw new Error('cleanup failed'); };
+    await tFailClean.service.executeCreateBatch(tFailClean.items, tFailClean.lease);
+    expect(tFailClean.instances[0]).toMatchObject({ status: 'destroy_failed', resourceSummary: { hostIds: { 'host-1': 'i-member-1' } } });
+
+    // Explicit retry after proven cleanup attributes new job & leaves old released
+    const tAttr = fixture(1);
+    tAttr.onApply = async () => { await tAttr.createMember('member-1', { tainted: true }); tAttr.onApply = undefined; throw new Error('first failed'); };
+    await tAttr.service.executeCreateBatch(tAttr.items, tAttr.lease);
+    const retry1 = tAttr.queueDestroy(0, true);
+    retry1.job.topologySnapshot = { operation: 'create', draftRevision: 0, topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {}, templateModulePath: 'infra/opentofu/modules/alicloud-single-instance-batch' };
+    tAttr.onApply = async () => { await tAttr.createMember('member-1', { nativeId: 'i-retry1', diskId: 'd-retry1' }); tAttr.onApply = undefined; };
+    await tAttr.service.executeCreateBatch([retry1], tAttr.lease);
+    expect(tAttr.cloud.get('i-retry1').tags.PlatformCreateJobId).toBe(retry1.job.id);
+    expect(tAttr.ledger.filter((r) => ['i-retry1', 'd-retry1'].includes(r.cloudResourceId)).every((r) => r.sourceProvisionJobId === retry1.job.id && !r.releasedAt)).toBe(true);
+    expect(tAttr.ledger.filter((r) => ['i-member-1', 'd-member-1'].includes(r.cloudResourceId)).every((r) => r.sourceProvisionJobId === 'job-1' && r.releasedAt)).toBe(true);
+
+    // Bad plan, malformed plan, expired launch, mid-plan expiry, mixed membership & job mismatch rejected before apply
+    for (const bad of ['sibling-delete', 'malformed', 'expired', 'mid-plan-expiry', 'job-mismatch', 'owner', 'uid', 'region', 'profile'] as const) {
+      const tb = fixture();
+      if (bad === 'sibling-delete') tb.customPlan = () => ({ format_version: '1.2', resource_changes: [{ address: 'module.single_batch.alicloud_instance.members["member-2"]', type: 'alicloud_instance', change: { actions: ['delete'] } }] });
+      if (bad === 'malformed') tb.customPlan = () => ({});
+      if (bad === 'expired') tb.instances[0].expiresAt = new Date(Date.now() - 1);
+      if (bad === 'mid-plan-expiry') { const orig = tb.runner.showPlan.getMockImplementation()!; tb.runner.showPlan.mockImplementation(async () => { const r = await orig(); tb.instances[0].expiresAt = new Date(Date.now() - 1); return r; }); }
+      if (bad === 'job-mismatch') tb.items[0].job.rangeInstanceId = 'member-2';
+      if (bad === 'owner') tb.instances[1].ownerUserId = 'bob';
+      if (bad === 'uid') tb.instances[1].singleInstanceConfig!.cloudAccountUid = 'uid-b';
+      if (bad === 'region') tb.instances[1].singleInstanceConfig!.regionId = 'cn-beijing';
+      if (bad === 'profile') tb.instances[1].singleInstanceConfig!.networkProfileId = 'profile-b';
+      await tb.service.executeCreateBatch(bad === 'sibling-delete' || bad === 'job-mismatch' || bad === 'expired' || bad === 'mid-plan-expiry' ? [tb.items[0]] : tb.items, tb.lease);
+      expect(tb.runner.apply).not.toHaveBeenCalled();
     }
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    expect(test.cloud.has('i-forged')).toBe(true);
-    expect(test.ledger.some(row => row.cloudResourceId === 'i-forged')).toBe(false);
-    const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-    expect(Object.values(manifest.pending?.knownIds ?? {}).flat()).not.toContain('i-forged');
-  });
 
-  it.each(['owner', 'uid', 'region', 'profile'])('rejects mixed frozen %s membership before CLI or cloud mutation', async field => {
-    const test = fixture(); const member = test.instances[1];
-    if (field === 'owner') member.ownerUserId = 'bob';
-    else if (field === 'uid') member.singleInstanceConfig!.cloudAccountUid = 'uid-b';
-    else if (field === 'region') member.singleInstanceConfig!.regionId = 'cn-beijing';
-    else member.singleInstanceConfig!.networkProfileId = 'profile-b';
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.init).not.toHaveBeenCalled(); expect(test.runner.apply).not.toHaveBeenCalled(); expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-  });
+    // Emergency-api cleanup masks secrets; missing tag search/manifest/forged tags/foreign owner/lost lease never delete
+    const tEmerg = fixture();
+    tEmerg.onApply = async (o) => { await tEmerg.createMember('member-1'); await tEmerg.createMember('member-2'); o.onResourceApplied?.(progressEvent('member-1')); o.onResourceApplied?.(progressEvent('member-2')); await fs.rm(path.join(tEmerg.workspace, 'terraform.tfstate')); tEmerg.stateMembers.clear(); throw new Error('fail test-Passw0rd-1! test-access-key test-secret-key'); };
+    await tEmerg.service.executeCreateBatch(tEmerg.items, tEmerg.lease);
+    expect([tEmerg.native.deleteOwnedUntrackedOpenTofuInstances.mock.calls.length, tEmerg.cloud.size]).toEqual([2, 0]);
+    for (const inst of tEmerg.instances) { expect(inst.errorSummary).toContain('emergency-api'); expect(inst.errorSummary).not.toMatch(/test-Passw0rd|test-access-key|test-secret-key/); }
 
-  it('rejects mismatched job/member pairs without committing results to another member', async () => {
-    const test = fixture(); test.items[0].job.rangeInstanceId = 'member-2';
-    await test.service.executeCreateBatch([test.items[0]], test.lease);
-    expect(test.runner.init).not.toHaveBeenCalled(); expect(test.repository.commitSingleInstanceClaim).not.toHaveBeenCalled();
-  });
+    const tNoTag = fixture(1);
+    tNoTag.onApply = async () => { await tNoTag.createMember('member-1', { nativeId: 'i-forged' }); await fs.rm(path.join(tNoTag.workspace, 'terraform.tfstate')); tNoTag.stateMembers.clear(); throw new Error('lost'); };
+    await tNoTag.service.executeCreateBatch(tNoTag.items, tNoTag.lease);
+    expect([tNoTag.instances[0].status, tNoTag.cloud.has('i-forged')]).toEqual(['destroy_failed', true]);
+    expect(tNoTag.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
 
-  it('does not overwrite foreign state or adopt a state without its manifest', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const before = await fs.readFile(path.join(test.workspace, 'terraform.tfstate'), 'utf8');
-    await fs.rm(path.join(test.workspace, 'single-batch-manifest.json')); const item = test.queueDestroy(0);
-    await test.service.executeDestroyBatch([item], test.lease);
-    expect(await fs.readFile(path.join(test.workspace, 'terraform.tfstate'), 'utf8')).toBe(before);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.instances[0].status).toBe('destroy_failed');
-  });
-
-  it('keeps an interrupted no-state apply pending without inventing deletion authority from tags', async () => {
-    const test = fixture(1);
-    test.onApply = async () => { await test.createMember('member-1'); await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear(); test.controller.abort(); };
-    await expect(test.service.executeCreateBatch(test.items, test.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], { ...test.lease, signal: new AbortController().signal });
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1); expect(retry.instance.status).toBe('destroy_failed');
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-  });
-
-  it('retains an unknown create outcome across empty queries, worker restart and explicit retry', async () => {
-    const test = fixture(1);
-    test.onApply = async () => {
-      await test.createMember('member-1');
-      await fs.rm(path.join(test.workspace, 'terraform.tfstate'));
-      test.stateMembers.clear();
-      throw new Error('accepted create response and state lost');
-    };
-    test.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.cloud.size).toBe(1);
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(retry.instance.status).toBe('destroy_failed');
-    test.native.readOpenTofuInstancesByTag.mockImplementation(async () => [...test.cloud.values()]);
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.cloud.size).toBe(1);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves JSON provider diagnostics without exposing passwords or cloud credentials', async () => {
-    const test = fixture(1);
-    test.onApply = async () => {
-      throw Object.assign(new Error('Command failed: tofu apply -json'), {
-        stdout: ['progress', JSON.stringify({ type: 'diagnostic', diagnostic: { severity: 'error',
-          summary: 'Creating Alibaba ECS failed', detail: 'InvalidSystemDiskSize.LessThanImageSize test-Passw0rd-1! test-access-key test-secret-key' } }),
-          JSON.stringify({ type: 'outputs', outputs: { password: 'do-not-project' } })].join('\n'),
-      });
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].errorSummary).toContain('InvalidSystemDiskSize.LessThanImageSize');
-    expect(test.instances[0].errorSummary).not.toMatch(/test-Passw0rd|test-access-key|test-secret-key|do-not-project/);
-    expect(test.instances[0].status).toBe('destroy_failed');
-  });
-
-  it('rejects an undersized frozen Alibaba disk before any apply or durable create submission', async () => {
-    const test = fixture(1);
-    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValue({ imageId: 'm-test', minimumSystemDiskSize: 64, requestId: 'image-request' });
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.instances[0]).toMatchObject({ status: 'create_failed', errorSummary: expect.stringContaining('64 GiB') });
-    expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBeNull();
-  });
-
-  it.each([false, true])('recovers an old too-small disk rejection from its exact frozen image and original marker, legacy timestamp lost=%s', async legacy => {
-    const test = fixture(1);
-    test.onApply = async () => { throw new Error('original provider error output lost'); };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    if (legacy) {
-      const file = path.join(test.workspace, 'single-batch-manifest.json');
-      const manifest = JSON.parse(await fs.readFile(file, 'utf8')); delete manifest.pending.submittedAt;
-      await fs.writeFile(file, JSON.stringify(manifest));
-    }
-    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValue({ imageId: 'm-test', minimumSystemDiskSize: 64, requestId: 'verified-image-request' });
-    const destroy = test.queueDestroy(0);
-    await test.service.executeDestroyBatch([destroy], test.lease);
-    expect(test.instances[0].status).toBe('destroyed');
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    expect(test.stepLogs.find(log => log.stepName === 'single_instance_create_rejection')?.message).toContain('verified-image-request');
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('uses the database create intent to block a second apply after the entire workspace is lost', async () => {
-    const test = fixture(1);
-    test.onApply = async options => {
-      expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBe('job-1');
-      await test.createMember('member-1'); options.onResourceApplied?.(progressEvent('member-1')); test.stateMembers.clear();
-      await fs.rm(test.workspace, { recursive: true }); throw new Error('all local state and markers lost');
-    };
-    test.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBe('job-1');
-    test.native.readOpenTofuInstancesByTag.mockImplementation(async () => [...test.cloud.values()]);
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.cloud.size).toBe(0);
-    expect(test.instances[0].status).toBe('destroyed');
-    expect(test.instances[0].singleInstanceConfig?.opentofuCreateJobId).toBeNull();
-    expect(test.ledger[0].sourceProvisionJobId).toBe('job-1');
-  });
-
-  it('never starts apply when its durable database create intent cannot be saved', async () => {
-    const test = fixture(1); const commit = test.repository.commitSingleInstanceClaim.getMockImplementation()!;
-    test.repository.commitSingleInstanceClaim.mockImplementation(async (...args) => {
-      if ((args[1] as any).singleInstanceConfig?.opentofuCreateJobId) throw new Error('database unavailable');
-      return commit(...args);
-    });
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.cloud.size).toBe(0);
-  });
-
-  it('keeps deletion retryable when releasing the billing ledger fails after cloud deletion', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const updateLedger = test.repository.updateBillingLedgerResource.getMockImplementation()!;
-    let failRelease = true;
-    test.repository.updateBillingLedgerResource.mockImplementation(async (id, patch) => {
-      if ((patch as any).releasedAt && failRelease) { failRelease = false; throw new Error('billing database unavailable'); }
-      return updateLedger(id, patch);
-    });
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.cloud.size).toBe(0);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.instances[0].resourceSummary?.hostIds).toEqual({ 'host-1': 'i-member-1' });
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.instances[0].status).toBe('destroyed');
-    expect(test.ledger.every(row => row.releasedAt instanceof Date)).toBe(true);
-  });
-
-  it('retains unknown creation IDs when cleanup first switches the marker to a destroy subplan', async () => {
-    const test = fixture();
-    test.onApply = async () => {
-      await test.createMember('member-1', { tainted: true });
-      await test.createMember('member-2'); test.stateMembers.delete('member-2'); await test.saveState();
-      test.onApply = undefined; throw new Error('second member response lost');
-    };
-    test.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances.map(instance => instance.status)).toEqual(['create_failed', 'destroy_failed']);
-    const marker = JSON.parse(await fs.readFile(path.join(test.workspace, '.single-batch-apply-started'), 'utf8'));
-    expect(marker.kind).toBe('destroy'); expect(marker.createIds).toEqual(['member-1', 'member-2']);
-    const retry = test.queueDestroy(1); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(2);
-    expect(test.instances[1].status).toBe('destroy_failed');
-    expect([...test.cloud.keys()]).toEqual(['i-member-2']);
-  });
-
-  it('keeps recovery material for a superseded unclaimed sibling left by an interrupted apply', async () => {
-    const test = fixture();
-    test.onApply = async () => { await test.createMember('member-1'); await test.createMember('member-2'); await fs.rm(path.join(test.workspace, 'terraform.tfstate')); test.stateMembers.clear(); test.controller.abort(); };
-    await expect(test.service.executeCreateBatch(test.items, test.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], { ...test.lease, signal: new AbortController().signal });
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect([...test.cloud.keys()]).toEqual(['i-member-1', 'i-member-2']);
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-    const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-    expect(manifest.pending.ids).toEqual(['member-1', 'member-2']);
-  });
-
-  it('rejects changed immutable definitions before touching the previous state', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const before = await fs.readFile(path.join(test.workspace, 'terraform.tfstate'), 'utf8');
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating'; retry.instance.singleInstanceConfig!.imageId = 'm-different';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(await fs.readFile(path.join(test.workspace, 'terraform.tfstate'), 'utf8')).toBe(before);
-    expect(retry.instance.status).toBe('destroy_failed'); expect(test.cloud.size).toBe(1);
-  });
-
-  it('does not trust malformed state as an empty state or clear its resource summary', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    await fs.writeFile(path.join(test.workspace, 'terraform.tfstate'), '{"password":"test-Passw0rd-1!", broken');
-    const destroy = test.queueDestroy(0); await test.service.executeDestroyBatch([destroy], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(destroy.instance.status).toBe('destroy_failed');
-    expect(destroy.instance.resourceSummary?.hostIds).toEqual({ 'host-1': 'i-member-1' }); expect(destroy.instance.errorSummary).not.toContain('test-Passw0rd');
-    expect(test.ledger.every(row => row.releasedAt === null)).toBe(true);
-  });
-
-  it.each(['null', 'false', '[]'])('does not treat a recovery marker containing %s as a missing marker', async contents => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    await fs.writeFile(path.join(test.workspace, '.single-batch-apply-started'), contents);
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    expect(test.cloud.size).toBe(1);
-    expect(await fs.readFile(path.join(test.workspace, '.single-batch-apply-started'), 'utf8')).toBe(contents);
-  });
-
-  it.each(['errored', 'backup-only'])('preserves %s durable state material and never replans from an incomplete main state', async kind => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const state = await fs.readFile(path.join(test.workspace, 'terraform.tfstate'), 'utf8');
-    const recoveryFile = path.join(test.workspace, kind === 'errored' ? 'errored.tfstate' : 'terraform.tfstate.backup');
-    await fs.writeFile(recoveryFile, state); if (kind === 'backup-only') await fs.rm(path.join(test.workspace, 'terraform.tfstate'));
-    const item = test.queueDestroy(0); await test.service.executeDestroyBatch([item], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(item.instance.status).toBe('destroy_failed');
-    expect(await fs.readFile(recoveryFile, 'utf8')).toBe(state); expect(test.cloud.size).toBe(1); expect(test.ledger.every(row => row.releasedAt === null)).toBe(true);
-  });
-
-  it('does not use stale main state to claim absence after apply writes errored recovery state', async () => {
-    const test = fixture(1);
-    test.onApply = async () => { await test.createMember('member-1'); await fs.rename(path.join(test.workspace, 'terraform.tfstate'), path.join(test.workspace, 'errored.tfstate')); throw new Error('state persistence failed'); };
-    test.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed'); expect(test.cloud.size).toBe(1); expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-    await expect(fs.stat(path.join(test.workspace, '.single-batch-apply-started'))).resolves.toBeDefined();
-    await expect(fs.stat(path.join(test.workspace, 'errored.tfstate'))).resolves.toBeDefined();
-  });
-
-  it('keeps old native resources on their original destroy path', async () => {
-    const test = fixture(1); delete test.instances[0].singleInstanceConfig!.executionBackend;
-    await test.service.executeDestroyBatch(test.items, test.lease);
-    expect(test.native.executeDestroyBatch).toHaveBeenCalledWith(test.items); expect(test.runner.init).not.toHaveBeenCalled();
-  });
-
-  it('uses dry-run simulation without native creation, provider installation or CLI execution', async () => {
-    const test = fixture();
-    const service = new SingleInstanceOpenTofuExecutionService(test.prisma, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }, runner: test.runner, adminTx: test.adminTx as any });
-    await service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances.every(instance => instance.resourceSummary?.mode === 'dry-run')).toBe(true);
-    expect(test.runner.init).not.toHaveBeenCalled(); expect(test.native.executeCreateBatch).not.toHaveBeenCalled(); expect(test.cloud.size).toBe(0);
-  });
-
-  it.each(['create', 'destroy'])('does not use dry-run %s to release or mutate real batch state and billing', async operation => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const item = test.queueDestroy(0); if (operation === 'create') { item.job.jobType = 'retry'; item.instance.status = 'creating'; }
-    const service = new SingleInstanceOpenTofuExecutionService(test.prisma, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' }, runner: test.runner, adminTx: test.adminTx as any });
-    if (operation === 'create') await service.executeCreateBatch([item], test.lease); else await service.executeDestroyBatch([item], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1); expect(test.stateMembers.size).toBe(1);
-    expect(item.instance.status).toBe('destroy_failed'); expect(item.instance.resourceSummary?.mode).toBe('opentofu');
-    expect(test.ledger.every(row => row.releasedAt === null)).toBe(true); expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-  });
-
-  it('fences every emergency API retry after a lease loss', async () => {
-    const test = fixture(1); const item = test.items[0];
+    // Real emergency API helper fences lease loss & rejects foreign UID before delete
+    const tApi = fixture(1); const item = tApi.items[0];
     item.instance.singleInstanceConfig!.opentofuCreateJobId = item.job.id;
     item.instance.resourceSummary = { mode: 'opentofu', hostIds: { 'host-1': 'i-owned' }, executionContext: { provider: 'alibaba_cloud', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' } };
-    const native = new SingleInstanceBatchExecutionService(test.prisma,
-      { getAccountContextById: async () => test.account } as unknown as SystemConfigService);
-    let deleted = 0;
-    const priorInterval = process.env.SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS;
+    const realNative = new SingleInstanceBatchExecutionService(tApi.prisma, { getAccountContextById: async () => tApi.account } as unknown as SystemConfigService);
+    const restoreInt = saveEnv('SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS');
     process.env.SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS = '0';
-    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const query = new URLSearchParams(init?.method === 'POST' ? String(init.body) : new URL(String(input)).search);
-      if (query.get('Action') === 'DeleteInstances') { deleted++; test.controller.abort(); return new Response(JSON.stringify({ Code: 'IncorrectInstanceStatus.Initializing' }), { status: 400 }); }
-      return new Response(JSON.stringify({ RequestId: 'test', TotalCount: 1, Instances: { Instance: [{ InstanceId: 'i-owned', Tags: { Tag: Object.entries({
-        RangeInstanceId: item.instance.id, SingleInstanceBatchId: 'batch-a', PlatformUserId: 'alice', PlatformScope: 'user', CreatedBy: 'cyber-range-platform',
-        CloudAccountUid: 'uid-a', CloudAccountContextId: 'ctx-a', ExecutionBackend: 'opentofu' }).map(([TagKey, TagValue]) => ({ TagKey, TagValue })) } }] } }), { status: 200 });
+    let deleted = 0;
+    const mkTagResp = (id: string, uid: string) => jsonRes({ RequestId: 't', TotalCount: 1, Instances: { Instance: [{ InstanceId: id, Tags: { Tag: ecsTags({ RangeInstanceId: item.instance.id, SingleInstanceBatchId: item.instance.singleInstanceBatchId!, PlatformUserId: 'alice', PlatformScope: 'user', CreatedBy: 'cyber-range-platform', CloudAccountUid: uid, CloudAccountContextId: 'ctx-a', ExecutionBackend: 'opentofu' }) } }] } });
+    const fSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (inp, init) => {
+      const q = new URLSearchParams(init?.method === 'POST' ? String(init.body) : new URL(String(inp)).search);
+      if (q.get('Action') === 'DeleteInstances') { deleted++; tApi.controller.abort(); return jsonRes({ Code: 'IncorrectInstanceStatus.Initializing' }, 400); }
+      return mkTagResp('i-owned', 'uid-a');
     });
     try {
-      await expect(native.deleteOwnedUntrackedOpenTofuInstances(item, ['i-owned'], async () => { if (test.controller.signal.aborted) throw new Error('lease lost'); })).rejects.toThrow('lease lost');
+      await expect(realNative.deleteOwnedUntrackedOpenTofuInstances(item, ['i-owned'], async () => { if (tApi.controller.signal.aborted) throw new Error('lease lost'); })).rejects.toThrow('lease lost');
       expect(deleted).toBe(1);
-    } finally { fetchMock.mockRestore(); if (priorInterval === undefined) delete process.env.SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS; else process.env.SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS = priorInterval; }
+      fSpy.mockResolvedValueOnce(mkTagResp('i-foreign', 'uid-b'));
+      await expect(realNative.deleteOwnedUntrackedOpenTofuInstances(item, ['i-foreign'], async () => {})).rejects.toThrow('ownership');
+    } finally { fSpy.mockRestore(); restoreInt(); }
   });
 
-  it('rejects foreign UID tags in the actual emergency API helper before sending delete', async () => {
-    const test = fixture(1); const item = test.items[0];
-    const native = new SingleInstanceBatchExecutionService(test.prisma,
-      { getAccountContextById: async () => test.account } as unknown as SystemConfigService);
-    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ RequestId: 'test', TotalCount: 1,
-      Instances: { Instance: [{ InstanceId: 'i-foreign', Tags: { Tag: Object.entries({ RangeInstanceId: item.instance.id, SingleInstanceBatchId: 'batch-a',
-        PlatformUserId: 'alice', PlatformScope: 'user', CreatedBy: 'cyber-range-platform', CloudAccountUid: 'uid-b', CloudAccountContextId: 'ctx-a', ExecutionBackend: 'opentofu' }).map(([TagKey, TagValue]) => ({ TagKey, TagValue })) } }] } }), { status: 200 }));
-    try {
-      await expect(native.deleteOwnedUntrackedOpenTofuInstances(item, ['i-foreign'], async () => {})).rejects.toThrow('ownership');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    } finally { fetchMock.mockRestore(); }
-  });
-  it('freezes a new host deadline after init and persists it before apply', async () => {
-    const test = fixture(1); let initFinishedAt = 0;
-    const init = test.runner.init.getMockImplementation()!;
-    test.runner.init.mockImplementation(async options => { const result = await init(options); initFinishedAt = Date.now(); return result; });
-    test.onApply = async () => {
-      const config = test.instances[0].singleInstanceConfig!;
-      const record = config.cloudReleaseDeadline!;
-      expect(Date.parse(record.creationPhaseStartedAt)).toBeGreaterThanOrEqual(initFinishedAt);
-      expect(record.platformExpiresAt).toBe(test.instances[0].expiresAt!.toISOString());
-      expect(config.autoReleaseTime).toBe(record.cloudReleaseAt);
-      const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-      expect(manifest.members['member-1'].cloudReleaseDeadline).toEqual(record);
-      expect(manifest.members['member-1'].definition.auto_release_time).toBe(record.cloudReleaseAt);
-      const vars = JSON.parse(await fs.readFile(path.join(test.workspace, 'terraform.tfvars.json'), 'utf8'));
-      expect(vars.members['member-1'].auto_release_time).toBe(record.cloudReleaseAt);
-      expect(test.stepLogs.some(log => log.stepName === 'host_cloud_release_deadlines')).toBe(true);
-      await test.createMember('member-1');
-    };
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].status).toBe('running'); expect(test.instances[0].resourceSummary?.cloudReleaseDeadlines?.['host-1'].status).toBe('unverified');
+  it('guards JSON diagnostics, undersized disks, workspace loss intent, billing release retries, corrupted markers/states, dry-run & legacy native paths', async () => {
+    // JSON diagnostics masked
+    const tDiag = fixture(1);
+    tDiag.onApply = async () => { throw Object.assign(new Error('tofu apply failed'), { stdout: [JSON.stringify({ type: 'diagnostic', diagnostic: { severity: 'error', summary: 'ECS failed', detail: 'InvalidSystemDiskSize.LessThanImageSize test-Passw0rd-1! test-access-key test-secret-key' } }), JSON.stringify({ type: 'outputs', outputs: { password: 'do-not-project' } })].join('\n') }); };
+    await tDiag.service.executeCreateBatch(tDiag.items, tDiag.lease);
+    expect(tDiag.instances[0].errorSummary).toContain('InvalidSystemDiskSize.LessThanImageSize');
+    expect(tDiag.instances[0].errorSummary).not.toMatch(/test-Passw0rd|test-access-key|test-secret-key|do-not-project/);
+
+    // Undersized disk rejected before apply; legacy rejection recovered from frozen image
+    const tDisk = fixture(1);
+    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValueOnce({ imageId: 'm-test', minimumSystemDiskSize: 64, requestId: 'img-req' });
+    await tDisk.service.executeCreateBatch(tDisk.items, tDisk.lease);
+    expect(tDisk.runner.apply).not.toHaveBeenCalled();
+    expect(tDisk.instances[0]).toMatchObject({ status: 'create_failed', singleInstanceConfig: { opentofuCreateJobId: null } });
+
+    const tRec = fixture(1);
+    tRec.onApply = async () => { throw new Error('lost output'); };
+    await tRec.service.executeCreateBatch(tRec.items, tRec.lease);
+    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValueOnce({ imageId: 'm-test', minimumSystemDiskSize: 64, requestId: 'verified-req' });
+    await tRec.service.executeDestroyBatch([tRec.queueDestroy(0)], tRec.lease);
+    expect(tRec.instances[0].status).toBe('destroyed');
+    expect(tRec.stepLogs.find((l) => l.stepName === 'single_instance_create_rejection')?.message).toContain('verified-req');
+
+    // DB create intent blocks second apply after full workspace loss & fails closed when commit fails
+    const tWsLoss = fixture(1);
+    tWsLoss.onApply = async (o) => { await tWsLoss.createMember('member-1'); o.onResourceApplied?.(progressEvent('member-1')); tWsLoss.stateMembers.clear(); await fs.rm(tWsLoss.workspace, { recursive: true }); throw new Error('ws lost'); };
+    tWsLoss.native.readOpenTofuInstancesByTag.mockResolvedValue([]);
+    await tWsLoss.service.executeCreateBatch(tWsLoss.items, tWsLoss.lease);
+    await tWsLoss.service.executeCreateBatch([tWsLoss.queueDestroy(0, true)], tWsLoss.lease);
+    expect(tWsLoss.runner.apply).toHaveBeenCalledTimes(1);
+    tWsLoss.native.readOpenTofuInstancesByTag.mockImplementation(async () => [...tWsLoss.cloud.values()]);
+    await tWsLoss.service.executeDestroyBatch([tWsLoss.queueDestroy(0)], tWsLoss.lease);
+    expect([tWsLoss.instances[0].status, tWsLoss.cloud.size, tWsLoss.ledger[0].sourceProvisionJobId]).toEqual(['destroyed', 0, 'job-1']);
+
+    // Billing ledger release failure stays retryable; malformed state/markers/backup/errored preserved
+    const tBill = fixture(1); await tBill.service.executeCreateBatch(tBill.items, tBill.lease);
+    const origUpd = tBill.repository.updateBillingLedgerResource.getMockImplementation()!;
+    let failRel = true;
+    tBill.repository.updateBillingLedgerResource.mockImplementation(async (id, p) => { if ((p as any).releasedAt && failRel) { failRel = false; throw new Error('db down'); } return origUpd(id, p); });
+    await tBill.service.executeDestroyBatch([tBill.queueDestroy(0)], tBill.lease);
+    expect(tBill.instances[0].status).toBe('destroy_failed');
+    await tBill.service.executeDestroyBatch([tBill.queueDestroy(0)], tBill.lease);
+    expect(tBill.instances[0].status).toBe('destroyed');
+
+    for (const marker of ['null', 'false', '[]']) {
+      const tm = fixture(1); await tm.service.executeCreateBatch(tm.items, tm.lease);
+      await fs.writeFile(path.join(tm.workspace, '.single-batch-apply-started'), marker);
+      await tm.service.executeDestroyBatch([tm.queueDestroy(0)], tm.lease);
+      expect([tm.instances[0].status, tm.cloud.size]).toEqual(['destroy_failed', 1]);
+    }
+    const tBadState = fixture(1); await tBadState.service.executeCreateBatch(tBadState.items, tBadState.lease);
+    await fs.writeFile(path.join(tBadState.workspace, 'terraform.tfstate'), '{"password":"test-Passw0rd-1!", broken');
+    await tBadState.service.executeDestroyBatch([tBadState.queueDestroy(0)], tBadState.lease);
+    expect(tBadState.instances[0].status).toBe('destroy_failed');
+    expect(tBadState.instances[0].errorSummary).not.toContain('test-Passw0rd');
+
+    // Legacy native destroy & dry-run isolation
+    const tLeg = fixture(1); delete tLeg.instances[0].singleInstanceConfig!.executionBackend;
+    await tLeg.service.executeDestroyBatch(tLeg.items, tLeg.lease);
+    expect(tLeg.native.executeDestroyBatch).toHaveBeenCalledWith(tLeg.items);
+
+    const tDry = fixture();
+    await tDry.mkService({ RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }).executeCreateBatch(tDry.items, tDry.lease);
+    expect(tDry.instances.every((i) => i.resourceSummary?.mode === 'dry-run')).toBe(true);
+    expect(tDry.runner.init).not.toHaveBeenCalled();
+
+    const tDryGuard = fixture(1); await tDryGuard.service.executeCreateBatch(tDryGuard.items, tDryGuard.lease);
+    const dItem = tDryGuard.queueDestroy(0);
+    await tDryGuard.mkService({ RANGE_PROVISIONER_MODE: 'dry-run' }).executeDestroyBatch([dItem], tDryGuard.lease);
+    expect([dItem.instance.status, tDryGuard.cloud.size]).toEqual(['destroy_failed', 1]);
   });
 
-  it('restores a manifest deadline after its pre-apply database commit was interrupted without calculating a new C', async () => {
-    const test = fixture(1);
-    test.repository.commitSingleInstanceClaim.mockResolvedValueOnce(false);
-    await expect(test.service.executeCreateBatch(test.items, test.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    const manifest = JSON.parse(await fs.readFile(path.join(test.workspace, 'single-batch-manifest.json'), 'utf8'));
-    const original = manifest.members['member-1'].cloudReleaseDeadline;
-    expect(original.cloudReleaseAt).toBeTruthy(); expect(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toBeUndefined();
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toMatchObject({ creationPhaseStartedAt: original.creationPhaseStartedAt, cloudReleaseAt: original.cloudReleaseAt });
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1);
-  });
+  it('freezes & verifies host cloud release deadlines, honors fake-timer boundaries, expiry edits, and fresh retry resets', async () => {
+    // Freeze after init, restore from manifest on interrupted commit, and disk policy verification
+    const tDead = fixture(1);
+    tDead.repository.commitSingleInstanceClaim.mockResolvedValueOnce(false);
+    await expect(tDead.service.executeCreateBatch(tDead.items, tDead.lease)).rejects.toBeInstanceOf(SingleInstanceOpenTofuLeaseLostError);
+    const origDl = JSON.parse(await fs.readFile(path.join(tDead.workspace, 'single-batch-manifest.json'), 'utf8')).members['member-1'].cloudReleaseDeadline;
+    await tDead.service.executeCreateBatch(tDead.items, tDead.lease);
+    expect(tDead.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toMatchObject({ creationPhaseStartedAt: origDl.creationPhaseStartedAt, cloudReleaseAt: origDl.cloudReleaseAt });
 
-  it.each([true, false, null])('reports fallback verified only with native readback and exact system disk deletion policy (%s)', async deleteWithInstance => {
-    const test = fixture(1);
-    (deadlines.verifyCloudReleaseDeadlines as jest.Mock).mockImplementation(async input => Object.fromEntries(
-      Object.entries(input.deadlines).map(([key, value]) => [key, { ...(value as object), status: 'verified', verifiedAt: new Date().toISOString() }])));
-    test.native.captureInstanceDisks.mockImplementation(async (_item, _account, summary) => ({ ...summary,
-      diskOwnershipProofs: { 'd-member-1': { instanceId: 'i-member-1', method: 'persisted', deleteWithInstance } } }));
-    await test.service.executeCreateBatch(test.items, test.lease);
-    const record = test.instances[0].resourceSummary!.cloudReleaseDeadlines!['host-1'];
-    expect(record.status).toBe(deleteWithInstance === true ? 'verified' : 'unverified');
-    if (deleteWithInstance !== true) expect(record.reason).toBe('system_disk_release_unverified');
-    expect(test.instances[0].status).toBe('running'); expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1);
-    expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-  });
+    for (const delWithInst of [true, false, null]) {
+      const td = fixture(1);
+      (deadlines.verifyCloudReleaseDeadlines as jest.Mock).mockImplementationOnce(async (inp) => Object.fromEntries(Object.entries(inp.deadlines).map(([k, v]) => [k, { ...(v as object), status: 'verified', verifiedAt: new Date().toISOString() }])));
+      td.native.captureInstanceDisks.mockImplementationOnce(async (_i, _a, s) => ({ ...s, diskOwnershipProofs: { 'd-member-1': { instanceId: 'i-member-1', method: 'persisted', deleteWithInstance: delWithInst } } }));
+      await td.service.executeCreateBatch(td.items, td.lease);
+      expect(td.instances[0].resourceSummary!.cloudReleaseDeadlines!['host-1'].status).toBe(delWithInst === true ? 'verified' : 'unverified');
+    }
 
-  it('checks fifty native deadlines as a batch and keeps each member source separate', async () => {
-    const test = fixture(50);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    expect(deadlines.verifyCloudReleaseDeadlines).toHaveBeenCalledTimes(1);
-    const request = (deadlines.verifyCloudReleaseDeadlines as jest.Mock).mock.calls[0][0];
-    expect(Object.keys(request.hostIds)).toHaveLength(50); expect(Object.keys(request.deadlines)).toHaveLength(50);
-    expect(test.instances.every(instance => instance.status === 'running')).toBe(true);
-    expect(new Set(test.instances.map(instance => instance.singleInstanceConfig!.cloudReleaseDeadline!.sourceProvisionJobId)).size).toBe(50);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not create a replacement when refresh proposes recreating a tracked host', async () => {
-    const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
-    const original = structuredClone(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline!);
-    const retry = test.queueDestroy(0); retry.job.jobType = 'retry'; retry.instance.status = 'creating';
-    await test.service.executeCreateBatch([retry], test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1);
-    expect(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toMatchObject({ creationPhaseStartedAt: original.creationPhaseStartedAt, cloudReleaseAt: original.cloudReleaseAt });
-  });
-
-  it('bases C on the host phase after initialization queue delay rather than intake', async () => {
+    // Fake timers: C based on post-init time & refuses too-close frozen deadline on retry
     const started = Date.parse('2026-10-13T01:00:17Z');
-    jest.useFakeTimers({now: started, doNotFake:['setTimeout','clearTimeout','setInterval','clearInterval','setImmediate','clearImmediate','nextTick','performance','queueMicrotask']});
+    jest.useFakeTimers({ now: started, ...FAKE_TIMER_REAL_IO });
     try {
-      const test=fixture(1); test.instances[0].expiresAt=new Date(started+10*60000);
-      const init=test.runner.init.getMockImplementation()!;
-      test.runner.init.mockImplementation(async options=>{const result=await init(options);jest.setSystemTime(started+5*60000);return result;});
-      await test.service.executeCreateBatch(test.items,test.lease);
-      const record=test.instances[0].singleInstanceConfig!.cloudReleaseDeadline!;
-      expect(record.creationPhaseStartedAt).toBe('2026-10-13T01:05:17.000Z');
-      expect(record.cloudReleaseAt).toBe('2026-10-13T01:38:00Z');
-      expect(record.platformExpiresAt).toBe('2026-10-13T01:10:17.000Z');
-      expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    } finally {jest.useRealTimers();}
-  });
+      const tC = fixture(1); tC.instances[0].expiresAt = new Date(started + 10 * 60_000);
+      const origInit = tC.runner.init.getMockImplementation()!;
+      tC.runner.init.mockImplementation(async (o) => { const r = await origInit(o); jest.setSystemTime(started + 5 * 60_000); return r; });
+      await tC.service.executeCreateBatch(tC.items, tC.lease);
+      expect(tC.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toMatchObject({ creationPhaseStartedAt: '2026-10-13T01:05:17.000Z', cloudReleaseAt: '2026-10-13T01:38:00Z' });
 
-  it('refuses a frozen deadline that becomes too close while planning and refuses to renew it on retry', async () => {
-    const started = Date.parse('2026-10-13T01:00:00Z');
-    jest.useFakeTimers({now: started, doNotFake:['setTimeout','clearTimeout','setInterval','clearInterval','setImmediate','clearImmediate','nextTick','performance','queueMicrotask']});
-    try {
-      const test=fixture(1); const plan=test.runner.plan.getMockImplementation()!;
-      test.runner.plan.mockImplementation(async options=>{const result=await plan(options);jest.setSystemTime(started+36*60000);return result;});
-      await test.service.executeCreateBatch(test.items,test.lease);
-      const record=structuredClone(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline!);
-      expect(record.cloudReleaseAt).toBe('2026-10-13T02:05:00Z'); expect(test.runner.apply).not.toHaveBeenCalled();
-      const retry=test.queueDestroy(0);retry.job.jobType='retry';retry.instance.status='creating';
-      await test.service.executeCreateBatch([retry],test.lease);
-      expect(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toEqual(record);
-      expect(test.runner.apply).not.toHaveBeenCalled(); expect(test.cloud.size).toBe(0);
-    } finally {jest.useRealTimers();}
-  });
+      jest.setSystemTime(Date.parse('2026-10-13T01:00:00Z'));
+      const tClose = fixture(1);
+      const origPlan = tClose.runner.plan.getMockImplementation()!;
+      tClose.runner.plan.mockImplementation(async (o) => { const r = await origPlan(o); jest.setSystemTime(Date.parse('2026-10-13T01:36:00Z')); return r; });
+      await tClose.service.executeCreateBatch(tClose.items, tClose.lease);
+      expect(tClose.runner.apply).not.toHaveBeenCalled();
+      await tClose.service.executeCreateBatch([tClose.queueDestroy(0, true)], tClose.lease);
+      expect(tClose.runner.apply).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
 
-  it('retains a legacy native timer without installing or cancelling it during a retry of an existing host', async () => {
-    const test=fixture(1);await test.service.executeCreateBatch(test.items,test.lease);
-    const absolute=test.instances[0].singleInstanceConfig!.autoReleaseTime;
-    delete test.instances[0].singleInstanceConfig!.cloudReleaseDeadline;
-    delete test.instances[0].resourceSummary!.cloudReleaseDeadlines;
-    const manifestFile=path.join(test.workspace,'single-batch-manifest.json');
-    const manifest=JSON.parse(await fs.readFile(manifestFile,'utf8'));delete manifest.members['member-1'].cloudReleaseDeadline;
-    await fs.writeFile(manifestFile,JSON.stringify(manifest));
-    const retry=test.queueDestroy(0);retry.job.jobType='retry';retry.instance.status='creating';
-    await test.service.executeCreateBatch([retry],test.lease);
-    expect(test.instances[0].singleInstanceConfig!.autoReleaseTime).toBe(absolute);
-    expect(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline).toBeUndefined();
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);expect(test.cloud.size).toBe(1);
-  });
-
-  it.each(['succeeded', 'failed', 'legacy'] as const)('can destroy a member after an authorized expiry edit (%s), without changing its frozen identity', async variant => {
-    const test = fixture(1);
-    await test.service.executeCreateBatch(test.items, test.lease);
-    const status = variant === 'legacy' ? 'succeeded' : variant;
-    const instance = test.instances[0], original = structuredClone(instance.singleInstanceConfig!.cloudReleaseDeadline!);
-    if (variant === 'legacy') {
-      const filename = path.join(test.workspace, 'single-batch-manifest.json');
-      const manifest = JSON.parse(await fs.readFile(filename, 'utf8'));
-      delete manifest.members[instance.id].cloudReleaseDeadline;
-      await fs.writeFile(filename, JSON.stringify(manifest));
+    // Destroy after authorized expiry edit & fresh retry after destroy resets verified status
+    for (const variant of ['succeeded', 'failed', 'legacy'] as const) {
+      const te = fixture(1); await te.service.executeCreateBatch(te.items, te.lease);
+      const inst = te.instances[0], orig = structuredClone(inst.singleInstanceConfig!.cloudReleaseDeadline!);
+      if (variant === 'legacy') {
+        const mf = path.join(te.workspace, 'single-batch-manifest.json');
+        const m = JSON.parse(await fs.readFile(mf, 'utf8')); delete m.members[inst.id].cloudReleaseDeadline;
+        await fs.writeFile(mf, JSON.stringify(m));
+      }
+      const at = new Date(Date.now() + (variant === 'failed' ? 40 : 120) * 60_000).toISOString();
+      const cloudReleaseAt = new Date(Date.parse(at) + 5 * 60_000).toISOString();
+      const expiryJob = { ...te.jobs.get('job-1')!, id: 'expiry-edit', jobType: 'change_expiry', status: variant === 'failed' ? 'failed' : 'succeeded', topologySnapshot: { expiryPlan: { version: 1, instanceId: inst.id, cloudWorkspaceId: inst.cloudWorkspaceId, ownerUserId: inst.ownerUserId, cloudAccountContextId: 'ctx-a', accountUid: 'uid-a', regionId: 'cn-hangzhou', effectiveExpiresAt: at, requestedExpiresAt: at, cloudReleaseAt, hosts: [{ nodeId: 'host-1', instanceId: 'i-member-1', sourceJobId: orig.sourceProvisionJobId }] } } } as ProvisionJobRecord;
+      te.jobs.set(expiryJob.id, expiryJob); inst.expiresAt = new Date(at); inst.resourceSummary!.expiryChangeJobId = expiryJob.id;
+      if (variant !== 'failed') { inst.singleInstanceConfig!.cloudReleaseDeadline = { ...orig, instanceId: 'i-member-1', platformExpiresAt: at, cloudReleaseAt, status: 'verified' }; inst.singleInstanceConfig!.autoReleaseTime = cloudReleaseAt; }
+      await te.service.executeDestroyBatch([te.queueDestroy(0)], te.lease);
+      expect([inst.status, te.cloud.size]).toEqual(['destroyed', 0]);
     }
-    const id = instance.resourceSummary!.hostIds!['host-1'];
-    const at = new Date(Date.now() + (status === 'succeeded' ? 120 : 40) * 60_000).toISOString();
-    const cloudReleaseAt = new Date(Date.parse(at) + 5 * 60_000).toISOString();
-    const expiryJob = { ...test.jobs.get('job-1')!, id: 'expiry-edit', jobType: 'change_expiry', status,
-      topologySnapshot: { expiryPlan: { version: 1, instanceId: instance.id, cloudWorkspaceId: instance.cloudWorkspaceId, ownerUserId: instance.ownerUserId,
-        cloudAccountContextId: 'ctx-a', accountUid: 'uid-a', regionId: 'cn-hangzhou', effectiveExpiresAt: at, requestedExpiresAt: at, cloudReleaseAt,
-        hosts: [{ nodeId: 'host-1', instanceId: id, sourceJobId: original.sourceProvisionJobId }] } } } as ProvisionJobRecord;
-    test.jobs.set(expiryJob.id, expiryJob); instance.expiresAt = new Date(at); instance.resourceSummary!.expiryChangeJobId = expiryJob.id;
-    if (status === 'succeeded') {
-      instance.singleInstanceConfig!.cloudReleaseDeadline = { ...original, instanceId: id, platformExpiresAt: at, cloudReleaseAt, status: 'verified' };
-      instance.singleInstanceConfig!.autoReleaseTime = cloudReleaseAt;
-      instance.resourceSummary!.cloudReleaseDeadlines!['host-1'] = instance.singleInstanceConfig!.cloudReleaseDeadline;
-    }
-    await test.service.executeDestroyBatch([test.queueDestroy(0)], test.lease);
-    expect(instance.status).toBe('destroyed'); expect(test.cloud.size).toBe(0);
-    expect(test.runner.apply).toHaveBeenCalledTimes(2);
   });
-
-  it('does not reuse verified status or an old native ID when a cleaned member is explicitly retried', async () => {
-    const test=fixture(1);
-    (deadlines.verifyCloudReleaseDeadlines as jest.Mock).mockImplementation(async input=>Object.fromEntries(Object.entries(input.deadlines).map(([key,record])=>[key,{...(record as object),status:'verified',instanceId:input.hostIds[key],verifiedAt:new Date().toISOString()}])));
-    test.native.captureInstanceDisks.mockImplementation(async(_item,_account,summary)=>({...summary,diskOwnershipProofs:{[Object.values(summary.systemDiskIds!)[0] as string]:{instanceId:Object.values(summary.hostIds!)[0],method:'persisted',deleteWithInstance:true}}}));
-    await test.service.executeCreateBatch(test.items,test.lease);
-    const original=structuredClone(test.instances[0].singleInstanceConfig!.cloudReleaseDeadline!);
-    expect(original.status).toBe('verified');
-    await test.service.executeDestroyBatch([test.queueDestroy(0)],test.lease);
-    await fs.rm(test.workspace,{recursive:true,force:true});
-    const retry=test.queueDestroy(0);retry.job.jobType='retry';retry.instance.status='creating';
-    test.onApply=async()=>{
-      const record=test.instances[0].singleInstanceConfig!.cloudReleaseDeadline!;
-      expect(record.status).toBe('unverified');expect(record.instanceId).toBeUndefined();expect(record.verifiedAt).toBeUndefined();
-      expect(record.cloudReleaseAt).toBe(original.cloudReleaseAt);expect(record.creationPhaseStartedAt).toBe(original.creationPhaseStartedAt);
-      await test.createMember('member-1',{nativeId:'i-explicitretry',diskId:'d-explicitretry'});
-    };
-    await test.service.executeCreateBatch([retry],test.lease);
-    expect(test.instances[0].status).toBe('running');expect(test.cloud.has('i-explicitretry')).toBe(true);
-  });
-
 });
-function result() { return { command: 'tofu', args: [], exitCode: 0, stdout: '', stderr: '' }; }

@@ -14,118 +14,80 @@ function entry(instanceId = 'ins-host', claimId = 'claim-1', status: RangeDnsVer
 }
 const url = process.env.DNS_STATE_TEST_DATABASE_URL ?? process.env.WORKSPACE_TEST_DATABASE_URL;
 for (const mode of ['memory', 'postgres'] as const) {
-  const suite = mode === 'memory' || url ? describe : describe.skip;
-  suite(`atomic guest DNS state (${mode})`, () => {
-    let prisma: PrismaService;
-    let adminTx: AdminTransactionsService;
-    let second: AdminTransactionsService;
-    let firstPrisma: PrismaService | undefined;
-    let secondPrisma: PrismaService | undefined;
+  (mode === 'memory' || url ? describe : describe.skip)(`atomic guest DNS state (${mode})`, () => {
+    let prisma: PrismaService, adminTx: AdminTransactionsService, second: AdminTransactionsService, firstPrisma: PrismaService | undefined, secondPrisma: PrismaService | undefined;
+    const scoped = <T>(work: () => T, index = 0) => runInCloudWorkspace(scopes[index], work);
+    const create = (summary: RangeResourceSummary = { mode: 'opentofu', vpcId: 'vpc-preserve', hostIds: { host: 'ins-host', other: 'ins-other' }, eipAllocationIds: { egress: 'eip-preserve' } }) => scoped(() => adminTx.createRangeInstance({ name: 'DNS fixture', status: 'running', resourceSummary: summary }));
+    const readSummary = async (id: string) => ((await scoped(() => prisma.rangeInstance.findUnique({ where: { id } }))) as any)!.resourceSummary!;
+
     beforeAll(async () => {
       if (mode !== 'postgres') return;
-      firstPrisma = new PrismaService({ datasourceUrl: url });
-      secondPrisma = new PrismaService({ datasourceUrl: url });
+      firstPrisma = new PrismaService({ datasourceUrl: url }); secondPrisma = new PrismaService({ datasourceUrl: url });
       await runInSystemCloudWorkspaceScope(async () => {
-        await firstPrisma!.rangeInstance.deleteMany({ where: { cloudWorkspaceId: { in: scopes.map((scope) => scope.cloudWorkspaceId) } } });
-        for (const { cloudWorkspaceId, ...identity } of scopes) {
-          await firstPrisma!.cloudWorkspace.upsert({ where: { id: cloudWorkspaceId }, create: { id: cloudWorkspaceId, ...identity, displayName: cloudWorkspaceId }, update: {} });
-        }
+        await firstPrisma!.rangeInstance.deleteMany({ where: { cloudWorkspaceId: { in: scopes.map((s) => s.cloudWorkspaceId) } } });
+        for (const { cloudWorkspaceId, ...identity } of scopes) await firstPrisma!.cloudWorkspace.upsert({ where: { id: cloudWorkspaceId }, create: { id: cloudWorkspaceId, ...identity, displayName: cloudWorkspaceId }, update: {} });
       });
     });
     beforeEach(() => {
-      if (mode === 'memory') {
-        const stub = createPrismaStub();
-        prisma = stub.prisma;
-        adminTx = stub.adminTx;
-        second = stub.adminTx;
-      } else {
-        prisma = firstPrisma!;
-        adminTx = new AdminTransactionsService(firstPrisma!);
-        second = new AdminTransactionsService(secondPrisma!);
-      }
+      if (mode === 'memory') { const stub = createPrismaStub(); prisma = stub.prisma; adminTx = stub.adminTx; second = stub.adminTx; }
+      else { prisma = firstPrisma!; adminTx = new AdminTransactionsService(firstPrisma!); second = new AdminTransactionsService(secondPrisma!); }
     });
-    afterEach(async () => {
-      if (mode === 'postgres') await runInSystemCloudWorkspaceScope(() => firstPrisma!.rangeInstance.deleteMany({ where: { cloudWorkspaceId: { in: scopes.map((scope) => scope.cloudWorkspaceId) } } }));
-    });
+    afterEach(async () => { if (mode === 'postgres') await runInSystemCloudWorkspaceScope(() => firstPrisma!.rangeInstance.deleteMany({ where: { cloudWorkspaceId: { in: scopes.map((s) => s.cloudWorkspaceId) } } })); });
     afterAll(async () => {
       if (mode !== 'postgres') return;
-      await runInSystemCloudWorkspaceScope(() => firstPrisma!.cloudWorkspace.deleteMany({ where: { id: { in: scopes.map((scope) => scope.cloudWorkspaceId) } } }));
+      await runInSystemCloudWorkspaceScope(() => firstPrisma!.cloudWorkspace.deleteMany({ where: { id: { in: scopes.map((s) => s.cloudWorkspaceId) } } }));
       await firstPrisma!.$disconnect(); await secondPrisma!.$disconnect();
     });
-    const scoped = <T>(work: () => T, index = 0) => runInCloudWorkspace(scopes[index], work);
-    const create = (summary: RangeResourceSummary = { mode: 'opentofu', vpcId: 'vpc-preserve', hostIds: { host: 'ins-host', other: 'ins-other' }, eipAllocationIds: { egress: 'eip-preserve' } }) => scoped(() => adminTx.createRangeInstance({ name: 'DNS fixture', status: 'running', resourceSummary: summary }));
 
-    it('writes one JSON key and preserves all other cloud and host state', async () => {
+    it('writes one JSON key, preserves other state, handles concurrent claims & multi-host writes cleanly', async () => {
       const other = entry('ins-other', 'other-claim');
-      const instance = await create({ mode: 'opentofu', hostIds: { host: 'ins-host', other: 'ins-other' }, vpcId: 'vpc-preserve', eipAllocationIds: { egress: 'eip-preserve' }, dnsVerification: { other } });
-      const update = entry();
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, update))).toBe(true);
-      update.expected[0].servers.push('1.1.1.1');
-      const state = ((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!;
-      expect(state).toMatchObject({ vpcId: 'vpc-preserve', hostIds: { host: 'ins-host', other: 'ins-other' }, eipAllocationIds: { egress: 'eip-preserve' }, dnsVerification: { host: { claimId: 'claim-1', expected: [{ servers: ['10.0.0.1'] }] }, other } });
-    });
-    it('only grants one concurrent initial claim and rejects the losing claim completion', async () => {
-      const instance = await create();
-      const results = await scoped(() => Promise.all([
-        adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry('ins-host', 'first')),
-        second.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry('ins-host', 'second')),
-      ]));
+      const inst = await create({ mode: 'opentofu', hostIds: { host: 'ins-host', other: 'ins-other' }, vpcId: 'vpc-preserve', eipAllocationIds: { egress: 'eip-preserve' }, dnsVerification: { other } });
+      const upd = entry();
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(inst.id, 'host', 'ins-host', null, upd))).toBe(true);
+      upd.expected[0].servers.push('1.1.1.1');
+      expect(await readSummary(inst.id)).toMatchObject({ vpcId: 'vpc-preserve', hostIds: { host: 'ins-host', other: 'ins-other' }, eipAllocationIds: { egress: 'eip-preserve' }, dnsVerification: { host: { claimId: 'claim-1', expected: [{ servers: ['10.0.0.1'] }] }, other } });
+
+      const raceInst = await create();
+      const results = await scoped(() => Promise.all([adminTx.updateRangeInstanceDnsState(raceInst.id, 'host', 'ins-host', null, entry('ins-host', 'first')), second.updateRangeInstanceDnsState(raceInst.id, 'host', 'ins-host', null, entry('ins-host', 'second'))]));
       expect(results.filter(Boolean)).toHaveLength(1);
-      const winner = ((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!.dnsVerification!.host.claimId;
-      const loser = winner === 'first' ? 'second' : 'first';
-      expect(await scoped(() => second.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', loser, entry('ins-host', loser, 'verified')))).toBe(false);
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', winner, entry('ins-host', winner, 'verified')))).toBe(true);
+      const winner = (await readSummary(raceInst.id)).dnsVerification!.host.claimId, loser = winner === 'first' ? 'second' : 'first';
+      expect([await scoped(() => second.updateRangeInstanceDnsState(raceInst.id, 'host', 'ins-host', loser, entry('ins-host', loser, 'verified'))), await scoped(() => adminTx.updateRangeInstanceDnsState(raceInst.id, 'host', 'ins-host', winner, entry('ins-host', winner, 'verified')))]).toEqual([false, true]);
+
+      const multiInst = await create();
+      expect(await scoped(() => Promise.all([adminTx.updateRangeInstanceDnsState(multiInst.id, 'host', 'ins-host', null, entry()), second.updateRangeInstanceDnsState(multiInst.id, 'other', 'ins-other', null, entry('ins-other', 'other-claim'))]))).toEqual([true, true]);
+      expect((await readSummary(multiInst.id)).dnsVerification).toMatchObject({ host: { claimId: 'claim-1' }, other: { claimId: 'other-claim' } });
     });
-    it('keeps simultaneous writes for different hosts without overwriting either', async () => {
-      const instance = await create();
-      expect(await scoped(() => Promise.all([
-        adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()),
-        second.updateRangeInstanceDnsState(instance.id, 'other', 'ins-other', null, entry('ins-other', 'other-claim')),
-      ]))).toEqual([true, true]);
-      expect(((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!.dnsVerification).toMatchObject({ host: { claimId: 'claim-1' }, other: { claimId: 'other-claim' } });
-    });
-    it('rejects stale state after destroy intake or native host replacement', async () => {
-      const instance = await create();
-      await scoped(() => prisma.rangeInstance.update({ where: { id: instance.id }, data: { status: 'pending_destroy' } }));
-      expect(await scoped(() => second.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).toBe(false);
-      await scoped(() => prisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-replacement' } } }) }));
-      expect(await scoped(() => second.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).toBe(false);
-      expect(((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!.hostIds).toEqual({ host: 'ins-replacement' });
-    });
-    it('cannot cross workspaces even with the same native IDs', async () => {
-      const instance = await create();
-      const foreign = await scoped(() => adminTx.createRangeInstance({ name: 'Foreign DNS fixture', status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-host' } } }), 1);
-      expect(await scoped(() => second.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()), 1)).toBe(false);
-      expect(await scoped(() => second.updateRangeInstanceDnsState(foreign.id, 'host', 'ins-host', null, entry()))).toBe(false);
-      expect(await scoped(() => second.updateRangeInstanceDnsState(foreign.id, 'host', 'ins-host', null, entry()), 1)).toBe(true);
-      expect(((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary).not.toHaveProperty('dnsVerification');
-    });
-    it('fails closed without a writable workspace and rejects mismatched report identity', async () => {
-      const instance = await create();
-      await expect(adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry())).rejects.toThrow('scope');
-      await expect(runInSystemCloudWorkspaceScope(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).rejects.toThrow('scope');
-      await expect(runInCloudWorkspace({ ...scopes[0], isReadOnly: true }, () => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).rejects.toThrow('read-only');
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry('ins-foreign')))).toBe(false);
-    });
-    it('requires complete absence for a null expected claim instead of replacing malformed proof', async () => {
-      const instance = await create({ mode: 'opentofu', hostIds: { host: 'ins-host' }, dnsVerification: { host: { ...entry(), claimId: undefined } } } as any);
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).toBe(false);
-      await scoped(() => prisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-host' }, dnsVerification: null } as any }) }));
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, 'host', 'ins-host', null, entry()))).toBe(false);
-    });
-    it('does not mistake an inherited prototype for a native host identity', async () => {
-      const instance = await create({ mode: 'opentofu', hostIds: {} });
-      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, '__proto__', 'ins-host', null, entry()))).toBe(false);
-    });
-    it('treats quoted host keys as JSON data rather than SQL', async () => {
-      for (const hostKey of ["host.with'quote"]) {
-        const instance = await create({ mode: 'opentofu', hostIds: { [hostKey]: 'ins-host' } });
-        expect(((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!.hostIds).toEqual({ [hostKey]: 'ins-host' });
-        expect({ hostKey, accepted: await scoped(() => adminTx.updateRangeInstanceDnsState(instance.id, hostKey, 'ins-host', null, entry())) }).toEqual({ hostKey, accepted: true });
-        const summary = ((await scoped(() => prisma.rangeInstance.findUnique({ where: { id: instance.id } }))) as any)!.resourceSummary!;
-        expect(Object.prototype.hasOwnProperty.call(summary.dnsVerification, hostKey)).toBe(true);
-        expect(summary.dnsVerification![hostKey].claimId).toBe('claim-1');
-      }
+
+    it('rejects stale/cross-workspace/unscoped/readonly/malformed/proto updates and safely stores quoted host keys', async () => {
+      const inst = await create();
+      await scoped(() => prisma.rangeInstance.update({ where: { id: inst.id }, data: { status: 'pending_destroy' } }));
+      expect(await scoped(() => second.updateRangeInstanceDnsState(inst.id, 'host', 'ins-host', null, entry()))).toBe(false);
+      await scoped(() => prisma.rangeInstance.update({ where: { id: inst.id }, data: rangeInstanceUpdateData({ status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-replacement' } } }) }));
+      expect(await scoped(() => second.updateRangeInstanceDnsState(inst.id, 'host', 'ins-host', null, entry()))).toBe(false);
+      expect((await readSummary(inst.id)).hostIds).toEqual({ host: 'ins-replacement' });
+
+      const wsInst = await create(), foreign = await scoped(() => adminTx.createRangeInstance({ name: 'Foreign DNS fixture', status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-host' } } }), 1);
+      expect([await scoped(() => second.updateRangeInstanceDnsState(wsInst.id, 'host', 'ins-host', null, entry()), 1), await scoped(() => second.updateRangeInstanceDnsState(foreign.id, 'host', 'ins-host', null, entry())), await scoped(() => second.updateRangeInstanceDnsState(foreign.id, 'host', 'ins-host', null, entry()), 1)]).toEqual([false, false, true]);
+      expect(await readSummary(wsInst.id)).not.toHaveProperty('dnsVerification');
+
+      await expect(adminTx.updateRangeInstanceDnsState(wsInst.id, 'host', 'ins-host', null, entry())).rejects.toThrow('scope');
+      await expect(runInSystemCloudWorkspaceScope(() => adminTx.updateRangeInstanceDnsState(wsInst.id, 'host', 'ins-host', null, entry()))).rejects.toThrow('scope');
+      await expect(runInCloudWorkspace({ ...scopes[0], isReadOnly: true }, () => adminTx.updateRangeInstanceDnsState(wsInst.id, 'host', 'ins-host', null, entry()))).rejects.toThrow('read-only');
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(wsInst.id, 'host', 'ins-host', null, entry('ins-foreign')))).toBe(false);
+
+      const mal = await create({ mode: 'opentofu', hostIds: { host: 'ins-host' }, dnsVerification: { host: { ...entry(), claimId: undefined } } } as any);
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(mal.id, 'host', 'ins-host', null, entry()))).toBe(false);
+      await scoped(() => prisma.rangeInstance.update({ where: { id: mal.id }, data: rangeInstanceUpdateData({ resourceSummary: { mode: 'opentofu', hostIds: { host: 'ins-host' }, dnsVerification: null } as any }) }));
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(mal.id, 'host', 'ins-host', null, entry()))).toBe(false);
+
+      const protoInst = await create({ mode: 'opentofu', hostIds: {} });
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(protoInst.id, '__proto__', 'ins-host', null, entry()))).toBe(false);
+
+      const hostKey = "host.with'quote", qInst = await create({ mode: 'opentofu', hostIds: { [hostKey]: 'ins-host' } });
+      expect((await readSummary(qInst.id)).hostIds).toEqual({ [hostKey]: 'ins-host' });
+      expect(await scoped(() => adminTx.updateRangeInstanceDnsState(qInst.id, hostKey, 'ins-host', null, entry()))).toBe(true);
+      const summary = await readSummary(qInst.id);
+      expect([Object.prototype.hasOwnProperty.call(summary.dnsVerification, hostKey), summary.dnsVerification![hostKey].claimId]).toEqual([true, 'claim-1']);
     });
   });
 }

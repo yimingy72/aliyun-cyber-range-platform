@@ -4,132 +4,93 @@ import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth
 import { createBillingLedgerResourceQuery, findBillingLedgerResourceQuery, updateBillingLedgerResourceQuery } from '../src/database/admin-queries';
 import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { PrismaService } from '../src/database/prisma.service';
+import { jsonRes, saveEnv } from './support/aliyun-harness';
+import { assertLocalTestDatabaseUrl } from './support/postgres-teaching-harness';
 
-describe('settings-boundaries', () => {
-const url = process.env.SETTINGS_SWITCH_TEST_DATABASE_URL;
-const isolated = url ? describe : describe.skip;
+const settingsUrl = process.env.SETTINGS_SWITCH_TEST_DATABASE_URL;
+const billingUrl = process.env.BILLING_TEST_DATABASE_URL;
+if (billingUrl) assertLocalTestDatabaseUrl(billingUrl, 'OSS binding CAS verification', '/billing_test');
 
-isolated('Cloud config boundary persistence (isolated PostgreSQL)', () => {
-  let prisma: PrismaService; let cloud: CloudAccountContextsService; let system: SystemConfigService;
-  const environment = { ...process.env };
+(settingsUrl ? describe : describe.skip)('Cloud config boundary & secondary account binding persistence (isolated PostgreSQL)', () => {
+  let prisma: PrismaService, cloud: CloudAccountContextsService, system: SystemConfigService, restoreEnv: () => void;
   const scope = { cloudWorkspaceId: 'boundary-space', provider: 'alibaba_cloud' as const, accountUid: 'synthetic-old-account', isPlatformManager: true, actorUserId: 'fixture-manager' };
-  beforeAll(() => { prisma = new PrismaService({ datasources: { db: { url: url! } } }); cloud = new CloudAccountContextsService(prisma); system = new SystemConfigService(prisma, cloud); });
+  const input = { provider: 'alibaba_cloud' as const, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-e', accessKeyId: 'synthetic-secondary-key', accessKeySecret: 'synthetic-secondary-secret' };
+
+  beforeAll(() => { prisma = new PrismaService({ datasources: { db: { url: settingsUrl! } } }); cloud = new CloudAccountContextsService(prisma); system = new SystemConfigService(prisma, cloud); });
   beforeEach(async () => {
+    restoreEnv = saveEnv('CLOUD_CREDENTIALS_ENCRYPTION_KEY');
     process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = '12'.repeat(32);
-    await prisma.$executeRaw`TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob" CASCADE`;
-    await prisma.cloudWorkspace.upsert({ where: { id: scope.cloudWorkspaceId }, create: { id: scope.cloudWorkspaceId, provider: scope.provider, accountUid: scope.accountUid, displayName: 'Synthetic workspace' }, update: { activeCloudAccountContextId: null } });
-    await prisma.cloudAccountContext.create({ data: { id: 'boundary-old', cloudWorkspaceId: scope.cloudWorkspaceId, provider: 'alibaba_cloud', displayName: 'Synthetic context', accountUid: 'synthetic-old-account', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'synthetic-key', accessKeySecret: 'synthetic-secret', imageImportBucket: '', status: 'ready', isActive: true } });
-    await prisma.cloudWorkspace.update({ where: { id: scope.cloudWorkspaceId }, data: { activeCloudAccountContextId: 'boundary-old' } });
+    await prisma.$executeRaw`TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob", "CloudWorkspace" CASCADE`;
   });
-  afterEach(() => { jest.restoreAllMocks(); process.env = { ...environment }; });
-  afterAll(async () => prisma.$disconnect());
+  afterEach(() => { jest.restoreAllMocks(); restoreEnv(); });
+  afterAll(async () => {
+    await prisma.cloudWorkspace.upsert({ where: { id: 'legacy-unbound' }, update: {}, create: { id: 'legacy-unbound', provider: 'alibaba_cloud', accountUid: null, displayName: '历史未绑定来源', isReadOnly: true } });
+    await prisma.$disconnect();
+  });
+
+  const seedActiveWorkspace = async (wsId: string, ctxId: string, uid: string, key = 'synthetic-key', secret = 'synthetic-secret') => {
+    await prisma.cloudWorkspace.upsert({ where: { id: wsId }, create: { id: wsId, provider: 'alibaba_cloud', accountUid: uid, displayName: 'Synthetic workspace' }, update: { activeCloudAccountContextId: null } });
+    await prisma.cloudAccountContext.create({ data: { id: ctxId, cloudWorkspaceId: wsId, provider: 'alibaba_cloud', displayName: 'Synthetic context', accountUid: uid, regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: key, accessKeySecret: secret, imageImportBucket: '', status: 'ready', isActive: true } });
+    await prisma.cloudWorkspace.update({ where: { id: wsId }, data: { activeCloudAccountContextId: ctxId } });
+  };
+
   it('does not persist a region-only update that would retain a zone from another region', async () => {
+    await seedActiveWorkspace(scope.cloudWorkspaceId, 'boundary-old', scope.accountUid);
     const fetchMock = jest.spyOn(globalThis, 'fetch');
     await expect(runInCloudWorkspace(scope, () => system.updateSnapshot({ defaultRegion: 'cn-hangzhou' }))).rejects.toThrow(/地域|可用区/);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await prisma.cloudAccountContext.findMany({ where: { isActive: true } })).toEqual([expect.objectContaining({ regionId: 'cn-beijing', zoneId: 'cn-beijing-h' })]);
     expect(await prisma.cloudAccountContext.count()).toBe(1);
   });
+
   it('persists an unavailable NoSuchBucket result and prevents upload credentials from being issued', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: scope.accountUid }), { status: 200 })).mockResolvedValueOnce(new Response(null, { status: 404, headers: { 'x-oss-err': Buffer.from('<Error><Code>NoSuchBucket</Code><Message>synthetic-private-text</Message></Error>').toString('base64') } }));
+    await seedActiveWorkspace(scope.cloudWorkspaceId, 'boundary-old', scope.accountUid);
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonRes({ AccountId: scope.accountUid })).mockResolvedValueOnce(new Response(null, { status: 404, headers: { 'x-oss-err': Buffer.from('<Error><Code>NoSuchBucket</Code><Message>synthetic-private-text</Message></Error>').toString('base64') } }));
     await runInCloudWorkspace(scope, () => system.updateSnapshot({ defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'synthetic-new-key', accessKeySecret: 'synthetic-new-secret', imageImportBucket: 'synthetic-import-bucket' }));
-    const workspace = await prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: scope.cloudWorkspaceId } });
-    const active = await prisma.cloudAccountContext.findUniqueOrThrow({ where: { id: workspace.activeCloudAccountContextId! } });
+    const ws = await prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: scope.cloudWorkspaceId } });
+    const active = await prisma.cloudAccountContext.findUniqueOrThrow({ where: { id: ws.activeCloudAccountContextId! } });
     expect(active).toMatchObject({ regionId: 'cn-hangzhou', bucketStatus: 'unavailable', lastVerifiedAt: null });
     expect(active.lastError).not.toContain('synthetic-private-text');
     await expect(cloud.getCredentials(active.id, { requireImageImportBucket: true })).rejects.toThrow('Bucket 不可用');
   });
-});
-});
 
-describe('account-binding-persistence', () => {
-const url = process.env.SETTINGS_SWITCH_TEST_DATABASE_URL;
-const isolated = url ? describe : describe.skip;
-const input = { provider: 'alibaba_cloud' as const, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-e', accessKeyId: 'synthetic-secondary-key', accessKeySecret: 'synthetic-secondary-secret' };
-
-isolated('Secondary cloud account binding persistence (isolated PostgreSQL)', () => {
-  let prisma: PrismaService;
-  let service: CloudAccountContextsService;
-  const priorKey = process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
-  beforeAll(() => {
-    prisma = new PrismaService({ datasources: { db: { url: url! } } });
-    service = new CloudAccountContextsService(prisma);
-  });
-  beforeEach(async () => {
-    process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = '12'.repeat(32);
-    await prisma.$executeRaw`TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance", "ProvisionJob", "BillingLedgerResource", "ImageImportJob", "CloudWorkspace" CASCADE`;
-    await prisma.cloudWorkspace.create({ data: { id: 'ali-workspace', provider: 'alibaba_cloud', accountUid: 'synthetic-alibaba-uid', displayName: 'Synthetic Alibaba workspace' } });
-    await prisma.cloudAccountContext.create({ data: { id: 'synthetic-active-alibaba', cloudWorkspaceId: 'ali-workspace', provider: 'alibaba_cloud', displayName: 'Synthetic Alibaba context', accountUid: 'synthetic-alibaba-uid', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'synthetic-alibaba-key', accessKeySecret: 'synthetic-alibaba-secret', imageImportBucket: '', status: 'ready', isActive: true } });
-    await prisma.cloudWorkspace.update({ where: { id: 'ali-workspace' }, data: { activeCloudAccountContextId: 'synthetic-active-alibaba' } });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ AccountId: '100001' })));
-  });
-  afterEach(() => { jest.restoreAllMocks(); });
-  afterAll(async () => {
-    await prisma.cloudWorkspace.upsert({
-      where: { id: 'legacy-unbound' },
-      update: {},
-      create: { id: 'legacy-unbound', provider: 'alibaba_cloud', accountUid: null, displayName: '历史未绑定来源', isReadOnly: true },
-    });
-    await prisma.$disconnect();
-    if (priorKey === undefined) delete process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
-    else process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = priorKey;
-  });
-  it('persists encrypted secret while preserving the active account and rejects retired providers', async () => {
-    await expect(service.saveAccountBinding({ ...input, provider: 'tencent_cloud' as never })).rejects.toThrow('不支持该云厂商');
-    const saved = await service.saveAccountBinding(input);
+  it('persists encrypted secret while preserving the active account, rejects retired providers, and coalesces simultaneous saves', async () => {
+    await seedActiveWorkspace('ali-workspace', 'synthetic-active-alibaba', 'synthetic-alibaba-uid', 'synthetic-alibaba-key', 'synthetic-alibaba-secret');
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonRes({ AccountId: '100001' }));
+    await expect(cloud.saveAccountBinding({ ...input, provider: 'tencent_cloud' as never })).rejects.toThrow('不支持该云厂商');
+    const saved = await cloud.saveAccountBinding(input);
     const raw = await prisma.cloudAccountContext.findUniqueOrThrow({ where: { id: saved.id } });
-    const workspace = await prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: raw.cloudWorkspaceId } });
-    expect(workspace).toMatchObject({ provider: 'alibaba_cloud', accountUid: '100001', activeCloudAccountContextId: raw.id });
+    expect(await prisma.cloudWorkspace.findUniqueOrThrow({ where: { id: raw.cloudWorkspaceId } })).toMatchObject({ provider: 'alibaba_cloud', accountUid: '100001', activeCloudAccountContextId: raw.id });
     expect(raw).toMatchObject({ provider: 'alibaba_cloud', accountUid: '100001', isActive: false, imageImportBucket: '' });
-    expect(raw.accessKeySecret).toMatch(/^cloud-credential:v1:/); expect(raw.accessKeySecret).not.toContain(input.accessKeySecret);
-    await expect(service.getCredentials(raw.id)).resolves.toMatchObject({ provider: 'alibaba_cloud', accessKeySecret: input.accessKeySecret });
+    expect(raw.accessKeySecret).toMatch(/^cloud-credential:v1:/);
+    expect(raw.accessKeySecret).not.toContain(input.accessKeySecret);
+    await expect(cloud.getCredentials(raw.id)).resolves.toMatchObject({ provider: 'alibaba_cloud', accessKeySecret: input.accessKeySecret });
     expect(await prisma.cloudAccountContext.findMany({ where: { isActive: true } })).toEqual([expect.objectContaining({ id: 'synthetic-active-alibaba', accessKeySecret: 'synthetic-alibaba-secret' })]);
     expect(await prisma.systemCloudConfig.count()).toBe(0);
-    expect((await service.list({ includeInactive: true })).every((row) => !Object.hasOwn(row, 'accessKeySecret') && !Object.hasOwn(row, 'accessKeyId'))).toBe(true);
-  });
-  it('coalesces simultaneous verified saves by provider, root account and region', async () => {
-    const results = await Promise.all([service.saveAccountBinding(input), service.saveAccountBinding(input)]);
-    expect(results[0].id).toBe(results[1].id);
-    expect(await prisma.cloudAccountContext.count({ where: { accountUid: '100001' } })).toBe(1);
-    await expect(service.getCredentials(results[0].id)).resolves.toMatchObject({ accessKeySecret: input.accessKeySecret });
-    expect(await prisma.cloudAccountContext.count({ where: { isActive: true, provider: 'alibaba_cloud' } })).toBe(1);
+    expect((await cloud.list({ includeInactive: true })).every((r) => !Object.hasOwn(r, 'accessKeySecret') && !Object.hasOwn(r, 'accessKeyId'))).toBe(true);
+
+    const results = await Promise.all([cloud.saveAccountBinding(input), cloud.saveAccountBinding(input)]);
+    expect([results[0].id === results[1].id, await prisma.cloudAccountContext.count({ where: { accountUid: '100001' } }), await prisma.cloudAccountContext.count({ where: { isActive: true, provider: 'alibaba_cloud' } })]).toEqual([true, 1, 1]);
+    await expect(cloud.getCredentials(results[0].id)).resolves.toMatchObject({ accessKeySecret: input.accessKeySecret });
   });
 });
-});
 
-describe('billing-oss-binding', () => {
-const url = process.env.BILLING_TEST_DATABASE_URL;
-if (url) {
-  const parsed = new URL(url);
-  if (!['postgres', 'localhost', '127.0.0.1', 'billing-test-postgres'].includes(parsed.hostname) || parsed.pathname !== '/billing_test') {
-    throw new Error('OSS binding CAS verification requires the isolated billing_test database');
-  }
-}
-const describeDb = url ? describe : describe.skip;
-
-describeDb('OSS binding terminal CAS in isolated PostgreSQL', () => {
-  let prisma: PrismaService;
-  let adminTx: AdminTransactionsService;
+(billingUrl ? describe : describe.skip)('OSS binding terminal CAS in isolated PostgreSQL', () => {
+  let prisma: PrismaService, adminTx: AdminTransactionsService;
   const scope = { cloudWorkspaceId: 'oss-binding-cas-space', provider: 'alibaba_cloud' as const, accountUid: '100001' };
   beforeAll(async () => {
-    prisma = new PrismaService({ datasources: { db: { url } } });
+    prisma = new PrismaService({ datasources: { db: { url: billingUrl } } });
     adminTx = new AdminTransactionsService(prisma);
     await prisma.$connect();
-    await runInSystemCloudWorkspaceScope(() => prisma.cloudWorkspace.upsert({ where: { id: scope.cloudWorkspaceId }, update: {}, create: { id: scope.cloudWorkspaceId,
-      provider: scope.provider, accountUid: scope.accountUid, displayName: 'isolated OSS binding test' } }));
+    await runInSystemCloudWorkspaceScope(() => prisma.cloudWorkspace.upsert({ where: { id: scope.cloudWorkspaceId }, update: {}, create: { id: scope.cloudWorkspaceId, provider: scope.provider, accountUid: scope.accountUid, displayName: 'isolated OSS binding test' } }));
   });
   afterAll(async () => {
-    await runInSystemCloudWorkspaceScope(async () => {
-      await prisma.billingLedgerResource.deleteMany({ where: { cloudWorkspaceId: scope.cloudWorkspaceId } });
-      await prisma.cloudWorkspace.deleteMany({ where: { id: scope.cloudWorkspaceId } });
-    });
+    await runInSystemCloudWorkspaceScope(async () => { await prisma.billingLedgerResource.deleteMany({ where: { cloudWorkspaceId: scope.cloudWorkspaceId } }); await prisma.cloudWorkspace.deleteMany({ where: { id: scope.cloudWorkspaceId } }); });
     await prisma.$disconnect();
   });
   const fixture = (bucketName: string) => runInCloudWorkspace(scope, () => createBillingLedgerResourceQuery(prisma, {
-    cloudProvider: scope.provider, cloudAccountUid: scope.accountUid, regionId: 'cn-hangzhou', cloudResourceId: bucketName,
-    cloudResourceType: 'oss_bucket', billingScope: 'platform', billingStartAt: new Date('2026-09-30T16:00:00Z'),
-    tagsSnapshot: { unrelated: { retained: true }, aliyunOssDedicatedBilling: { version: 1, dedicated: true,
-      effectiveStartAt: '2026-09-30T16:00:00.000Z', effectiveEndAt: null, bucketName, officialRequestId: 'fixture-request' } },
+    cloudProvider: scope.provider, cloudAccountUid: scope.accountUid, regionId: 'cn-hangzhou', cloudResourceId: bucketName, cloudResourceType: 'oss_bucket', billingScope: 'platform', billingStartAt: new Date('2026-09-30T16:00:00Z'),
+    tagsSnapshot: { unrelated: { retained: true }, aliyunOssDedicatedBilling: { version: 1, dedicated: true, effectiveStartAt: '2026-09-30T16:00:00.000Z', effectiveEndAt: null, bucketName, officialRequestId: 'fixture-request' } },
   }));
 
   it('only one simultaneous close succeeds; another workspace and stale request cannot move the terminal time', async () => {
@@ -137,25 +98,17 @@ describeDb('OSS binding terminal CAS in isolated PostgreSQL', () => {
     const firstEnd = new Date(), secondEnd = new Date(firstEnd.getTime() + 1);
     const outcomes = await Promise.all([firstEnd, secondEnd].map(end => runInCloudWorkspace(scope, () => adminTx.endOssBillingBinding(ledger, end))));
     expect(outcomes.filter(Boolean)).toHaveLength(1);
-    const record = await runInCloudWorkspace(scope, async () => (await prisma.billingLedgerResource.findMany()).find(row => row.id === ledger.id)!);
+    const record = await runInCloudWorkspace(scope, async () => (await prisma.billingLedgerResource.findMany()).find(r => r.id === ledger.id)!);
     const expectedEnd = (outcomes[0] ? firstEnd : secondEnd).toISOString();
-    expect(record.tagsSnapshot).toEqual({ ...ledger.tagsSnapshot,
-      aliyunOssDedicatedBilling: { ...(ledger.tagsSnapshot.aliyunOssDedicatedBilling as object), effectiveEndAt: expectedEnd } });
-    expect(record.releasedAt).toBeNull();
-    expect(await runInCloudWorkspace(scope, () => adminTx.endOssBillingBinding(ledger, new Date()))).toBe(false);
-    expect(await runInCloudWorkspace({ ...scope, cloudWorkspaceId: 'foreign' }, () => adminTx.endOssBillingBinding(ledger, new Date()))).toBe(false);
-    expect(await runInCloudWorkspace(scope, () => findBillingLedgerResourceQuery(prisma, { cloudProvider: scope.provider,
-      regionId: ledger.regionId, cloudResourceId: ledger.cloudResourceId, cloudResourceType: 'oss_bucket' }))).toEqual(record);
+    expect(record.tagsSnapshot).toEqual({ ...ledger.tagsSnapshot, aliyunOssDedicatedBilling: { ...(ledger.tagsSnapshot.aliyunOssDedicatedBilling as object), effectiveEndAt: expectedEnd } });
+    expect([record.releasedAt, await runInCloudWorkspace(scope, () => adminTx.endOssBillingBinding(ledger, new Date())), await runInCloudWorkspace({ ...scope, cloudWorkspaceId: 'foreign' }, () => adminTx.endOssBillingBinding(ledger, new Date()))]).toEqual([null, false, false]);
+    expect(await runInCloudWorkspace(scope, () => findBillingLedgerResourceQuery(prisma, { cloudProvider: scope.provider, regionId: ledger.regionId, cloudResourceId: ledger.cloudResourceId, cloudResourceType: 'oss_bucket' }))).toEqual(record);
   });
 
   it('rejects stale evidence after another writer changed the proof and leaves all identity and lifecycle fields unchanged', async () => {
     const ledger = await fixture('test-evidence-bucket');
-    const changed = await runInCloudWorkspace(scope, () => updateBillingLedgerResourceQuery(prisma, ledger.id, {
-      tagsSnapshot: { ...ledger.tagsSnapshot, unrelated: { retained: true, changed: true } },
-    }));
+    const changed = await runInCloudWorkspace(scope, () => updateBillingLedgerResourceQuery(prisma, ledger.id, { tagsSnapshot: { ...ledger.tagsSnapshot, unrelated: { retained: true, changed: true } } }));
     expect(await runInCloudWorkspace(scope, () => adminTx.endOssBillingBinding(ledger, new Date()))).toBe(false);
-    const rows = await runInCloudWorkspace(scope, () => prisma.billingLedgerResource.findMany());
-    expect(rows.find(row => row.id === ledger.id)).toEqual(changed);
+    expect((await runInCloudWorkspace(scope, () => prisma.billingLedgerResource.findMany())).find(r => r.id === ledger.id)).toEqual(changed);
   });
-});
 });

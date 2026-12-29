@@ -20,25 +20,17 @@ import type { SystemCloudAccountContext } from '../src/admin/system-config.servi
 import { createBillingLedgerResourceQuery } from '../src/database/admin-queries';
 import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { createPrismaStub } from './support/prisma-stub';
-import { jsonResponse, makeKeystoneTokenResponse, mockOpenStackFetch, OS_IDS } from './support/openstack-harness';
+import { saveEnv } from './support/aliyun-harness';
+import { jsonResponse, makeKeystoneTokenResponse, makeOpenStackAccount, mockOpenStackFetch, OS_IDS } from './support/openstack-harness';
 
 const AUTH_URL = 'https://keystone.private.local:5000/v3';
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
 const ACCOUNT_UID = buildOpenStackAccountUid(AUTH_URL, PROJECT_ID);
-const SERVER_ID = OS_IDS.serverId;
-const IMAGE_ID = OS_IDS.imageId;
-const NETWORK_ID = OS_IDS.netId;
-const SUBNET_ID = OS_IDS.subnetId;
-const PORT_ID = OS_IDS.portId;
-const SG_ID = OS_IDS.sgId;
-const ROUTER_ID = OS_IDS.routerId;
-const FIP_ID = OS_IDS.fipId;
-const PF_ID = OS_IDS.dnatId;
+const { serverId: SERVER_ID, imageId: IMAGE_ID, netId: NETWORK_ID, subnetId: SUBNET_ID, portId: PORT_ID, sgId: SG_ID, routerId: ROUTER_ID, fipId: FIP_ID, dnatId: PF_ID } = OS_IDS;
 const SCOPE = { cloudWorkspaceId: 'ws-openstack-1', provider: 'openstack' as const, accountUid: ACCOUNT_UID };
 
-const makeAccount = (overrides: Partial<SystemCloudAccountContext> = {}): SystemCloudAccountContext => ({
-  provider: 'openstack', cloudAccountContextId: 'ctx-os-1', accountUid: ACCOUNT_UID, accountUidResolved: true,
-  defaultRegion: 'RegionOne', defaultZoneId: 'nova', accessKeyId: 'app-cred-id', accessKeySecret: 'app-cred-secret-xyz', imageImportBucket: '',
+const makeAccount = (overrides: Partial<SystemCloudAccountContext> = {}) => makeOpenStackAccount({
+  accountUid: ACCOUNT_UID, accessKeyId: 'app-cred-id', accessKeySecret: 'app-cred-secret-xyz',
   providerConfig: { authUrl: AUTH_URL, authType: 'application_credential', projectId: PROJECT_ID, novncPublicBaseUrl: 'https://portal.example.com/vnc-proxy/os1' },
   ...overrides,
 });
@@ -47,12 +39,14 @@ const execCtx = (ctxId = 'ctx-os-1') => ({ provider: 'openstack' as const, cloud
 const tokenOpts = { baseUrl: 'https://os.private.local', projectId: PROJECT_ID };
 
 describe('OpenStack runtime controls, noVNC, power (#18), reset, expiry, DNS, and diagnostics', () => {
+  let restoreEnv: () => void;
   beforeEach(() => {
+    restoreEnv = saveEnv('OPENSTACK_NOVNC_PUBLIC_BASE_URL', 'OPENSTACK_ECONOMICAL_STOP_MODE');
     clearOpenStackTokenCache();
     delete process.env.OPENSTACK_NOVNC_PUBLIC_BASE_URL;
     delete process.env.OPENSTACK_ECONOMICAL_STOP_MODE;
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => { restoreEnv(); jest.restoreAllMocks(); });
 
   it('controls node start/stop/reboot, rewrites noVNC URL via providerConfig or env fallback, and guards pack-image/DNS/Keystone project', async () => {
     await runInCloudWorkspace(SCOPE, async () => {

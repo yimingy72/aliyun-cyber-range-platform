@@ -6,61 +6,38 @@ import { getCurrentCloudWorkspaceScope, runInCloudWorkspace } from '../src/auth/
 import { normalizePlatformIngressHost, sanitizeOpenStackProviderConfig, type OpenStackProviderConfig } from '../src/admin/openstack-types';
 import { PlatformPortMappingService, sanitizeExtraMappedPorts } from '../src/admin/platform-port-mapping.service';
 import { collectPlatformInternalIps, isAllowedForwardTarget, parseIpv4Cidr, validateForwardTarget } from '../src/gateway/port-mapping-target-guard';
+import { saveEnv } from './support/aliyun-harness';
 
 type MappingRow = {
-  id: string; cloudWorkspaceId: string; resourceType: string; resourceId: string; nodeKey: string | null;
-  label: string; protocol: string; publicHost: string; publicPort: number; targetIp: string; targetPort: number;
-  status: string; createdAt: Date; updatedAt: Date; releasedAt: Date | null;
+  id: string; cloudWorkspaceId: string; resourceType: string; resourceId: string; nodeKey: string | null; label: string; protocol: string;
+  publicHost: string; publicPort: number; targetIp: string; targetPort: number; status: string; createdAt: Date; updatedAt: Date; releasedAt: Date | null;
 };
 
 const mkVm = (id: string, ip: string, extra: Record<string, unknown> = {}) => ({
-  id, cloudWorkspaceId: 'ws-1', cloudProvider: 'openstack', instanceMode: 'single', status: 'running',
-  ownerUserId: 'user-a', createdBy: 'user-a',
-  accessEntry: { hostRole: 'single-ecs-1', publicIp: ip, privateIp: '10.0.1.5' },
-  singleInstanceConfig: { hostKey: 'single-ecs-1', imageDisplayName: 'Ubuntu 22.04' },
-  runtimeCredentials: { 'single-ecs-1': { username: 'root' } },
-  ...extra,
+  id, cloudWorkspaceId: 'ws-1', cloudProvider: 'openstack', instanceMode: 'single', status: 'running', ownerUserId: 'user-a', createdBy: 'user-a',
+  accessEntry: { hostRole: 'single-ecs-1', publicIp: ip, privateIp: '10.0.1.5' }, singleInstanceConfig: { hostKey: 'single-ecs-1', imageDisplayName: 'Ubuntu 22.04' },
+  runtimeCredentials: { 'single-ecs-1': { username: 'root' } }, ...extra,
 });
 
 function createMemoryPortMappingPrisma(opts?: {
-  workspaceProvider?: 'openstack' | 'alibaba_cloud';
-  providerConfig?: OpenStackProviderConfig | null;
-  instances?: Array<Record<string, any>>;
+  workspaceProvider?: 'openstack' | 'alibaba_cloud'; providerConfig?: OpenStackProviderConfig | null; instances?: Array<Record<string, any>>;
   leases?: Array<{ id: string; instanceId: string; cloudWorkspaceId: string; ownerUserId: string | null }>;
-  injectOneShotPortRace?: boolean;
-  injectTargetRaceOnce?: boolean;
-  onQueryScope?: (model: string, op: string, scope: ReturnType<typeof getCurrentCloudWorkspaceScope>) => void;
+  injectOneShotPortRace?: boolean; injectTargetRaceOnce?: boolean; onQueryScope?: (model: string, op: string, scope: ReturnType<typeof getCurrentCloudWorkspaceScope>) => void;
 }) {
   const rows: MappingRow[] = [];
-  let seq = 1;
-  let targetRacePending = opts?.injectTargetRaceOnce === true;
-  let oneShotPortRacePending = opts?.injectOneShotPortRace === true;
-  const providerConfig = opts?.providerConfig === undefined
-    ? { authUrl: 'http://192.168.100.10:5000/v3', authType: 'application_credential' as const, targetAccessMode: 'platform_port_mapping' as const, platformIngressHost: '39.107.114.93' }
-    : opts.providerConfig;
-
-  const matches = (row: MappingRow, where: Record<string, any> = {}) =>
-    Object.entries(where).every(([k, c]) => {
-      if (c === undefined) return true;
-      const v = (row as Record<string, any>)[k];
-      if (c && typeof c === 'object' && !Array.isArray(c) && !(c instanceof Date)) {
-        if ('in' in c && !c.in.includes(v)) return false;
-        if ('not' in c && v === c.not) return false;
-        if ('gte' in c && !(v >= c.gte)) return false;
-        if ('lte' in c && !(v <= c.lte)) return false;
-        return true;
-      }
-      return v === c;
-    });
-
+  let seq = 1, targetRacePending = opts?.injectTargetRaceOnce === true, oneShotPortRacePending = opts?.injectOneShotPortRace === true;
+  const providerConfig = opts?.providerConfig === undefined ? { authUrl: 'http://192.168.100.10:5000/v3', authType: 'application_credential' as const, targetAccessMode: 'platform_port_mapping' as const, platformIngressHost: '39.107.114.93' } : opts.providerConfig;
+  const matches = (row: MappingRow, where: Record<string, any> = {}) => Object.entries(where).every(([k, c]) => {
+    if (c === undefined) return true;
+    const v = (row as Record<string, any>)[k];
+    if (c && typeof c === 'object' && !Array.isArray(c) && !(c instanceof Date)) return (!('in' in c) || c.in.includes(v)) && (!('not' in c) || v !== c.not) && (!('gte' in c) || v >= c.gte) && (!('lte' in c) || v <= c.lte);
+    return v === c;
+  });
   const p2002 = (msg: string) => Object.assign(new Error(msg), { code: 'P2002' });
   const pushRow = (data: any, idPrefix = 'pm'): MappingRow => {
-    const now = new Date();
-    const row: MappingRow = { id: `${idPrefix}-${seq++}`, cloudWorkspaceId: data.cloudWorkspaceId, resourceType: data.resourceType, resourceId: data.resourceId, nodeKey: data.nodeKey ?? null, label: data.label, protocol: data.protocol ?? 'tcp', publicHost: data.publicHost, publicPort: data.publicPort, targetIp: data.targetIp, targetPort: data.targetPort, status: data.status ?? 'active', createdAt: now, updatedAt: now, releasedAt: null };
-    rows.push(row);
-    return row;
+    const now = new Date(), row: MappingRow = { id: `${idPrefix}-${seq++}`, cloudWorkspaceId: data.cloudWorkspaceId, resourceType: data.resourceType, resourceId: data.resourceId, nodeKey: data.nodeKey ?? null, label: data.label, protocol: data.protocol ?? 'tcp', publicHost: data.publicHost, publicPort: data.publicPort, targetIp: data.targetIp, targetPort: data.targetPort, status: data.status ?? 'active', createdAt: now, updatedAt: now, releasedAt: null };
+    rows.push(row); return row;
   };
-
   return {
     rows,
     cloudWorkspace: { findUnique: jest.fn(async ({ where }: any) => { opts?.onQueryScope?.('cloudWorkspace', 'findUnique', getCurrentCloudWorkspaceScope()); return { id: where.id, provider: opts?.workspaceProvider ?? 'openstack', activeCloudAccountContextId: 'ctx-1' }; }) },
@@ -75,29 +52,26 @@ function createMemoryPortMappingPrisma(opts?: {
         if (targetRacePending) { targetRacePending = false; pushRow(data, 'pm-raced'); throw p2002('Unique constraint failed on the constraint: `PlatformPortMapping_active_target_key`'); }
         if (oneShotPortRacePending) { oneShotPortRacePending = false; throw p2002('Unique constraint failed on the fields: (`publicPort`)'); }
         if (rows.some((r) => r.status === 'active' && r.publicPort === data.publicPort)) throw p2002('Unique constraint failed on the fields: (`publicPort`)');
-        if (rows.some((r) => r.status === 'active' && r.cloudWorkspaceId === data.cloudWorkspaceId && r.resourceType === data.resourceType && r.resourceId === data.resourceId && (r.nodeKey ?? '') === (data.nodeKey ?? '') && r.protocol === (data.protocol ?? 'tcp') && r.targetIp === data.targetIp && r.targetPort === data.targetPort)) {
-          throw p2002('Unique constraint failed on the constraint: `PlatformPortMapping_active_target_key`');
-        }
+        if (rows.some((r) => r.status === 'active' && r.cloudWorkspaceId === data.cloudWorkspaceId && r.resourceType === data.resourceType && r.resourceId === data.resourceId && (r.nodeKey ?? '') === (data.nodeKey ?? '') && r.protocol === (data.protocol ?? 'tcp') && r.targetIp === data.targetIp && r.targetPort === data.targetPort)) throw p2002('Unique constraint failed on the constraint: `PlatformPortMapping_active_target_key`');
         return pushRow(data);
       }),
-      update: jest.fn(async ({ where, data }: any) => { const row = rows.find((r) => r.id === where.id); if (!row) throw new Error('Not found'); Object.assign(row, data, { updatedAt: new Date() }); return row; }),
+      update: jest.fn(async ({ where, data }: any) => { const r = rows.find((x) => x.id === where.id); if (!r) throw new Error('Not found'); Object.assign(r, data, { updatedAt: new Date() }); return r; }),
       updateMany: jest.fn(async ({ where, data }: any) => { let count = 0; for (const r of rows) if (matches(r, where)) { Object.assign(r, data, { updatedAt: new Date() }); count += 1; } return { count }; }),
     },
   } as any;
 }
 
 describe('PlatformPortMappingService & OpenStackProviderConfig port mapping extensions', () => {
-  const originalEnv = { ...process.env };
+  let restoreEnv: () => void;
   const ownerA: any = { id: 'user-a', username: 'alice', role: 'user', rbacMode: 'enforce', isPlatformManager: false };
   const foreignB: any = { id: 'user-b', username: 'bob', role: 'user' };
 
   beforeEach(() => {
-    process.env.OPENSTACK_PORT_MAPPING_RANGE_START = '32000';
-    process.env.OPENSTACK_PORT_MAPPING_RANGE_END = '32050';
-    delete process.env.OPENSTACK_PORT_MAPPING_PUBLIC_HOST;
-    delete process.env.OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL;
+    restoreEnv = saveEnv('OPENSTACK_PORT_MAPPING_RANGE_START', 'OPENSTACK_PORT_MAPPING_RANGE_END', 'OPENSTACK_PORT_MAPPING_PUBLIC_HOST', 'OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL', 'DATABASE_URL');
+    process.env.OPENSTACK_PORT_MAPPING_RANGE_START = '32000'; process.env.OPENSTACK_PORT_MAPPING_RANGE_END = '32050';
+    delete process.env.OPENSTACK_PORT_MAPPING_PUBLIC_HOST; delete process.env.OPENSTACK_PORT_MAPPING_GATEWAY_REFRESH_URL;
   });
-  afterEach(() => { process.env = { ...originalEnv }; jest.restoreAllMocks(); });
+  afterEach(() => { restoreEnv(); jest.restoreAllMocks(); });
 
   it('validates platformIngressHost, allocates ports with P2002 retry/idempotency/exhaustion/release, and blocks SSRF/control-plane/internal targets', async () => {
     const cfg = sanitizeOpenStackProviderConfig({ authUrl: 'http://192.168.100.10:5000/v3', authType: 'application_credential', targetAccessMode: 'platform_port_mapping', platformIngressHost: 'Range.School.Edu' });
@@ -244,27 +218,17 @@ describe('PlatformPortMappingService & OpenStackProviderConfig port mapping exte
 
     // Tunnel scripts --validate-only positive & negative cases
     const dir = path.resolve(__dirname, '../../../scripts/openstack/tunnel');
-    const hub = path.join(dir, 'setup-platform-wg-hub.sh');
-    const spoke = path.join(dir, 'setup-openstack-wg-spoke.sh');
-    const verify = path.join(dir, 'verify-tunnel.sh');
+    const hub = path.join(dir, 'setup-platform-wg-hub.sh'), spoke = path.join(dir, 'setup-openstack-wg-spoke.sh'), verify = path.join(dir, 'verify-tunnel.sh');
     const pub = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
     const run = (script: string, env: Record<string, string>) => spawnSync('bash', [script, '--validate-only'], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }).status;
 
     expect(run(hub, { PLATFORM_PUBLIC_HOST: '39.107.114.93', OPENSTACK_MGMT_CIDR: '192.168.100.0/24,10.0.0.0/24', OPENSTACK_FIP_CIDR: '10.37.129.0/24', WG_SPOKE_PUBLIC_KEY: pub })).toBe(0);
     expect(run(spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820', OPENSTACK_MGMT_CIDR: '192.168.100.0/24,10.0.0.0/24', OPENSTACK_FIP_CIDR: '10.37.129.0/24' })).toBe(0);
     expect(run(verify, { OPENSTACK_CONTROLLER_IP: '192.168.100.10', OPENSTACK_FIP_PROBE_IP: '10.37.129.10', OPENSTACK_FIP_PROBE_PORT: '22' })).toBe(0);
-
     for (const [script, env] of [
-      [hub, { OPENSTACK_FIP_CIDR: '0.0.0.0/0' }],
-      [hub, { OPENSTACK_FIP_CIDR: '10.37.129.0/0' }],
-      [hub, { OPENSTACK_FIP_CIDR: '999.1.2.3/24' }],
-      [hub, { WG_SPOKE_PUBLIC_KEY: `${pub}\nPostUp = id` }],
-      [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820;id' }],
-      [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820', OPENSTACK_FIP_CIDR: '10.37.129.0/24;touch /tmp/pwn' }],
-      [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820', WG_HUB_TUNNEL_SUBNET: '0.0.0.0/0' }],
-      [verify, { OPENSTACK_FIP_PROBE_IP: '10.37.129.10;id', OPENSTACK_FIP_PROBE_PORT: '22' }],
-    ] as Array<[string, Record<string, string>]>) {
-      expect(run(script, env)).not.toBe(0);
-    }
+      [hub, { OPENSTACK_FIP_CIDR: '0.0.0.0/0' }], [hub, { OPENSTACK_FIP_CIDR: '10.37.129.0/0' }], [hub, { OPENSTACK_FIP_CIDR: '999.1.2.3/24' }], [hub, { WG_SPOKE_PUBLIC_KEY: `${pub}\nPostUp = id` }],
+      [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820;id' }], [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820', OPENSTACK_FIP_CIDR: '10.37.129.0/24;touch /tmp/pwn' }],
+      [spoke, { WG_HUB_PUBLIC_KEY: pub, WG_HUB_ENDPOINT: '39.107.114.93:51820', WG_HUB_TUNNEL_SUBNET: '0.0.0.0/0' }], [verify, { OPENSTACK_FIP_PROBE_IP: '10.37.129.10;id', OPENSTACK_FIP_PROBE_PORT: '22' }],
+    ] as Array<[string, Record<string, string>]>) expect(run(script, env)).not.toBe(0);
   });
 });

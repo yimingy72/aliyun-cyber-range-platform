@@ -4,11 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type * as https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import type { Response as ExpressResponse } from 'express';
 import { BadRequestException, ConflictException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
-import type { BillingLedgerResourceRecord } from '../src/admin/admin-record.types';
 import { BillingController } from '../src/admin/billing.controller';
 import { BillingLifecycleService } from '../src/admin/billing-lifecycle.service';
 import { loadPlatformBillingProof } from '../src/admin/billing-platform-scope';
@@ -24,7 +22,6 @@ import {
   OPENSTACK_BILLING_SOURCE,
   OPENSTACK_PRICING_UNCONFIGURED_LABEL,
   resolveContainerLeaseQuota,
-  type OpenStackPricingVersionRecord,
 } from '../src/admin/openstack-billing-estimator';
 import { OpenStackClient, clearOpenStackTokenCache } from '../src/admin/openstack-client';
 import { OpenStackPricingService } from '../src/admin/openstack-pricing.service';
@@ -62,98 +59,27 @@ import {
 } from '../src/provisioning/single-instance-root-wrapper-template';
 import { OPENSTACK_TEACHING_BILLING_NOTICE, readTeachingBilling } from '../src/teaching/teaching-billing-query';
 import { createPrismaStub } from './support/prisma-stub';
+import { saveEnv } from './support/aliyun-harness';
+import {
+  createMockExpressResponse,
+  DUMMY_SERVER_CERT,
+  DUMMY_SERVER_KEY,
+  makeOpenStackLedger as makeLedger,
+  makeOpenStackPricingVersion as makeVersion,
+  VALID_TEST_CA_CERT as DUMMY_CA_CERT,
+} from './support/openstack-harness';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const OS_SCOPE = {
-  cloudWorkspaceId: 'ws-os-billing-4b',
-  provider: 'openstack' as const,
-  accountUid: 'deadbeef:11111111-1111-4111-8111-111111111111',
-  isPlatformManager: true,
-  actorUserId: 'admin-1',
-};
+const OS_SCOPE = { cloudWorkspaceId: 'ws-os-billing-4b', provider: 'openstack' as const, accountUid: 'deadbeef:11111111-1111-4111-8111-111111111111', isPlatformManager: true, actorUserId: 'admin-1' };
 const ADMIN_USER = { id: 'admin-1', username: 'admin', role: 'admin' as const, isPlatformManager: true };
-const DUMMY_CA_CERT =
-  '-----BEGIN CERTIFICATE-----\n' +
-  'MIIBmDCCAT+gAwIBAgIUYgWvAZVLvee3LGsVvSb1ZHDZmqswCgYIKoZIzj0EAwIw\n' +
-  'IjEgMB4GA1UEAwwXQ3liZXItUmFuZ2UtVW5pdFRlc3QtQ0EwHhcNMjYxMjIzMDQz\n' +
-  'OTUzWhcNMzYxMjIwMDQzOTUzWjAiMSAwHgYDVQQDDBdDeWJlci1SYW5nZS1Vbml0\n' +
-  'VGVzdC1DQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKO2gezasyYDJ7MLj54m\n' +
-  'vZWVEVnFit6BZfAIbH7vyLcs/Tx3VE4zAX8hV8Zf1l9y7R8URNsxO5VfhllNlM5+\n' +
-  'idijUzBRMB0GA1UdDgQWBBSJdnSftRWL3UnthLifLceICgDX/zAfBgNVHSMEGDAW\n' +
-  'gBSJdnSftRWL3UnthLifLceICgDX/zAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49\n' +
-  'BAMCA0cAMEQCIGEZRRK4DjmfFaTYuw9ko+8k56AxjJ8mq4AD+C6HZfxTAiBxEJEf\n' +
-  'bn/EfsfpyaJHDYOIAP6vgcFPd3bgkc959/8CkQ==\n' +
-  '-----END CERTIFICATE-----';
-const DUMMY_SERVER_CERT = '-----BEGIN CERTIFICATE-----\nMIIB_TEST_SRV\n-----END CERTIFICATE-----';
-const DUMMY_SERVER_KEY = '-----BEGIN PRIVATE KEY-----\nMIIB_TEST_KEY\n-----END PRIVATE KEY-----';
 
-function makeVersion(
-  overrides: Partial<OpenStackPricingVersionRecord> & { version: number; effectiveAt: Date },
-): OpenStackPricingVersionRecord {
-  return {
-    id: `pv-${overrides.version}`,
-    cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
-    version: overrides.version,
-    effectiveAt: overrides.effectiveAt,
-    createdByUserId: 'admin-1',
-    note: overrides.note ?? null,
-    currency: 'CNY',
-    flavorPricesJson: overrides.flavorPricesJson ?? { 'm1.medium': '1.000000' },
-    defaultVcpuHourlyPrice: overrides.defaultVcpuHourlyPrice ?? '0.200000',
-    defaultMemoryGbHourlyPrice: overrides.defaultMemoryGbHourlyPrice ?? '0.100000',
-    cinderGbHourlyPrice: overrides.cinderGbHourlyPrice ?? '0.010000',
-    floatingIpHourlyPrice: overrides.floatingIpHourlyPrice ?? '0.050000',
-    swiftGbMonthlyPrice: overrides.swiftGbMonthlyPrice ?? '0.120000',
-    containerPricingMode: overrides.containerPricingMode ?? 'host_share',
-    containerCpuHourlyPrice: overrides.containerCpuHourlyPrice ?? '0.150000',
-    containerMemoryGbHourlyPrice: overrides.containerMemoryGbHourlyPrice ?? '0.080000',
-    containerHostHourlyPrice: overrides.containerHostHourlyPrice ?? '2.000000',
-    chargeComputeWhenStopped: overrides.chargeComputeWhenStopped ?? false,
-    createdAt: overrides.effectiveAt,
-    updatedAt: overrides.effectiveAt,
-  };
-}
-
-function makeLedger(overrides: Partial<BillingLedgerResourceRecord>): BillingLedgerResourceRecord {
-  return {
-    id: overrides.id ?? 'ledger-ecs-1',
-    cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
-    cloudProvider: 'openstack',
-    cloudAccountUid: OS_SCOPE.accountUid,
-    regionId: 'RegionOne',
-    cloudResourceId: overrides.cloudResourceId ?? '22222222-2222-4222-8222-222222222222',
-    cloudResourceType: overrides.cloudResourceType ?? 'ecs',
-    billingScope: overrides.billingScope ?? 'user',
-    ownerUserId: overrides.ownerUserId ?? 'learner-1',
-    rangeInstanceId: overrides.rangeInstanceId ?? 'inst-1',
-    singleInstanceBatchId: null,
-    platformImageAssetId: null,
-    sourceProvisionJobId: 'job-create-1',
-    billingStartAt: overrides.billingStartAt ?? new Date('2026-12-01T00:00:00+08:00'),
-    releasedAt: overrides.releasedAt ?? null,
-    tagsSnapshot: overrides.tagsSnapshot ?? {
-      CreatedBy: 'cyber-range-platform',
-      PlatformManaged: 'true',
-      PlatformScope: 'user',
-      PlatformUserId: 'learner-1',
-      RangeInstanceId: 'inst-1',
-      FlavorName: 'm1.medium',
-    },
-    createdAt: overrides.createdAt ?? new Date('2026-12-01T00:00:00+08:00'),
-    updatedAt: overrides.updatedAt ?? new Date('2026-12-01T00:00:00+08:00'),
-  };
-}
-
-function createMockExpressResponse() {
-  const headers = new Map<string, string | string[]>();
-  return {
-    headers,
-    res: {
-      setHeader: (name: string, value: string | string[]) => { headers.set(name.toLowerCase(), value); },
-      getHeader: (name: string) => headers.get(name.toLowerCase()),
-    } as unknown as ExpressResponse,
-  };
-}
+const mkSyncSvc = (prisma: any, adminTx: any, versions: any[] | (() => any[]), persist?: any, defaultRegion = 'RegionOne') =>
+  new BillingSyncService(
+    prisma, {} as any,
+    { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true, defaultRegion }) } as any,
+    { listVersionsForWorkspace: async () => (typeof versions === 'function' ? versions() : versions) } as any,
+    persist, adminTx,
+  );
 
 describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', () => {
   afterEach(() => {
@@ -167,25 +93,25 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
       const v2 = makeVersion({ version: 2, effectiveAt: new Date('2026-12-05T12:00:00+08:00'), flavorPricesJson: { 'm1.medium': '2.500000', 'm1.large': '2.000000' }, chargeComputeWhenStopped: true, containerPricingMode: 'quota', containerCpuHourlyPrice: '0.250000', containerMemoryGbHourlyPrice: '0.100000' });
       const ledger = makeLedger({});
       const asOf = new Date('2026-12-11T00:00:00+08:00');
+      const est = (billingDate: string, versions: any[], metadata: any, l = ledger) =>
+        estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate, ledger: l, versions, metadata, asOf });
 
-      const dBefore = estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-04', ledger, versions: [v1, v2], metadata: { flavorName: 'm1.medium' }, asOf });
-      expect(dBefore.lineItems[0].pretaxAmount).toBe(24);
-      const dSwitch = estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-05', ledger, versions: [v1, v2], metadata: { flavorName: 'm1.medium' }, asOf });
-      expect(dSwitch.lineItems.map((i) => i.pretaxAmount)).toEqual([12, 30]);
+      expect(est('2026-12-04', [v1, v2], { flavorName: 'm1.medium' }).lineItems[0].pretaxAmount).toBe(24);
+      expect(est('2026-12-05', [v1, v2], { flavorName: 'm1.medium' }).lineItems.map((i) => i.pretaxAmount)).toEqual([12, 30]);
 
       const stateIntervals = [
         { startAt: new Date('2026-12-02T00:00:00+08:00'), endAt: new Date('2026-12-02T06:00:00+08:00'), state: 'running' as const },
         { startAt: new Date('2026-12-02T06:00:00+08:00'), endAt: new Date('2026-12-02T18:00:00+08:00'), state: 'stopped' as const },
         { startAt: new Date('2026-12-02T18:00:00+08:00'), endAt: new Date('2026-12-03T00:00:00+08:00'), state: 'shelved' as const },
       ];
-      expect(estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-02', ledger, versions: [v1], metadata: { flavorName: 'm1.large', stateIntervals }, asOf }).lineItems[0].pretaxAmount).toBe(12);
-      expect(estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-02', ledger, versions: [{ ...v2, effectiveAt: new Date('2026-12-01T00:00:00+08:00') }], metadata: { flavorName: 'm1.large', stateIntervals }, asOf }).lineItems[0].pretaxAmount).toBe(36);
-      expect(estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-02', ledger: makeLedger({ id: 'd1', cloudResourceType: 'disk' }), versions: [v1], metadata: { diskSizeGb: 50 }, asOf }).lineItems[0].pretaxAmount).toBe(12);
-      expect(estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-02', ledger: makeLedger({ id: 'f1', cloudResourceType: 'eip' }), versions: [v1], metadata: {}, asOf }).lineItems[0].pretaxAmount).toBe(1.2);
+      expect(est('2026-12-02', [v1], { flavorName: 'm1.large', stateIntervals }).lineItems[0].pretaxAmount).toBe(12);
+      expect(est('2026-12-02', [{ ...v2, effectiveAt: new Date('2026-12-01T00:00:00+08:00') }], { flavorName: 'm1.large', stateIntervals }).lineItems[0].pretaxAmount).toBe(36);
+      expect(est('2026-12-02', [v1], { diskSizeGb: 50 }, makeLedger({ id: 'd1', cloudResourceType: 'disk' })).lineItems[0].pretaxAmount).toBe(12);
+      expect(est('2026-12-02', [v1], {}, makeLedger({ id: 'f1', cloudResourceType: 'eip' })).lineItems[0].pretaxAmount).toBe(1.2);
 
       // Container host_share vs quota vs stopped interval deduction
       const ctrLedger = makeLedger({ id: 'c1', cloudResourceType: 'container_instance', cloudResourceId: 'container:c1', billingStartAt: new Date('2026-12-10T00:00:00+08:00'), releasedAt: new Date('2026-12-11T00:00:00+08:00'), tagsSnapshot: { ContainerCpuLimit: 1, ContainerMemoryGb: 0, ContainerStateHistory: [{ state: 'running', at: '2026-12-10T00:00:00+08:00' }, { state: 'stopped', at: '2026-12-10T06:00:00+08:00' }, { state: 'running', at: '2026-12-10T18:00:00+08:00' }] } });
-      const ctrEst = estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'b1', billingDate: '2026-12-10', ledger: ctrLedger, versions: [makeVersion({ version: 1, effectiveAt: new Date('2026-12-01T00:00:00Z'), containerPricingMode: 'quota', containerCpuHourlyPrice: '1.0000', containerMemoryGbHourlyPrice: '0' })], metadata: extractOpenStackLedgerMetadata(ctrLedger), asOf });
+      const ctrEst = est('2026-12-10', [makeVersion({ version: 1, effectiveAt: new Date('2026-12-01T00:00:00Z'), containerPricingMode: 'quota', containerCpuHourlyPrice: '1.0000', containerMemoryGbHourlyPrice: '0' })], extractOpenStackLedgerMetadata(ctrLedger), ctrLedger);
       expect(Number(ctrEst.lineItems[0].pretaxAmount)).toBeCloseTo(12, 4);
     });
 
@@ -216,11 +142,10 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         const today = new Date();
         const yesterdayText = new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10);
         await adminTx.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: yesterdayText, lineItems: [{ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'locked', sourceFingerprint: 'fp-l', billingDate: new Date(`${yesterdayText}T00:00:00Z`), billCycle: yesterdayText.slice(0, 7), cloudResourceId: 'srv-old', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'u1', productCode: 'openstack_compute', productDetail: 'Nova', billItem: 'Locked', currency: 'CNY', pretaxAmount: 9.99, rawPayload: { billingSource: 'internal_estimate' } }], anomalies: [] });
-        const liveSync = new BillingSyncService(
-          prisma, {} as any, { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, defaultRegion: 'RegionOne' }) } as any,
-          { listVersionsForWorkspace: jest.fn(async () => [makeVersion({ version: 1, effectiveAt: new Date(today.getTime() - 3 * 86_400_000), containerPricingMode: 'quota', containerCpuHourlyPrice: '2', containerMemoryGbHourlyPrice: '0' })]) } as any,
-          { listLeasesForBilling: jest.fn(async () => [{ id: 'l1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostPoolNodeId: null, hostKey: 'h1', leaseKind: 'single_isolated', instanceId: 'ctr-1', ownerUserId: 'u1', deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512, stateHistory: [{ state: 'running', at: new Date(today.getTime() - 2 * 3_600_000).toISOString() }] }, reservedPortIds: [], externalAccess: {}, billingStartAt: new Date(today.getTime() - 2 * 3_600_000), billingEndAt: null, status: 'active', releasedAt: null, createdAt: today, updatedAt: today }]) } as any,
-          adminTx,
+        const liveSync = mkSyncSvc(
+          prisma, adminTx,
+          [makeVersion({ version: 1, effectiveAt: new Date(today.getTime() - 3 * 86_400_000), containerPricingMode: 'quota', containerCpuHourlyPrice: '2', containerMemoryGbHourlyPrice: '0' })],
+          { listLeasesForBilling: jest.fn(async () => [{ id: 'l1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostPoolNodeId: null, hostKey: 'h1', leaseKind: 'single_isolated', instanceId: 'ctr-1', ownerUserId: 'u1', deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512, stateHistory: [{ state: 'running', at: new Date(today.getTime() - 2 * 3_600_000).toISOString() }] }, reservedPortIds: [], externalAccess: {}, billingStartAt: new Date(today.getTime() - 2 * 3_600_000), billingEndAt: null, status: 'active', releasedAt: null, createdAt: today, updatedAt: today }]) },
         );
         expect((await liveSync.syncRecentDays(2)).importedLineItems).toBeGreaterThanOrEqual(1);
         const allItems = await listBillingLineItemsQuery(prisma, { cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
@@ -300,7 +225,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
       writeFileSync(path.join(snapDir, 'deployment-manifest.json'), JSON.stringify({ timestampUtc: '20261214T100000Z' }));
       writeFileSync(path.join(snapDir, 'SHA256SUMS'), 'deadbeef  deployment-manifest.json\n');
       writeFileSync(path.join(tmpDir, '20261214T100000Z.swift-backup.json'), JSON.stringify({ container: 'cyber-range-backups' }));
-      const prevDir = process.env.PLATFORM_BACKUP_LOCAL_DIR; const prevTarget = process.env.OPENSTACK_BACKUP_TARGET;
+      const restoreBackupEnv = saveEnv('PLATFORM_BACKUP_LOCAL_DIR', 'OPENSTACK_BACKUP_TARGET');
       process.env.PLATFORM_BACKUP_LOCAL_DIR = tmpDir; process.env.OPENSTACK_BACKUP_TARGET = 'local';
       try {
         const osSvc = new PlatformBackupService({ cloudWorkspace: { findFirst: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, activeCloudAccountContextId: 'ctx-1', cloudAccountContextRows: [{ id: 'ctx-1', regionId: 'RegionOne' }] })) } } as any, {} as any);
@@ -313,8 +238,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         const aliSvc = new PlatformBackupService({ cloudWorkspace: { findFirst: jest.fn(async () => ({ provider: 'alibaba_cloud', accountUid: '123', activeCloudAccountContextId: 'c', cloudAccountContextRows: [{ id: 'c', regionId: 'cn-hangzhou' }] })) } } as any, {} as any);
         await expect(aliSvc.run('ws-ali', 'bind', { id: 'admin-1', isPlatformManager: true }, { bucket: 'valid-bucket-1', regionId: 'RegionOne' })).rejects.toThrow(BadRequestException);
       } finally {
-        if (prevDir === undefined) delete process.env.PLATFORM_BACKUP_LOCAL_DIR; else process.env.PLATFORM_BACKUP_LOCAL_DIR = prevDir;
-        if (prevTarget === undefined) delete process.env.OPENSTACK_BACKUP_TARGET; else process.env.OPENSTACK_BACKUP_TARGET = prevTarget;
+        restoreBackupEnv();
         rmSync(tmpDir, { recursive: true, force: true });
       }
     });
@@ -409,9 +333,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
       }
 
       // Dynamic /vnc-proxy/* forward_auth (multi-region + forged/mismatch/requireAuth/archived fail-closed)
-      const prevVncUpstream = process.env.OPENSTACK_NOVNC_UPSTREAM;
-      const prevVncRequireAuth = process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
-      const prevVncAllowFallback = process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
+      const restoreVncEnv = saveEnv('OPENSTACK_NOVNC_UPSTREAM', 'OPENSTACK_VNC_PROXY_REQUIRE_AUTH', 'OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK');
       delete process.env.OPENSTACK_NOVNC_UPSTREAM;
       delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
       delete process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
@@ -466,12 +388,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         workspaces['ws-m'].archivedAt = new Date();
         await expect(ctrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${tokA.token}`, undefined, createMockExpressResponse().res)).rejects.toThrow(/未配置有效的 noVNC 上游白名单|不可用/);
       } finally {
-        if (prevVncUpstream === undefined) delete process.env.OPENSTACK_NOVNC_UPSTREAM;
-        else process.env.OPENSTACK_NOVNC_UPSTREAM = prevVncUpstream;
-        if (prevVncRequireAuth === undefined) delete process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH;
-        else process.env.OPENSTACK_VNC_PROXY_REQUIRE_AUTH = prevVncRequireAuth;
-        if (prevVncAllowFallback === undefined) delete process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK;
-        else process.env.OPENSTACK_VNC_PROXY_ALLOW_UNAUTHENTICATED_FALLBACK = prevVncAllowFallback;
+        restoreVncEnv();
       }
 
       // WAN timeouts & idempotent Docker mTLS retry (GET /_ping & /images/create retry; POST /containers/create NEVER retries)
@@ -514,13 +431,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         await adminTx.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: dayText, lineItems: partial.lineItems, anomalies: [] });
 
         let activeVersions = [v1];
-        const syncSvc = new BillingSyncService(
-          prisma, {} as any,
-          { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true }) } as any,
-          { listVersionsForWorkspace: async () => activeVersions } as any,
-          undefined,
-          adminTx,
-        );
+        const syncSvc = mkSyncSvc(prisma, adminTx, () => activeVersions);
         await syncSvc.syncRange({ startAt: dayText, endAt: dayText });
         const finalized = await listBillingLineItemsQuery(prisma, { startAt: new Date(`${dayText}T00:00:00.000Z`), endAt: new Date(`${dayText}T00:00:00.000Z`), cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
         expect(finalized[0]!.pretaxAmount).toBe(24);
@@ -547,13 +458,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
             reservedPortIds: [], externalAccess: {}, billingStartAt: dayStart, billingEndAt: null, status: 'active', releasedAt: null, createdAt: dayStart, updatedAt: dayStart,
           }]),
         };
-        const syncSvc = new BillingSyncService(
-          prisma, {} as any,
-          { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true }) } as any,
-          { listVersionsForWorkspace: async () => [v1] } as any,
-          containerPersistence as any,
-          adminTx,
-        );
+        const syncSvc = mkSyncSvc(prisma, adminTx, [v1], containerPersistence);
         expect((await syncSvc.syncRange({ startAt: dayText, endAt: dayText })).importedLineItems).toBe(1);
         const proof = await loadPlatformBillingProof(prisma);
         const rawItems = await listBillingLineItemsQuery(prisma, { startAt: new Date(`${dayText}T00:00:00.000Z`), endAt: new Date(`${dayText}T00:00:00.000Z`) });
@@ -610,15 +515,14 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
       const { prisma, adminTx, store } = createPrismaStub();
       store.rangeInstance.push({ id: 'inst-single-ctr-1', name: 'Single Teaching Ctr', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudProvider: 'openstack', ownerUserId: 'learner-1', instanceMode: 'single', singleInstanceBatchId: 'batch-fallback-1', singleInstanceConfig: { regionId: 'RegionWest' }, templateId: null, status: 'running', expiresAt: null, lastJobId: 'job-create-fallback-1', resourceSummary: null, createdAt: new Date('2026-12-27T01:00:00.000Z'), updatedAt: new Date('2026-12-27T01:00:00.000Z') });
       store.provisionJob.push({ id: 'job-create-fallback-1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, rangeInstanceId: 'inst-single-ctr-1', jobType: 'create', status: 'succeeded', createdAt: new Date('2026-12-27T01:00:00.000Z'), startedAt: new Date('2026-12-27T01:00:00.000Z'), finishedAt: new Date('2026-12-27T01:01:00.000Z'), retryCount: 0, topologySnapshot: null });
-      const fallbackSync = new BillingSyncService(
-        prisma, {} as any,
-        { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true, defaultRegion: 'RegionDefault2' })) } as any,
-        { listVersionsForWorkspace: jest.fn(async () => [makeVersion({ version: 1, effectiveAt: new Date('2026-01-01T00:00:00.000Z'), containerPricingMode: 'quota', containerCpuHourlyPrice: '0.100000', containerMemoryGbHourlyPrice: '0.050000' })]) } as any,
+      const fallbackSync = mkSyncSvc(
+        prisma, adminTx,
+        [makeVersion({ version: 1, effectiveAt: new Date('2026-01-01T00:00:00.000Z'), containerPricingMode: 'quota', containerCpuHourlyPrice: '0.100000', containerMemoryGbHourlyPrice: '0.050000' })],
         { listLeasesForBilling: jest.fn(async () => [
           { id: 'lease-fallback-1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'single-1', leaseKind: 'single_isolated', instanceId: 'inst-single-ctr-1', ownerUserId: 'learner-1', status: 'active', billingStartAt: new Date('2026-12-27T01:00:00.000Z'), billingEndAt: null, releasedAt: null, deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 } },
           { id: 'lease-fallback-unlinked', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'single-2', leaseKind: 'single_isolated', instanceId: 'ctr-unlinked-1', ownerUserId: 'user-2', status: 'active', billingStartAt: new Date('2026-12-27T01:00:00.000Z'), billingEndAt: null, releasedAt: null, deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 } },
-        ]) } as any,
-        adminTx,
+        ]) },
+        'RegionDefault2',
       );
       await runInCloudWorkspace(OS_SCOPE, () => fallbackSync.syncRange({ startAt: '2026-12-27', endAt: '2026-12-27' }));
       expect(store.billingLedgerResource).toEqual(expect.arrayContaining([

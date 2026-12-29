@@ -13,49 +13,25 @@ import { createMemoryResourcePatrolRepository } from './support/create-memory-re
 import { jsonResponse, makeKeystoneTokenResponse, makeOpenStackAccount, OS_IDS } from './support/openstack-harness';
 
 const AUTH_URL = 'https://keystone.patrol.local:5000/v3';
-const PROJECT_ID = OS_IDS.projectId;
+const { projectId: PROJECT_ID, serverId: SERVER_ID, volumeId: VOLUME_ID, netId: NET_ID, subnetId: SUBNET_ID, sgId: SG_ID, routerId: ROUTER_ID, fipId: FIP_ID, portId: NORMAL_PORT_ID, dnatId: PF_ID, imageId: SHELVED_IMAGE_ID } = OS_IDS;
 const OTHER_PROJECT_ID = '99999999-bbbb-4999-8999-999999999999';
 const ACCOUNT_UID = buildOpenStackAccountUid(AUTH_URL, PROJECT_ID);
-
-const SERVER_ID = '22222222-2222-4222-8222-222222222222';
 const CONTAINER_HOST_IDLE_ID = '22222222-2222-4222-8222-aaaaaaaaaaaa';
-const VOLUME_ID = '33333333-3333-4333-8333-333333333333';
-const NET_ID = '44444444-4444-4444-8444-444444444444';
 const NET_FOREIGN_ID = '44444444-4444-4444-8444-444444444442';
-const SUBNET_ID = '55555555-5555-4555-8555-555555555555';
-const NORMAL_PORT_ID = '66666666-6666-4666-8666-666666666661';
 const RESERVED_PORT_ID = '66666666-6666-4666-8666-666666666662';
 const HOTPLUG_PORT_ID = '66666666-6666-4666-8666-666666666663';
 const AUTO_PORT_ID = '66666666-6666-4666-8666-666666666660';
-const SG_ID = '77777777-7777-4777-8777-777777777777';
-const ROUTER_ID = '88888888-8888-4888-8888-888888888888';
 const ROUTER_IFACE_ID = `${ROUTER_ID}:${SUBNET_ID}`;
-const FIP_ID = '99999999-9999-4999-8999-999999999999';
-const PF_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DNAT_ID = `${FIP_ID}:${PF_ID}`;
-const SHELVED_IMAGE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 const SCOPE = { cloudWorkspaceId: 'ws-os-patrol', provider: 'openstack' as const, accountUid: ACCOUNT_UID };
 const ADMIN_USER: any = { id: 'mgr-1', role: 'admin', username: 'mgr', isPlatformManager: true };
 
-const makeAccount = () =>
-  makeOpenStackAccount({
-    cloudAccountContextId: 'ctx-os-patrol',
-    accountUid: ACCOUNT_UID,
-    providerConfig: { authUrl: AUTH_URL, authType: 'application_credential', projectId: PROJECT_ID },
-  });
-
-const makeAuth = (includeSwift = false) =>
-  makeKeystoneTokenResponse({
-    projectId: PROJECT_ID,
-    endpoints: {
-      compute: 'https://nova.patrol.local:8774/v2.1',
-      network: 'https://neutron.patrol.local:9696',
-      image: 'https://glance.patrol.local:9292',
-      volumev3: `https://cinder.patrol.local:8776/v3/${PROJECT_ID}`,
-      ...(includeSwift ? { 'object-store': `https://swift.patrol.local:8080/v1/AUTH_${PROJECT_ID}` } : {}),
-    },
-  });
+const makeAccount = () => makeOpenStackAccount({ cloudAccountContextId: 'ctx-os-patrol', accountUid: ACCOUNT_UID, providerConfig: { authUrl: AUTH_URL, authType: 'application_credential', projectId: PROJECT_ID } });
+const makeAuth = (includeSwift = false) => makeKeystoneTokenResponse({
+  projectId: PROJECT_ID,
+  endpoints: { compute: 'https://nova.patrol.local:8774/v2.1', network: 'https://neutron.patrol.local:9696', image: 'https://glance.patrol.local:9292', volumev3: `https://cinder.patrol.local:8776/v3/${PROJECT_ID}`, ...(includeSwift ? { 'object-store': `https://swift.patrol.local:8080/v1/AUTH_${PROJECT_ID}` } : {}) },
+});
 
 describe('OpenStack orphan patrol (#17/#18), reverse-order reclaimer, unverified orphans & #20 health patrol', () => {
   const originalFetch = globalThis.fetch;
@@ -158,19 +134,20 @@ describe('OpenStack orphan patrol (#17/#18), reverse-order reclaimer, unverified
       const instance = await prisma.rangeInstance.update({ where: { id: row.id }, data: { status: 'destroying', lastJobId: reclaimJob.id, resourceSummary: summary } });
 
       const baseTags = { CreatedBy: 'cyber-range-platform', RangeInstanceId: instance.id, CloudWorkspaceId: SCOPE.cloudWorkspaceId, CloudAccountUid: ACCOUNT_UID, CloudAccountContextId: context.cloudAccountContextId };
+      const mkObs = (type: string, id: string, extra: Record<string, unknown> = {}) => [`${type}:${id}`, { type, id, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: false, raw: {}, ...extra }] as const;
       const state = new Map<string, any>([
-        [`dnat_entry:${DNAT_ID}`, { type: 'dnat_entry', id: DNAT_ID, tags: baseTags, parentId: FIP_ID, attachedInstanceId: null, systemDisk: false, raw: { floatingIpId: FIP_ID, portForwardingId: PF_ID, InternalIp: '10.50.0.10' } }],
-        [`eip:${FIP_ID}`, { type: 'eip', id: FIP_ID, tags: baseTags, parentId: ROUTER_ID, attachedInstanceId: NORMAL_PORT_ID, systemDisk: false, raw: {} }],
-        [`ecs:${SERVER_ID}`, { type: 'ecs', id: SERVER_ID, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: false, raw: {} }],
-        [`eni:${NORMAL_PORT_ID}`, { type: 'eni', id: NORMAL_PORT_ID, tags: baseTags, parentId: NET_ID, attachedInstanceId: SERVER_ID, isPrimary: false, systemDisk: false, raw: { containerPortKind: null } }],
-        [`eni:${RESERVED_PORT_ID}`, { type: 'eni', id: RESERVED_PORT_ID, tags: { ...baseTags, ContainerReserved: 'true' }, parentId: NET_ID, attachedInstanceId: null, isPrimary: false, systemDisk: false, raw: { containerPortKind: 'reserved' } }],
-        [`eni:${HOTPLUG_PORT_ID}`, { type: 'eni', id: HOTPLUG_PORT_ID, tags: { ...baseTags, ContainerHotplugPort: 'true' }, parentId: NET_ID, attachedInstanceId: CONTAINER_HOST_IDLE_ID, isPrimary: false, systemDisk: false, raw: { containerPortKind: 'hotplug' } }],
-        [`route_table:${ROUTER_IFACE_ID}`, { type: 'route_table', id: ROUTER_IFACE_ID, tags: baseTags, parentId: ROUTER_ID, attachedInstanceId: null, systemDisk: false, raw: { routerId: ROUTER_ID, subnetId: SUBNET_ID } }],
-        [`nat_gateway:${ROUTER_ID}`, { type: 'nat_gateway', id: ROUTER_ID, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: false, raw: {} }],
-        [`vswitch:${SUBNET_ID}`, { type: 'vswitch', id: SUBNET_ID, tags: baseTags, parentId: NET_ID, attachedInstanceId: null, systemDisk: false, raw: {} }],
-        [`vpc:${NET_ID}`, { type: 'vpc', id: NET_ID, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: false, raw: {} }],
-        [`security_group:${SG_ID}`, { type: 'security_group', id: SG_ID, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: false, raw: {} }],
-        [`disk:${VOLUME_ID}`, { type: 'disk', id: VOLUME_ID, tags: baseTags, parentId: null, attachedInstanceId: null, systemDisk: true, raw: {} }],
+        mkObs('dnat_entry', DNAT_ID, { parentId: FIP_ID, raw: { floatingIpId: FIP_ID, portForwardingId: PF_ID, InternalIp: '10.50.0.10' } }),
+        mkObs('eip', FIP_ID, { parentId: ROUTER_ID, attachedInstanceId: NORMAL_PORT_ID }),
+        mkObs('ecs', SERVER_ID),
+        mkObs('eni', NORMAL_PORT_ID, { parentId: NET_ID, attachedInstanceId: SERVER_ID, isPrimary: false, raw: { containerPortKind: null } }),
+        mkObs('eni', RESERVED_PORT_ID, { tags: { ...baseTags, ContainerReserved: 'true' }, parentId: NET_ID, isPrimary: false, raw: { containerPortKind: 'reserved' } }),
+        mkObs('eni', HOTPLUG_PORT_ID, { tags: { ...baseTags, ContainerHotplugPort: 'true' }, parentId: NET_ID, attachedInstanceId: CONTAINER_HOST_IDLE_ID, isPrimary: false, raw: { containerPortKind: 'hotplug' } }),
+        mkObs('route_table', ROUTER_IFACE_ID, { parentId: ROUTER_ID, raw: { routerId: ROUTER_ID, subnetId: SUBNET_ID } }),
+        mkObs('nat_gateway', ROUTER_ID),
+        mkObs('vswitch', SUBNET_ID, { parentId: NET_ID }),
+        mkObs('vpc', NET_ID),
+        mkObs('security_group', SG_ID),
+        mkObs('disk', VOLUME_ID, { systemDisk: true }),
       ]);
       const mutationLog: Array<{ action: string; id: string }> = [];
       const cloud = {
@@ -291,15 +268,17 @@ describe('OpenStack orphan patrol (#17/#18), reverse-order reclaimer, unverified
 
       // Bug 12: OpenStack unverified orphan alerts listed via top-level/evidence/lookup rangeName & auto-resolved without billing reconciliation
       const lookupInst = await prisma.rangeInstance.create({ data: { name: 'Lookup Lab B', cloudProvider: 'openstack', status: 'destroyed' } });
+      const mkUnv = (id: string, type: string, resourceId: string, rangeInstanceId: string, extra: Record<string, unknown> = {}) => ({
+        id, cloudWorkspaceId: SCOPE.cloudWorkspaceId, provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', rangeInstanceId, rangeName: null, type, resourceId, status: 'unverified', reason: 'orphan',
+        evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true }, evidence: { recordedInventory: false }, remainingResources: [{ type, id: resourceId }], firstSeenAt: new Date(), lastSeenAt: new Date(), updatedAt: new Date(), errorSummary: null, jobId: null, ...extra,
+      });
       const unvStore = {
         list: jest.fn().mockResolvedValue([
-          { id: 'u1', cloudWorkspaceId: SCOPE.cloudWorkspaceId, provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', rangeInstanceId: 'inst-gone', rangeName: 'Orphan Top', type: 'ecs', resourceId: 'srv-1', status: 'unverified', reason: 'orphan', evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true }, evidence: { recordedInventory: false, rangeName: 'Orphan Top' }, remainingResources: [{ type: 'ecs', id: 'srv-1' }], firstSeenAt: new Date(), lastSeenAt: new Date(), updatedAt: new Date(), errorSummary: null, jobId: null },
-          { id: 'u2', cloudWorkspaceId: SCOPE.cloudWorkspaceId, provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', rangeInstanceId: 'inst-gone-2', rangeName: null, type: 'disk', resourceId: 'vol-2', status: 'resolved', reason: 'resolved', evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true }, evidence: { recordedInventory: false, rangeName: 'Orphan Evidence' }, remainingResources: [{ type: 'disk', id: 'vol-2' }], firstSeenAt: new Date(), lastSeenAt: new Date(), updatedAt: new Date(), errorSummary: null, jobId: null },
-          { id: 'u3', cloudWorkspaceId: SCOPE.cloudWorkspaceId, provider: 'openstack', accountUid: ACCOUNT_UID, regionId: 'RegionOne', rangeInstanceId: lookupInst.id, rangeName: null, type: 'eip', resourceId: 'fip-3', status: 'unverified', reason: 'orphan', evidenceSummary: { recordedInventory: false, sourceJobIds: [], accountVerified: true }, evidence: { recordedInventory: false }, remainingResources: [{ type: 'eip', id: 'fip-3' }], firstSeenAt: new Date(), lastSeenAt: new Date(), updatedAt: new Date(), errorSummary: null, jobId: null },
+          mkUnv('u1', 'ecs', 'srv-1', 'inst-gone', { rangeName: 'Orphan Top', evidence: { recordedInventory: false, rangeName: 'Orphan Top' } }),
+          mkUnv('u2', 'disk', 'vol-2', 'inst-gone-2', { status: 'resolved', reason: 'resolved', evidence: { recordedInventory: false, rangeName: 'Orphan Evidence' } }),
+          mkUnv('u3', 'eip', 'fip-3', lookupInst.id),
         ]),
-        resolve: jest.fn().mockResolvedValue(undefined),
-        observe: jest.fn(),
-        failed: jest.fn(),
+        resolve: jest.fn().mockResolvedValue(undefined), observe: jest.fn(), failed: jest.fn(),
       };
       const unvSvc = new ResourceAlertsService(prisma, {} as never, unvStore as never, {} as never);
       const unvList = await unvSvc.list(ADMIN_USER);

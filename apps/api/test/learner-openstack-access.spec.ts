@@ -6,27 +6,22 @@ import type { RangeInstanceNodeActionsService } from '../src/admin/range-instanc
 import type { AuthenticatedPlatformRequest } from '../src/auth/request-auth-context';
 import { internallyAuthorizedRoute } from '../src/authorization/api-permissions';
 import { ContainerExecTerminalService } from '../src/container-runtime/container-exec-terminal.service';
-import type {
-  ContainerHostPoolPersistenceService,
-  PersistedContainerHostLease,
-} from '../src/container-runtime/container-host-pool-persistence.service';
+import type { ContainerHostPoolPersistenceService, PersistedContainerHostLease } from '../src/container-runtime/container-host-pool-persistence.service';
 import type { ContainerHostPoolService } from '../src/container-runtime/container-host-pool.service';
-import {
-  CONTAINER_PROXY_COOKIE_NAME,
-  ContainerProxyAuthService,
-} from '../src/container-runtime/container-proxy-auth.service';
+import { CONTAINER_PROXY_COOKIE_NAME, ContainerProxyAuthService } from '../src/container-runtime/container-proxy-auth.service';
 import type { PrismaService } from '../src/database/prisma.service';
 import { LearnerInstanceAccessController } from '../src/teaching/learner-instances.controller';
 import { LearnerRangeNodePowerService } from '../src/teaching/learner-range-node-power.service';
 import type { TeachingClassService } from '../src/teaching/teaching-class.service';
 import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
-import {
-  checkedVisibleNodes,
-  frozenTeachingTemplate,
-  requireTeachingTemplateSource,
-  teacherTemplate,
-} from '../src/teaching/teaching-template-source';
+import { checkedVisibleNodes, frozenTeachingTemplate, requireTeachingTemplateSource, teacherTemplate } from '../src/teaching/teaching-template-source';
 import { rangeLaunchConfiguration } from '../src/teaching/learner-environment-state';
+import { makeContainerLeaseRecord as makeContainerLease } from './support/docker-harness';
+
+const OS_EXEC_CTX = { cloudAccountContextId: 'ctx-os-1', cloudAccountUid: 'openstack:proj-1', regionId: 'RegionOne' };
+const expect403 = async (calls: Array<() => Promise<unknown>>) => {
+  for (const call of calls) await expect(call()).rejects.toMatchObject({ status: 403 });
+};
 
 const makeRequest = (userId: string, workspaceId: string | null = 'ws-os-1', headerWorkspace?: string): AuthenticatedPlatformRequest => {
   const user = { id: userId, username: `learner-${userId}`, role: 'user', cloudWorkspaceId: workspaceId, isPlatformManager: false, selectedCloudWorkspaceId: workspaceId };
@@ -44,9 +39,9 @@ const makeOpenStackInstanceRow = (overrides: Record<string, unknown> = {}) => {
     id: 'inst-os-1', name: 'os-single-vm', status: 'running', cloudWorkspaceId: 'ws-os-1', cloudProvider: 'openstack',
     ownerUserId: 'learner-1', creatorUserId: 'learner-1', rebuildOrigin: null, teachingPaperItemId: 'paper-item-1',
     instanceMode: 'single', singleInstanceBatchId: null, powerControl: null, lastJob: null,
-    singleInstanceConfig: { hostKey: 'vm1', cloudAccountContextId: 'ctx-os-1', cloudAccountUid: 'openstack:proj-1', regionId: 'RegionOne' },
+    singleInstanceConfig: { hostKey: 'vm1', ...OS_EXEC_CTX },
     accessEntry: { hostRole: 'vm1', publicIp: '10.37.129.120' },
-    resourceSummary: { mode: 'opentofu', hostIds: { vm1: 'nova-srv-1' }, executionContext: { cloudAccountContextId: 'ctx-os-1', cloudAccountUid: 'openstack:proj-1', regionId: 'RegionOne' } },
+    resourceSummary: { mode: 'opentofu', hostIds: { vm1: 'nova-srv-1' }, executionContext: OS_EXEC_CTX },
     updatedAt: new Date('2026-12-14T10:00:00.000Z'), expiresAt: future, teachingAttemptId: 'attempt-1',
     teachingAttempt: {
       number: 1, id: 'attempt-1', userId: 'learner-1', state: 'in_progress', startedAt: past, deadline: future, environmentCloseRequestedAt: null,
@@ -64,15 +59,6 @@ const makeOpenStackInstanceRow = (overrides: Record<string, unknown> = {}) => {
     ...overrides,
   };
 };
-
-const makeContainerLease = (overrides: Partial<PersistedContainerHostLease> = {}): PersistedContainerHostLease => ({
-  id: 'lease-1', cloudWorkspaceId: 'ws-os-1', hostPoolNodeId: 'pool-node-1', hostKey: 'chost-1',
-  leaseKind: 'single_isolated', instanceId: 'inst-ctr-1', ownerUserId: 'learner-1', status: 'active', reservedPortIds: [],
-  deploymentDetails: { containerId: 'docker-ctr-abc123', nodeKey: 'web-ctr' },
-  externalAccess: { mode: 'http_proxy', upstreamUrl: 'http://10.37.129.110:18080' },
-  billingStartAt: new Date(), billingEndAt: null, releasedAt: null, createdAt: new Date(), updatedAt: new Date(),
-  ...overrides,
-});
 
 const makePortMappingsMock = (publicHost: string, resourceId: string, mappings: unknown[]) => ({
   resolveWorkspaceAccessConfig: jest.fn().mockResolvedValue({
@@ -121,68 +107,69 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
   }
 
   it('allows owner VNC, container proxy cookie, and exec-token while blocking non-owners, hidden nodes, non-running & cross-workspace requests', async () => {
-    // Single VM VNC
+    const req1 = makeRequest('learner-1');
     const single = buildHarness({ row: makeOpenStackInstanceRow() });
-    expect(await single.controller.openSingleVnc(makeRequest('learner-1'), 'inst-os-1')).toEqual({
+    expect(await single.controller.openSingleVnc(req1, 'inst-os-1')).toEqual({
       status: 'accepted', action: 'open-vnc', vncUrl: 'https://localhost:8443/vnc-proxy/vnc_auto.html?token=tok1', webTerminalUrl: 'https://localhost:8443/vnc-proxy/vnc_auto.html?token=tok1',
     });
-    await expect(single.controller.openSingleVnc(makeRequest('learner-2'), 'inst-os-1')).rejects.toMatchObject({ status: 403 });
-    await expect(single.controller.openSingleVnc(makeRequest('learner-1', 'ws-os-1', 'ws-other'), 'inst-os-1')).rejects.toMatchObject({ status: 403 });
+    await expect403([
+      () => single.controller.openSingleVnc(makeRequest('learner-2'), 'inst-os-1'),
+      () => single.controller.openSingleVnc(makeRequest('learner-1', 'ws-os-1', 'ws-other'), 'inst-os-1'),
+    ]);
     expect(single.openVerifiedClassVnc).toHaveBeenCalledTimes(1);
-
-    await expect(buildHarness({ row: makeOpenStackInstanceRow({ status: 'creating' }) }).controller.openSingleVnc(makeRequest('learner-1'), 'inst-os-1')).rejects.toMatchObject({ status: 409 });
+    await expect(buildHarness({ row: makeOpenStackInstanceRow({ status: 'creating' }) }).controller.openSingleVnc(req1, 'inst-os-1')).rejects.toMatchObject({ status: 409 });
 
     // Range node VNC visibility
     const range = buildHarness({
-      row: makeOpenStackInstanceRow({ id: 'range-os-1', instanceMode: 'range', resourceSummary: { mode: 'opentofu', hostIds: { vm_pub: 'nova-pub', vm_hidden: 'nova-hidden' }, executionContext: { cloudAccountContextId: 'ctx-os-1', cloudAccountUid: 'openstack:proj-1', regionId: 'RegionOne' } } }),
+      row: makeOpenStackInstanceRow({ id: 'range-os-1', instanceMode: 'range', resourceSummary: { mode: 'opentofu', hostIds: { vm_pub: 'nova-pub', vm_hidden: 'nova-hidden' }, executionContext: OS_EXEC_CTX } }),
       visibleNodes: [{ key: 'vm_pub', ports: [22] }],
     });
-    expect((await range.controller.openNodeVnc(makeRequest('learner-1'), 'range-os-1', 'vm_pub')).vncUrl).toContain('/vnc-proxy/');
+    expect((await range.controller.openNodeVnc(req1, 'range-os-1', 'vm_pub')).vncUrl).toContain('/vnc-proxy/');
     expect(range.openVerifiedClassVnc).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'range-os-1', nodeId: 'vm_pub', hostId: 'nova-pub' }));
-    await expect(range.controller.openNodeVnc(makeRequest('learner-1'), 'range-os-1', 'vm_hidden')).rejects.toMatchObject({ status: 403 });
-    await expect(range.controller.openNodeVnc(makeRequest('learner-other'), 'range-os-1', 'vm_pub')).rejects.toMatchObject({ status: 403 });
+    await expect403([
+      () => range.controller.openNodeVnc(req1, 'range-os-1', 'vm_hidden'),
+      () => range.controller.openNodeVnc(makeRequest('learner-other'), 'range-os-1', 'vm_pub'),
+    ]);
 
     // Container proxy cookie + exec token
     const ctr = buildHarness({ row: makeOpenStackInstanceRow({ id: 'inst-ctr-1' }), lease: makeContainerLease() });
     const res = noopRes();
-    expect(await ctr.controller.issueContainerProxySession(makeRequest('learner-1'), 'inst-ctr-1', 'https', res)).toMatchObject({ ok: true, proxyPath: '/container-proxy/inst-ctr-1/' });
+    expect(await ctr.controller.issueContainerProxySession(req1, 'inst-ctr-1', 'https', res)).toMatchObject({ ok: true, proxyPath: '/container-proxy/inst-ctr-1/' });
     const cookie = (res.setHeader as jest.Mock).mock.calls[0][1] as string;
-    expect(cookie).toContain(`${CONTAINER_PROXY_COOKIE_NAME}=`);
-    expect(cookie).toContain('HttpOnly');
-    expect(cookie).toContain('Path=/container-proxy/inst-ctr-1');
-    expect(cookie).toContain('Secure');
+    for (const part of [`${CONTAINER_PROXY_COOKIE_NAME}=`, 'HttpOnly', 'Path=/container-proxy/inst-ctr-1', 'Secure']) expect(cookie).toContain(part);
     const otherRes = noopRes();
-    await expect(ctr.controller.issueContainerProxySession(makeRequest('learner-2'), 'inst-ctr-1', 'https', otherRes)).rejects.toMatchObject({ status: 403 });
+    await expect403([() => ctr.controller.issueContainerProxySession(makeRequest('learner-2'), 'inst-ctr-1', 'https', otherRes)]);
     expect(otherRes.setHeader).not.toHaveBeenCalled();
 
-    const tok = await ctr.controller.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {});
+    const tok = await ctr.controller.issueContainerExecToken(req1, 'inst-ctr-1', {});
     expect(tok.wsPath).toBe('/ws/openstack/containers/inst-ctr-1/exec');
     expect(execTerminal.inspectTokenUnconsumed(tok.token)).toMatchObject({ userId: 'learner-1', workspaceId: 'ws-os-1', instanceId: 'inst-ctr-1', hostKey: 'chost-1', containerId: 'docker-ctr-abc123' });
-    await expect(ctr.controller.issueContainerExecToken(makeRequest('learner-2'), 'inst-ctr-1', {})).rejects.toMatchObject({ status: 403 });
+    await expect403([() => ctr.controller.issueContainerExecToken(makeRequest('learner-2'), 'inst-ctr-1', {})]);
   });
 
   it('rejects non-teaching instances, missing rows, closed attempts, null-workspace users, and hidden hybrid container nodes (P1-1 & P2-2)', async () => {
+    const req1 = makeRequest('learner-1'), reqNull = makeRequest('learner-1', null);
     const nonTeach = { teachingAttemptId: null, teachingAttempt: null };
-    await expect(buildHarness({ row: makeOpenStackInstanceRow(nonTeach) }).controller.openSingleVnc(makeRequest('learner-1'), 'inst-os-1')).rejects.toMatchObject({ status: 403 });
-    await expect(buildHarness({ row: makeOpenStackInstanceRow({ id: 'range-nt', instanceMode: 'range', ...nonTeach }) }).controller.openNodeVnc(makeRequest('learner-1'), 'range-nt', 'vm1')).rejects.toMatchObject({ status: 403 });
     const ntCtr = buildHarness({ row: makeOpenStackInstanceRow({ id: 'inst-ctr-1', ...nonTeach }), lease: makeContainerLease() });
-    await expect(ntCtr.controller.issueContainerProxySession(makeRequest('learner-1'), 'inst-ctr-1', 'https', noopRes())).rejects.toMatchObject({ status: 403 });
-    await expect(ntCtr.controller.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {})).rejects.toMatchObject({ status: 403 });
-    await expect(buildHarness({ row: null, lease: makeContainerLease() }).controller.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {})).rejects.toMatchObject({ status: 403 });
-
     const baseRow = makeOpenStackInstanceRow({ id: 'inst-ctr-1' });
     const closed = buildHarness({ row: { ...baseRow, teachingAttempt: { ...(baseRow.teachingAttempt as object), environmentCloseRequestedAt: new Date() } }, lease: makeContainerLease() });
-    await expect(closed.controller.openSingleVnc(makeRequest('learner-1'), 'inst-ctr-1')).rejects.toMatchObject({ status: 403 });
-    await expect(closed.controller.issueContainerExecToken(makeRequest('learner-1'), 'inst-ctr-1', {})).rejects.toMatchObject({ status: 403 });
-
     const valid = buildHarness({ row: baseRow, lease: makeContainerLease() });
-    await expect(valid.controller.openSingleVnc(makeRequest('learner-1', null), 'inst-ctr-1')).rejects.toMatchObject({ status: 403 });
-    await expect(valid.controller.issueContainerExecToken(makeRequest('learner-1', null), 'inst-ctr-1', {})).rejects.toMatchObject({ status: 403 });
-    await expect(valid.controller.issueContainerProxySession(makeRequest('learner-1', null), 'inst-ctr-1', 'https', noopRes())).rejects.toMatchObject({ status: 403 });
+    await expect403([
+      () => buildHarness({ row: makeOpenStackInstanceRow(nonTeach) }).controller.openSingleVnc(req1, 'inst-os-1'),
+      () => buildHarness({ row: makeOpenStackInstanceRow({ id: 'range-nt', instanceMode: 'range', ...nonTeach }) }).controller.openNodeVnc(req1, 'range-nt', 'vm1'),
+      () => ntCtr.controller.issueContainerProxySession(req1, 'inst-ctr-1', 'https', noopRes()),
+      () => ntCtr.controller.issueContainerExecToken(req1, 'inst-ctr-1', {}),
+      () => buildHarness({ row: null, lease: makeContainerLease() }).controller.issueContainerExecToken(req1, 'inst-ctr-1', {}),
+      () => closed.controller.openSingleVnc(req1, 'inst-ctr-1'),
+      () => closed.controller.issueContainerExecToken(req1, 'inst-ctr-1', {}),
+      () => valid.controller.openSingleVnc(reqNull, 'inst-ctr-1'),
+      () => valid.controller.issueContainerExecToken(reqNull, 'inst-ctr-1', {}),
+      () => valid.controller.issueContainerProxySession(reqNull, 'inst-ctr-1', 'https', noopRes()),
+    ]);
 
     // Hybrid visibleNodes enforcement
     const hybrid = buildHarness({
-      row: makeOpenStackInstanceRow({ id: 'range-hybrid-1', instanceMode: 'range', resourceSummary: { mode: 'opentofu', hostIds: { vm_pub: 'nova-pub' }, executionContext: { cloudAccountContextId: 'ctx-os-1', cloudAccountUid: 'openstack:proj-1', regionId: 'RegionOne' } } }),
+      row: makeOpenStackInstanceRow({ id: 'range-hybrid-1', instanceMode: 'range', resourceSummary: { mode: 'opentofu', hostIds: { vm_pub: 'nova-pub' }, executionContext: OS_EXEC_CTX } }),
       lease: makeContainerLease({
         instanceId: 'range-hybrid-1', leaseKind: 'range_exclusive',
         deploymentDetails: { deployments: [{ nodeKey: 'ctr_pub', containerId: 'docker-ctr-pub', status: 'running' }, { nodeKey: 'ctr_hidden', containerId: 'docker-ctr-hidden', status: 'running' }] },
@@ -190,9 +177,11 @@ describe('Learner OpenStack VNC & Container Access Routes', () => {
       }),
       visibleNodes: [{ key: 'vm_pub', ports: [22] }, { key: 'ctr_pub', ports: [80] }],
     });
-    expect((await hybrid.controller.issueContainerExecToken(makeRequest('learner-1'), 'range-hybrid-1', { nodeKey: 'ctr_pub' })).wsPath).toBe('/ws/openstack/containers/range-hybrid-1/exec');
-    await expect(hybrid.controller.issueContainerExecToken(makeRequest('learner-1'), 'range-hybrid-1', { nodeKey: 'ctr_hidden' })).rejects.toMatchObject({ status: 403 });
-    await expect(hybrid.controller.issueContainerProxySession(makeRequest('learner-1'), 'range-hybrid-1', 'https', noopRes())).rejects.toMatchObject({ status: 403 });
+    expect((await hybrid.controller.issueContainerExecToken(req1, 'range-hybrid-1', { nodeKey: 'ctr_pub' })).wsPath).toBe('/ws/openstack/containers/range-hybrid-1/exec');
+    await expect403([
+      () => hybrid.controller.issueContainerExecToken(req1, 'range-hybrid-1', { nodeKey: 'ctr_hidden' }),
+      () => hybrid.controller.issueContainerProxySession(req1, 'range-hybrid-1', 'https', noopRes()),
+    ]);
   });
 
   it('includes kind=container nodes in teaching-template-source and hybrid getLearnerView (P2-2)', async () => {

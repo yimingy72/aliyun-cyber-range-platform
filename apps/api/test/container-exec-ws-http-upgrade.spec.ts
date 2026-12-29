@@ -13,29 +13,26 @@ import { apiPermissionRule } from '../src/authorization/api-permissions';
 import { configureApp } from '../src/bootstrap/configure-app';
 import { ensureSelectiveHttpUpgradePolicy, isWebSocketUpgradeRequest } from '../src/bootstrap/http-upgrade-policy';
 import {
-  ContainerExecTerminalService,
-  ContainerExecWsGateway,
-  ContainerHostBootstrapController,
-  ContainerHostPoolPersistenceService,
-  ContainerHostPoolService,
-  ContainerProxyAuthService,
-  CONTAINER_PROXY_COOKIE_NAME,
-  ContainerRuntimeController,
-  HostBootstrapTokenService,
-  VNC_PROXY_COOKIE_NAME,
-  VncProxyAuthService,
-  createRfc6455Transport,
-  isContainerExecWebSocketUpgradeRequest,
-  normalizeBareContainerUpstream,
+  ContainerExecTerminalService, ContainerExecWsGateway, ContainerHostBootstrapController, ContainerHostPoolPersistenceService,
+  ContainerHostPoolService, ContainerProxyAuthService, CONTAINER_PROXY_COOKIE_NAME, ContainerRuntimeController,
+  HostBootstrapTokenService, VNC_PROXY_COOKIE_NAME, VncProxyAuthService, createRfc6455Transport,
+  isContainerExecWebSocketUpgradeRequest, normalizeBareContainerUpstream,
 } from '../src/container-runtime';
 import { PrismaService } from '../src/database/prisma.service';
 import { scopePrismaQuery } from '../src/database/prisma-workspace-scope';
 import { LearnerAuthController } from '../src/identity/learner-auth.controller';
 import { LearnerAuthService } from '../src/identity/learner-auth.service';
-import { FakeSocket } from './support/docker-harness';
+import { saveEnv } from './support/aliyun-harness';
+import { FakeSocket, WS_KEY, WS_MAGIC_GUID } from './support/docker-harness';
 
-const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const WS_KEY = 'dGhlIHNhbXBsZSBub25jZQ==';
+const runUpgrade = async (gw: ContainerExecWsGateway, url: string, headers: Record<string, string> = {}) => {
+  const sock = new FakeSocket();
+  await gw.handleUpgrade({ url, headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, ...headers } } as any, sock as unknown as Duplex);
+  return sock;
+};
+const mkBootCtrl = (proxyAuth: ContainerProxyAuthService, persist: any, prisma: any, oidc?: any, userRes?: any, vncAuth?: any, access?: any) =>
+  new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, persist, prisma, oidc, userRes, vncAuth, access);
+
 interface RawHttpResponse { statusCode: number; headers: Record<string, string>; body: string; }
 
 function parseHttp(raw: string, eof = false): RawHttpResponse | null {
@@ -218,25 +215,20 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
 
     // Origin, wrong owner, subprotocol + replay
     const f1 = makeExecFixture();
-    const s1 = new FakeSocket();
-    await f1.gateway.handleUpgrade({ url: `/ws/openstack/containers/inst-1/exec?token=${f1.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' }).token}`, headers: { host: 'range.example.com', origin: 'https://evil.attacker.tld', 'sec-websocket-key': WS_KEY } } as any, s1 as unknown as Duplex);
+    const s1 = await runUpgrade(f1.gateway, `/ws/openstack/containers/inst-1/exec?token=${f1.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' }).token}`, { origin: 'https://evil.attacker.tld' });
     expect(s1.writtenText()).toContain('HTTP/1.1 403 Forbidden');
     expect(s1.writtenText()).not.toContain('101 Switching Protocols');
 
     const f2 = makeExecFixture({ ownerUserId: 'user-b' });
-    const s2 = new FakeSocket();
-    await f2.gateway.handleUpgrade({ url: `/ws/openstack/containers/inst-1/exec?token=${f2.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' }).token}`, headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY } } as any, s2 as unknown as Duplex);
+    const s2 = await runUpgrade(f2.gateway, `/ws/openstack/containers/inst-1/exec?token=${f2.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' }).token}`);
     expect(s2.writtenText()).toContain('HTTP/1.1 403 Forbidden');
 
     const f3 = makeExecFixture({}, true);
     const proto = `cexec-token.${f3.execTerminal.issueExecToken({ userId: 'user-a', workspaceId: 'ws-1', instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-123' }).token}`;
-    const s3 = new FakeSocket();
-    await f3.gateway.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, 'sec-websocket-protocol': proto } } as any, s3 as unknown as Duplex);
+    const s3 = await runUpgrade(f3.gateway, '/ws/openstack/containers/inst-1/exec', { 'sec-websocket-protocol': proto });
     expect(s3.writtenText()).toContain('HTTP/1.1 101 Switching Protocols');
     expect(s3.writtenText()).toContain(`Sec-WebSocket-Protocol: ${proto}`);
-    const sReplay = new FakeSocket();
-    await f3.gateway.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, 'sec-websocket-protocol': proto } } as any, sReplay as unknown as Duplex);
-    expect(sReplay.writtenText()).toContain('HTTP/1.1 401 Unauthorized');
+    expect((await runUpgrade(f3.gateway, '/ws/openstack/containers/inst-1/exec', { 'sec-websocket-protocol': proto })).writtenText()).toContain('HTTP/1.1 401 Unauthorized');
 
     // RFC6455 unmasked close 1002 + fragmented text frame reassembly
     const sUnmasked = new FakeSocket();
@@ -279,7 +271,7 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
     });
     observedScopes.length = 0;
     const authHeaders: Record<string, string> = {};
-    const verified = await new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, persist as any, prisma as any).verifyContainerProxyAuth('/container-proxy/ctr-web-1/static/app.js', setCookie.split(';')[0]!, undefined, undefined, { setHeader: (k: string, v: string) => { authHeaders[k] = v; } } as any);
+    const verified = await mkBootCtrl(proxyAuth, persist, prisma).verifyContainerProxyAuth('/container-proxy/ctr-web-1/static/app.js', setCookie.split(';')[0]!, undefined, undefined, { setHeader: (k: string, v: string) => { authHeaders[k] = v; } } as any);
     expect(verified.authorized).toBe(true);
     expect(authHeaders['X-Container-Upstream']).toBe('10.88.0.12:31001');
     expect(observedScopes.every((s) => s && typeof s === 'object' && (s as any).system === true)).toBe(true);
@@ -287,14 +279,12 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
     const dc = { createExec: jest.fn(async () => ({ id: 'exec-h2' })), startExecStream: jest.fn(async () => ({ write: jest.fn(), resize: jest.fn(), close: jest.fn(), onData: jest.fn(), onClose: jest.fn() })) };
     const term = new ContainerExecTerminalService({ tokenSecret: 'e'.repeat(40) }, { resolveDockerClient: async () => dc as any });
     const gw = new ContainerExecWsGateway(term, { getDockerClientForHost: jest.fn(() => dc), getSingleDeployment: jest.fn(), listRangeDeployments: jest.fn(() => []) } as any, undefined, persist as any, prisma as any);
-    const sock = new FakeSocket();
-    await gw.handleUpgrade({ url: '/ws/openstack/containers/ctr-web-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, 'sec-websocket-protocol': `cexec-token.${term.issueExecToken({ userId: USER_A.id, workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'ctr-web-1', hostKey: 'host-2', containerId: 'cid-host2' }).token}` } } as any, sock as unknown as Duplex);
+    const sock = await runUpgrade(gw, '/ws/openstack/containers/ctr-web-1/exec', { 'sec-websocket-protocol': `cexec-token.${term.issueExecToken({ userId: USER_A.id, workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'ctr-web-1', hostKey: 'host-2', containerId: 'cid-host2' }).token}` });
     expect(sock.writtenText()).toContain('HTTP/1.1 101 Switching Protocols');
     expect(persist.findActiveLeaseByInstanceId).toHaveBeenCalledWith(OS_SCOPE.cloudWorkspaceId, 'ctr-web-1', 'host-2');
 
     // Malformed percent-encoding & unhandled upgrade error -> 400 Bad Request
-    const badPct = new FakeSocket();
-    await gw.handleUpgrade({ url: '/ws/openstack/containers/%E0%A4%A/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com' } } as any, badPct as unknown as Duplex);
+    const badPct = await runUpgrade(gw, '/ws/openstack/containers/%E0%A4%A/exec');
     expect(badPct.writtenText()).toContain('HTTP/1.1 400 Bad Request');
     expect(badPct.destroyed).toBe(true);
 
@@ -321,18 +311,15 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
     };
     const term = new ContainerExecTerminalService({ tokenSecret: 's'.repeat(40) }, { resolveDockerClient: async () => ({}) as any });
     const disGw = new ContainerExecWsGateway(term, { getDockerClientForHost: jest.fn(), getSingleDeployment: jest.fn(), listRangeDeployments: jest.fn(() => []) } as any, undefined, { findActiveLeaseByInstanceId: jest.fn(async () => leaseStub) } as any, disPrisma as any);
-    const disSock = new FakeSocket();
-    await disGw.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, 'sec-websocket-protocol': `cexec-token.${term.issueExecToken({ userId: 'disabled-owner', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-1' }).token}` } } as any, disSock as unknown as Duplex);
-    expect(disSock.writtenText()).toContain('HTTP/1.1 403 Forbidden');
+    expect((await runUpgrade(disGw, '/ws/openstack/containers/inst-1/exec', { 'sec-websocket-protocol': `cexec-token.${term.issueExecToken({ userId: 'disabled-owner', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-1' }).token}` })).writtenText()).toContain('HTTP/1.1 403 Forbidden');
 
     const vncAuth = new VncProxyAuthService(disPrisma as any, 'v'.repeat(64));
-    const disBoot = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, { findActiveLeaseByInstanceId: jest.fn(async () => leaseStub) } as any, disPrisma as any, undefined, undefined, vncAuth);
+    const disBoot = mkBootCtrl(proxyAuth, { findActiveLeaseByInstanceId: jest.fn(async () => leaseStub) }, disPrisma, undefined, undefined, vncAuth);
     await expect(disBoot.verifyContainerProxyAuth('/container-proxy/inst-1/index.html', `cr_cproxy=${proxyAuth.issueProxyCookieToken({ userId: 'disabled-owner', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'inst-1' }).token}`, undefined, undefined, { setHeader: jest.fn() } as any)).rejects.toThrow(ForbiddenException);
     await expect(disBoot.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${vncAuth.issueVncProxyToken({ userId: 'disabled-owner', workspaceId: OS_SCOPE.cloudWorkspaceId, upstreamUrl: 'http://10.211.55.50:6080' }).token}`, undefined, { setHeader: jest.fn() } as any)).rejects.toThrow(ForbiddenException);
 
     // RBAC enforce mode + VNC static fallback fail-closed
-    const prevRbac = process.env.PLATFORM_RBAC_MODE;
-    const prevUp = process.env.OPENSTACK_NOVNC_UPSTREAM;
+    const restoreEnv = saveEnv('PLATFORM_RBAC_MODE', 'OPENSTACK_NOVNC_UPSTREAM');
     process.env.PLATFORM_RBAC_MODE = 'enforce';
     process.env.OPENSTACK_NOVNC_UPSTREAM = 'host.docker.internal:6080';
     try {
@@ -340,7 +327,7 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
       const accessMock = { platformAdmin: jest.fn(async (a: { id: string }) => a.id === 'new-rbac-admin') };
       const persistRbac = { findActiveLeaseByInstanceId: jest.fn(async () => ({ ...leaseStub, ownerUserId: 'other-user' })), findActiveLeaseByInstanceIdAnyWorkspace: jest.fn(async () => ({ ...leaseStub, ownerUserId: 'other-user' })) };
       const rbacPrisma = { platformUser: { findUnique: jest.fn(async ({ where }: any) => ({ id: where.id, role: where.id === 'demoted-admin' ? 'admin' : 'user', isPlatformManager: where.id === 'demoted-admin', status: 'active', accountDeletedAt: null, accessBlockReasons: [] })) } };
-      const rbacCtrl = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, persistRbac as any, rbacPrisma as any, { verifyAccessToken: jest.fn(async () => ({ issuer: 'https://id.test', subject: 'sub-1' })) } as any, { resolve: resolveSpy } as any, undefined, accessMock as any);
+      const rbacCtrl = mkBootCtrl(proxyAuth, persistRbac, rbacPrisma, { verifyAccessToken: jest.fn(async () => ({ issuer: 'https://id.test', subject: 'sub-1' })) }, { resolve: resolveSpy }, undefined, accessMock);
       await expect(rbacCtrl.verifyContainerProxyAuth('/container-proxy/inst-1/', undefined, 'Bearer test-jwt-bearer', undefined, { setHeader: jest.fn() } as any)).rejects.toThrow(ForbiddenException);
       expect(resolveSpy).toHaveBeenCalledWith({ issuer: 'https://id.test', subject: 'sub-1' }, 'test-jwt-bearer');
       expect(persistRbac.findActiveLeaseByInstanceIdAnyWorkspace).not.toHaveBeenCalled();
@@ -348,13 +335,8 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
 
       const rbacTerm = new ContainerExecTerminalService({ tokenSecret: 'e'.repeat(40) }, { resolveDockerClient: async () => ({ createExec: async () => ({ id: 'e1' }), startExecStream: async () => ({ stream: new EventEmitter(), write: () => true, close: () => {} }) }) as any });
       const rbacGw = new ContainerExecWsGateway(rbacTerm, { getDockerClientForHost: jest.fn(), getSingleDeployment: jest.fn(), listRangeDeployments: jest.fn(() => []) } as any, undefined, persistRbac as any, rbacPrisma as any, accessMock as any);
-      const wsSock = new FakeSocket();
-      await rbacGw.handleUpgrade({ url: '/ws/openstack/containers/inst-1/exec', headers: { host: 'range.example.com', origin: 'https://range.example.com', 'sec-websocket-key': WS_KEY, 'sec-websocket-protocol': `cexec-token.${rbacTerm.issueExecToken({ userId: 'new-rbac-admin', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-1' }).token}` } } as any, wsSock as unknown as Duplex);
-      expect(wsSock.writtenText()).toContain('101 Switching Protocols');
-    } finally {
-      if (prevRbac === undefined) delete process.env.PLATFORM_RBAC_MODE; else process.env.PLATFORM_RBAC_MODE = prevRbac;
-      if (prevUp === undefined) delete process.env.OPENSTACK_NOVNC_UPSTREAM; else process.env.OPENSTACK_NOVNC_UPSTREAM = prevUp;
-    }
+      expect((await runUpgrade(rbacGw, '/ws/openstack/containers/inst-1/exec', { 'sec-websocket-protocol': `cexec-token.${rbacTerm.issueExecToken({ userId: 'new-rbac-admin', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'inst-1', hostKey: 'host-1', containerId: 'ctr-1' }).token}` })).writtenText()).toContain('101 Switching Protocols');
+    } finally { restoreEnv(); }
 
     // Submitted attempt VNC block, teaching Bearer/queryNodeKey bypass block, and multi-host nodeKey selection
     const fut = new Date(Date.now() + 60_000);
@@ -364,7 +346,7 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
     };
     const subVncAuth = new VncProxyAuthService(subPrisma as any, 'v'.repeat(64));
     const hiddenLease = { id: 'lease-h', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-1', leaseKind: 'range_hybrid', instanceId: 'range-iso-1', ownerUserId: 'learner-1', status: 'active', externalAccess: { mode: 'http_proxy', nodeKey: 'hidden-flag', upstreamUrl: 'http://10.90.0.10:30012' }, deploymentDetails: { deployments: [{ nodeKey: 'web', containerId: 'ctr-web' }, { nodeKey: 'hidden-flag', containerId: 'ctr-flag', externalAccess: { mode: 'http_proxy', nodeKey: 'hidden-flag', upstreamUrl: 'http://10.90.0.10:30012' } }], nodeExternalAccess: { 'hidden-flag': { mode: 'http_proxy', nodeKey: 'hidden-flag', upstreamUrl: 'http://10.90.0.10:30012' } } } };
-    const teachCtrl = new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, { listLeases: jest.fn(async () => [hiddenLease]), findActiveLeaseByInstanceId: jest.fn(async () => hiddenLease) } as any, subPrisma as any, { verifyAccessToken: jest.fn(async () => ({ issuer: 'iss', subject: 'sub-1', authorizedParty: 'cyber-range' })) } as any, { resolve: jest.fn(async () => ({ id: 'learner-1', role: 'user', isPlatformManager: false, cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId })) } as any, subVncAuth);
+    const teachCtrl = mkBootCtrl(proxyAuth, { listLeases: jest.fn(async () => [hiddenLease]), findActiveLeaseByInstanceId: jest.fn(async () => hiddenLease) }, subPrisma, { verifyAccessToken: jest.fn(async () => ({ issuer: 'iss', subject: 'sub-1', authorizedParty: 'cyber-range' })) }, { resolve: jest.fn(async () => ({ id: 'learner-1', role: 'user', isPlatformManager: false, cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId })) }, subVncAuth);
     await expect(teachCtrl.verifyVncProxyAuth('/vnc-proxy/vnc_auto.html', `${VNC_PROXY_COOKIE_NAME}=${subVncAuth.issueVncProxyToken({ userId: 'learner-1', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'range-submitted', upstreamUrl: 'http://10.211.55.50:6080', ttlSeconds: 30 }).token}`, undefined, { setHeader: jest.fn() } as any)).rejects.toThrow(ForbiddenException);
     await expect(teachCtrl.verifyContainerProxyAuth('/container-proxy/range-iso-1/', undefined, 'Bearer valid-learner-jwt', undefined, { setHeader: jest.fn() } as any, 'hidden-flag')).rejects.toThrow(ForbiddenException);
     await expect(teachCtrl.verifyContainerProxyAuth('/container-proxy/range-iso-1/', `${CONTAINER_PROXY_COOKIE_NAME}=${proxyAuth.issueProxyCookieToken({ userId: 'learner-1', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'range-iso-1', nodeKey: 'web', ttlSeconds: 60 }).token}`, undefined, undefined, { setHeader: jest.fn() } as any, 'hidden-flag')).rejects.toThrow(ForbiddenException);
@@ -372,7 +354,7 @@ describe('Selective HTTP upgrade policy, ContainerExecWsGateway & forward-auth s
     const h1 = { id: 'l1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-1', leaseKind: 'range_hybrid', instanceId: 'range-multi-1', ownerUserId: 'learner-1', status: 'active', externalAccess: {}, deploymentDetails: { nodeExternalAccess: { 'node-a': { mode: 'http_proxy', nodeKey: 'node-a', upstreamUrl: 'http://10.90.0.11:30011' } }, deployments: [{ nodeKey: 'node-a', containerId: 'ctr-a' }] } };
     const h2 = { id: 'l2', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-2', leaseKind: 'range_hybrid', instanceId: 'range-multi-1', ownerUserId: 'learner-1', status: 'active', externalAccess: {}, deploymentDetails: { nodeExternalAccess: { 'node-b': { mode: 'http_proxy', nodeKey: 'node-b', upstreamUrl: 'http://10.90.0.12:30012' } }, deployments: [{ nodeKey: 'node-b', containerId: 'ctr-b' }] } };
     const multiHeaders: Record<string, string> = {};
-    const multiRes = await new ContainerHostBootstrapController(new HostBootstrapTokenService({ tokenSecret: 'b'.repeat(40) }), proxyAuth, { listLeases: jest.fn(async () => [h2, h1]), findActiveLeaseByInstanceId: jest.fn(async () => h2) } as any, subPrisma as any)
+    const multiRes = await mkBootCtrl(proxyAuth, { listLeases: jest.fn(async () => [h2, h1]), findActiveLeaseByInstanceId: jest.fn(async () => h2) }, subPrisma)
       .verifyContainerProxyAuth('/container-proxy/range-multi-1/', `${CONTAINER_PROXY_COOKIE_NAME}=${proxyAuth.issueProxyCookieToken({ userId: 'learner-1', workspaceId: OS_SCOPE.cloudWorkspaceId, instanceId: 'range-multi-1', nodeKey: 'node-a', ttlSeconds: 60 }).token}`, undefined, undefined, { setHeader: (k: string, v: string) => { multiHeaders[k] = v; } } as any);
     expect(multiRes.upstream).toBe('10.90.0.11:30011');
     expect(multiHeaders['X-Container-Upstream']).toBe('10.90.0.11:30011');

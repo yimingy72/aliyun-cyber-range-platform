@@ -13,37 +13,17 @@ import { RangeTemplatesService } from '../src/admin/range-templates.service';
 import { apiPermissionRule } from '../src/authorization/api-permissions';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import {
-  ContainerExecTerminalService,
-  ContainerHostPoolPersistenceService,
-  ContainerHostPoolService,
-  ContainerRuntimeController,
-  HostBootstrapTokenService,
-  RealOpenStackContainerHostDriver,
-  mergeWorkspaceContainerHostInfrastructure,
-  type ContainerHostRecord,
-  type OpenStackContainerHostDriver,
-  type OpenStackContainerNetworkZoneSpec,
-  type OpenStackContainerNodeSpec,
-  type PlannedContainerNftablesPolicy,
-  type PoolInfrastructureContract,
-  type PrecreatedOpenTofuHostZonePort,
-  type ProvisionWarmHostRequest,
+  ContainerExecTerminalService, ContainerHostPoolPersistenceService, ContainerHostPoolService, ContainerRuntimeController,
+  HostBootstrapTokenService, RealOpenStackContainerHostDriver, mergeWorkspaceContainerHostInfrastructure,
+  type ContainerHostRecord, type OpenStackContainerHostDriver, type OpenStackContainerNetworkZoneSpec, type OpenStackContainerNodeSpec,
+  type PlannedContainerNftablesPolicy, type PoolInfrastructureContract, type PrecreatedOpenTofuHostZonePort, type ProvisionWarmHostRequest,
 } from '../src/container-runtime';
 import { LaunchSingleContainerDto } from '../src/container-runtime/container-runtime.controller';
-import { createFakeDockerClient } from './support/docker-harness';
+import { createGate } from './support/aliyun-harness';
+import { createFakeDockerClient, makeContainerHostRecord as mkHost } from './support/docker-harness';
+import { DUMMY_SERVER_CERT as DUMMY_CERT, DUMMY_SERVER_KEY as DUMMY_KEY, VALID_TEST_CA_CERT as DUMMY_CA } from './support/openstack-harness';
 
 const OS_SCOPE = { cloudWorkspaceId: 'ws-os-resilience', provider: 'openstack' as const, accountUid: 'acct-os-res', displayName: 'OS', isReadOnly: false, selectedCloudAccountContextId: 'ctx-1' };
-const DUMMY_CA = '-----BEGIN CERTIFICATE-----\nMIIB_TEST_CA\n-----END CERTIFICATE-----';
-const DUMMY_CERT = '-----BEGIN CERTIFICATE-----\nMIIB_TEST_SRV\n-----END CERTIFICATE-----';
-const DUMMY_KEY = '-----BEGIN PRIVATE KEY-----\nMIIB_TEST_KEY\n-----END PRIVATE KEY-----';
-
-const mkHost = (hostKey: string, state: ContainerHostRecord['state'], extra: Partial<ContainerHostRecord> = {}): ContainerHostRecord => ({
-  hostKey, instanceId: `srv-${hostKey}`, poolId: 'pool-a', managementPortId: `p-${hostKey}`, managementIp: '10.90.0.10',
-  managementFloatingIp: '203.0.113.11', dockerEndpoint: 'https://10.90.0.10:2376', availabilityZone: 'nova', role: state,
-  state, usernsRemapEnabled: state === 'shared_single', leasedRangeInstanceId: null, leasedSingleInstanceId: null,
-  activeSingleContainerIds: [], allocatedProxyPorts: {}, allocatedTcpForwardPorts: {}, attachedZonePorts: {},
-  createdAt: '2026-12-14T10:00:00.000Z', lastUsedAt: '2026-12-14T10:00:00.000Z', healthy: true, ...extra,
-});
 
 function createHarness() {
   let hostSeq = 0; let failDetach = false; let failNetns = false;
@@ -350,15 +330,15 @@ describe('ContainerHostPoolService, Persistence, Driver & Controller Security', 
     await new RealOpenStackContainerHostDriver(undefined, async () => ({ deleteServer: jest.fn(async () => undefined), getServer: jest.fn(async () => (++getCalls === 1 ? { id: 'srv-1', status: 'ACTIVE' } : null)), deletePort: jest.fn(async () => { if (++delPortCalls < 3) throw Object.assign(new Error('409 PortInUse'), { status: 409 }); }) }) as any, undefined, { pollIntervalMs: 1, maxWaitMs: 500 }).destroyHost(mkHost('h-409', 'warm', { instanceId: 'srv-1', managementPortId: 'pm-1' }));
     expect([getCalls, delPortCalls]).toEqual([2, 3]);
 
-    let relPull!: () => void; let pulls = 0;
+    const pullGate = createGate(); let pulls = 0;
     const capDocker = createFakeDockerClient('cap').client;
-    capDocker.pullImage = jest.fn(async (image) => { if (++pulls === 1) await new Promise<void>((r) => { relPull = r; }); return { image, statusLines: [] }; });
+    capDocker.pullImage = jest.fn(async (image) => { if (++pulls === 1) await pullGate.promise; return { image, statusLines: [] }; });
     const capDriver = { provisionWarmHost: jest.fn(async (req) => mkHost(req.hostKey, 'shared_single', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId })), destroyHost: jest.fn(async () => undefined), attachPortToHost: jest.fn(), detachPortFromHost: jest.fn() };
     const capPool = new ContainerHostPoolService({ poolId: 'p-cap', minWarmHosts: 0, maxPoolHosts: 2, idleTtlMs: 60_000, maxSingleContainersPerHost: 1 }, capDriver, () => capDocker);
     capPool.registerHost(mkHost('single-1', 'shared_single', { cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId }));
     const pA = capPool.scheduleSingleContainer({ singleInstanceId: 'ia', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, ownerId: 'u1', node: { nodeKey: 'n1', name: 'n1', image: 'nginx:alpine', zoneKey: 'single', fixedIp: '172.30.0.2', subnetCidr: '172.30.0.0/24' } });
     const pB = capPool.scheduleSingleContainer({ singleInstanceId: 'ib', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, ownerId: 'u2', node: { nodeKey: 'n2', name: 'n2', image: 'nginx:alpine', zoneKey: 'single', fixedIp: '172.30.0.3', subnetCidr: '172.30.0.0/24' } });
-    await new Promise((r) => setTimeout(r, 10)); relPull();
+    await new Promise((r) => setTimeout(r, 10)); pullGate.release();
     const [cA, cB] = await Promise.all([pA, pB]);
     expect(cA.hostKey).not.toBe(cB.hostKey);
 
