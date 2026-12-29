@@ -189,7 +189,7 @@ export function createPrismaStub() {
       }
       row[k] = isPlainObject(raw) && typeof raw.increment === 'number' ? (typeof row[k] === 'number' ? row[k] : 0) + raw.increment : normalizeNull(raw);
     }
-    row.updatedAt = new Date();
+    if (Object.keys(data).length > 0 && data.updatedAt === undefined) row.updatedAt = new Date();
   };
 
   const defaultRow = (model: string, data: Row): Row => {

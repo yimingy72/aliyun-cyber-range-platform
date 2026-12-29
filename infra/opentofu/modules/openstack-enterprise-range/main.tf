@@ -317,7 +317,7 @@ locals {
               ][0],
               local.primary_nic_key_by_host[entry.host_key],
               "",
-            ) : (
+              ) : (
               entry.device_index != null ? try(
                 [for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index][0],
                 local.primary_nic_key_by_host[entry.host_key],
