@@ -17,6 +17,13 @@ set -euo pipefail
 # ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+LOG_PREFIX="preflight"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+declare -F read_env_value >/dev/null || { printf '[FAIL] missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 ENV_FILE=""
 COMPOSE_DIR=""
@@ -50,56 +57,9 @@ Options:
 EOF
 }
 
-pass() {
-  PASS_COUNT=$((PASS_COUNT + 1))
-  printf '[PASS] %s\n' "$*"
-}
-
-warn() {
-  WARN_COUNT=$((WARN_COUNT + 1))
-  printf '[WARN] %s\n' "$*"
-}
-
-fail() {
-  FAIL_COUNT=$((FAIL_COUNT + 1))
-  printf '[FAIL] %s\n' "$*"
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    printf '[FAIL] Option %s requires a value.\n' "$opt" >&2
-    exit 2
-  fi
-}
-
-read_env_value() {
-  local file="$1"
-  local key="$2"
-  [[ -r "$file" ]] || return 0
-  awk -v k="$key" '
-    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-    {
-      line = $0
-      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-      idx = index(line, "=")
-      if (idx == 0) next
-      name = substr(line, 1, idx - 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
-      if (name != k) next
-      val = substr(line, idx + 1)
-      sub(/\r$/, "", val)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-      if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
-          (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
-        val = substr(val, 2, length(val) - 2)
-      }
-      result = val
-    }
-    END { if (result != "") print result }
-  ' "$file"
-}
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf '[PASS] %s\n' "$*"; }
+warn() { WARN_COUNT=$((WARN_COUNT + 1)); printf '[WARN] %s\n' "$*"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf '[FAIL] %s\n' "$*"; }
 
 version_gte() {
   local v1="$1"
@@ -462,57 +422,7 @@ if [[ -n "$TLS_DIR" && -f "${TLS_DIR}/server.crt" ]]; then
     fi
 
     if [[ -n "$TARGET_HOST" ]]; then
-      san_tokens=$(openssl x509 -in "${TLS_DIR}/server.crt" -noout -ext subjectAltName 2>/dev/null | awk '
-        /X509v3 Subject Alternative Name/ { next }
-        {
-          n = split($0, parts, ",")
-          for (i = 1; i <= n; i++) {
-            item = parts[i]
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", item)
-            if (item ~ /^DNS:/) print "DNS:" substr(item, 5)
-            else if (item ~ /^IP Address:/) print "IP:" substr(item, 12)
-            else if (item ~ /^IP:/) print "IP:" substr(item, 4)
-          }
-        }
-      ' || true)
-      san_matched=0
-      if [[ -n "$san_tokens" ]]; then
-        if command -v python3 >/dev/null 2>&1; then
-          if CERT_SANS="$san_tokens" TARGET_HOST="$TARGET_HOST" python3 -c '
-import ipaddress, os, sys
-target = os.environ["TARGET_HOST"].strip()
-try:
-    target_ip = ipaddress.ip_address(target)
-except ValueError:
-    target_ip = None
-for line in os.environ["CERT_SANS"].splitlines():
-    line = line.strip()
-    if line.startswith("IP:") and target_ip is not None:
-        try:
-            if ipaddress.ip_address(line[3:].strip()) == target_ip:
-                sys.exit(0)
-        except ValueError:
-            pass
-    elif line.startswith("DNS:") and target_ip is None:
-        if line[4:].strip().lower() == target.lower():
-            sys.exit(0)
-sys.exit(1)
-'; then
-            san_matched=1
-          fi
-        else
-          target_lc=$(printf '%s' "$TARGET_HOST" | tr '[:upper:]' '[:lower:]')
-          while IFS= read -r sline; do
-            sval="${sline#DNS:}"; sval="${sval#IP:}"
-            sval_lc=$(printf '%s' "$sval" | tr '[:upper:]' '[:lower:]')
-            if [[ "$sval_lc" == "$target_lc" ]]; then
-              san_matched=1
-              break
-            fi
-          done <<< "$san_tokens"
-        fi
-      fi
-      if [[ "$san_matched" -eq 1 ]]; then
+      if cert_covers_host "${TLS_DIR}/server.crt" "$TARGET_HOST"; then
         pass "TLS certificate SAN covers target host '${TARGET_HOST}'"
       else
         fail "TLS certificate ${TLS_DIR}/server.crt SAN does NOT cover target host '${TARGET_HOST}' (run rebind-public-url.sh or generate-internal-tls.sh)."

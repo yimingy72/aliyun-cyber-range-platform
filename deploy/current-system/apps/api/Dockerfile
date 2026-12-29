@@ -52,7 +52,7 @@ COPY packages/scenario-runtime/package.json packages/scenario-runtime/package.js
 RUN pnpm install --frozen-lockfile
 
 COPY . .
-COPY deploy/current-system/scripts/docker/seed-provider-mirror.sh /usr/local/bin/seed-provider-mirror.sh
+COPY scripts/docker/seed-provider-mirror.sh /usr/local/bin/seed-provider-mirror.sh
 
 RUN chmod +x /usr/local/bin/tofu /usr/local/bin/seed-provider-mirror.sh
 

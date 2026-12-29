@@ -8,7 +8,7 @@
   DATABASE_URL=postgresql://postgres:postgres@localhost:5432/cyber_range?schema=public pnpm --filter @aliyun-cyber-range/database prisma:generate
   pnpm --filter @aliyun-cyber-range/scenario-runtime --filter @aliyun-cyber-range/platform-api-client --filter @aliyun-cyber-range/iac-runner build
   ```
-- Fast local checks: `pnpm lint:invariants`, `pnpm --filter @aliyun-cyber-range/web typecheck`, `NODE_OPTIONS="--no-experimental-webstorage" pnpm --filter @aliyun-cyber-range/web test` (Node 25+), `pnpm --filter @aliyun-cyber-range/api exec jest <spec>`, `pnpm --filter @aliyun-cyber-range/mcp test`. Full CI parity runs via `scripts/ci/verify-docker.sh`.
+- Fast local checks: `pnpm lint:invariants`, `node --test test/*.test.mjs`, `pnpm --filter @aliyun-cyber-range/web typecheck`, `NODE_OPTIONS="--no-experimental-webstorage" pnpm --filter @aliyun-cyber-range/web test` (Node 25+), `pnpm --filter @aliyun-cyber-range/api exec jest <spec>`, `pnpm --filter @aliyun-cyber-range/mcp test`. Full CI parity runs via `.github/workflows/ci.yml`.
 
 ## Safety Boundaries
 

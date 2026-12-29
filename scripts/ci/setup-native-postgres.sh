@@ -11,8 +11,6 @@ export PGPASSWORD
 HOST_ALIASES=(
   postgres
   teaching-ci-postgres
-  billing-test-postgres
-  cos-test-postgres
   billing-v2-postgres
   packed-image-test-postgres
   worker-transaction-test-postgres
@@ -90,7 +88,6 @@ DATABASE_URL="postgresql://${PGUSER_NAME}:${PGPASSWORD}@${PGHOST_ADDR}:${PGPORT_
 MIGRATED_DBS=(
   cyber_range_settings_test
   billing_test
-  cos_test
   native_batch_test
   user_auth_test
   cyber_range_workspace_test
@@ -129,8 +126,6 @@ emit_env RESOURCE_PATROL_DATABASE_TEST "1"
 emit_env BILLING_V2_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@billing-v2-postgres:${PGPORT_NUM}/billing_v2_test?schema=public"
 emit_env SETTINGS_SWITCH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_settings_test?schema=public"
 emit_env BILLING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/billing_test?schema=public"
-emit_env TENCENT_BILLING_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@billing-test-postgres:${PGPORT_NUM}/billing_test?schema=public"
-emit_env TENCENT_COS_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@cos-test-postgres:${PGPORT_NUM}/cos_test?schema=public"
 emit_env NATIVE_BATCH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/native_batch_test?schema=public"
 emit_env USER_AUTH_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/user_auth_test?schema=public"
 emit_env WORKSPACE_TEST_DATABASE_URL "postgresql://${PGUSER_NAME}:${PGPASSWORD}@postgres:${PGPORT_NUM}/cyber_range_workspace_test?schema=public"

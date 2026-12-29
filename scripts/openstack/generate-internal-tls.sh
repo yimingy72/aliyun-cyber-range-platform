@@ -12,6 +12,13 @@ set -euo pipefail
 # ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+LOG_PREFIX="tls"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+declare -F log_info >/dev/null || { printf '[tls] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 OUTPUT_DIR=""
 PRIMARY_HOST=""
@@ -65,26 +72,8 @@ Control Flags:
 EOF
 }
 
-log_info() {
-  printf '[tls] %s\n' "$*"
-}
-
-log_err() {
-  printf '[tls] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
 validate_no_openssl_injection() {
-  local label="$1"
-  local val="$2"
+  local label="$1" val="$2"
   if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
     log_err "${label} must not contain newline characters."
     exit 2
@@ -97,27 +86,7 @@ validate_no_openssl_injection() {
   esac
 }
 
-is_ipv4() {
-  local val="$1"
-  [[ "$val" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-  local IFS='.'
-  # shellcheck disable=SC2206
-  local octets=($val)
-  if [[ ${#octets[@]} -ne 4 ]]; then
-    return 1
-  fi
-  local o
-  for o in "${octets[@]}"; do
-    # Reject leading zeros (e.g. 08, 09, 01) to avoid octal ambiguity and invalid IPv4 notation
-    if [[ "$o" =~ ^0[0-9]+$ ]]; then
-      return 1
-    fi
-    if (( 10#$o < 0 || 10#$o > 255 )); then
-      return 1
-    fi
-  done
-  return 0
-}
+is_ipv4() { validate_ipv4 "$1"; }
 
 is_ipv6() {
   local val="$1"

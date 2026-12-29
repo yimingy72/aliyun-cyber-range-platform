@@ -48,6 +48,15 @@ function checkWebComponentsAndStyles(rootDir, errors) {
     ...walkFiles(resolve(rootDir, 'apps/web/components'), isRuntimeSource),
   ];
 
+  // Enforce cel retirement automatically once apps/web/app/cel-theme.css is removed (Wave 1A).
+  const celRetired = !existsSync(resolve(rootDir, 'apps/web/app/cel-theme.css'));
+  const retiredThemeRe = celRetired
+    ? /data-platform-theme\s*=\s*['"](?:classic|cel)['"]|['"](?:classic|cel)['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"](?:classic|cel)['"]/
+    : /data-platform-theme\s*=\s*['"]classic['"]|['"]classic['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"]classic['"]/;
+  const retiredThemeCssRe = celRetired
+    ? /data-platform-theme\s*=\s*['"](?:classic|cel)['"]/
+    : /data-platform-theme\s*=\s*['"]classic['"]/;
+
   for (const file of webAppAndComponents) {
     const rel = toPosix(rootDir, file);
     const content = readFileSync(file, 'utf8');
@@ -56,8 +65,8 @@ function checkWebComponentsAndStyles(rootDir, errors) {
       errors.push(`[no-native-select] ${rel}: use themed components/ui Select or Combobox instead of native <select>/<datalist>.`);
     }
 
-    if (/data-platform-theme\s*=\s*['"]classic['"]|['"]classic['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"]classic['"]/.test(content)) {
-      errors.push(`[no-classic-theme] ${rel}: classic theme has been retired; only data-dense, cel, and kontur-paper are supported.`);
+    if (retiredThemeRe.test(content)) {
+      errors.push(`[no-retired-theme] ${rel}: classic/cel themes have been retired; only data-dense and kontur-paper are supported.`);
     }
 
     if (rel.startsWith('apps/web/components/') && !LEGACY_ROLE_ADMIN_ALLOWLIST.has(rel)) {
@@ -81,8 +90,8 @@ function checkWebComponentsAndStyles(rootDir, errors) {
   for (const file of webCss) {
     const rel = toPosix(rootDir, file);
     const content = readFileSync(file, 'utf8');
-    if (/data-platform-theme\s*=\s*['"]classic['"]/.test(content)) {
-      errors.push(`[no-classic-theme-css] ${rel}: retired classic theme CSS selector is forbidden.`);
+    if (retiredThemeCssRe.test(content)) {
+      errors.push(`[no-retired-theme-css] ${rel}: retired classic/cel theme CSS selector is forbidden.`);
     }
   }
 }

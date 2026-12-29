@@ -21,7 +21,6 @@ test('classifyChangedFiles skips all heavy jobs for docs-only PRs', () => {
     scripts_deploy: false,
     opentofu: false,
     provider_alicloud_rebuild: false,
-    provider_tencent_rebuild: false,
     docker_build: false,
   });
 });
@@ -122,19 +121,12 @@ test('classifyChangedFiles triggers provider rebuild flags only for provider rec
   const ali = classifyChangedFiles(['scripts/provider/alicloud-fast-wait/create-delay.patch']);
   assert.equal(ali.opentofu, true);
   assert.equal(ali.provider_alicloud_rebuild, true);
-  assert.equal(ali.provider_tencent_rebuild, false);
-
-  const tencent = classifyChangedFiles(['scripts/provider/tencentcloud-idempotency/client-token.patch']);
-  assert.equal(tencent.opentofu, true);
-  assert.equal(tencent.provider_tencent_rebuild, true);
-  assert.equal(tencent.provider_alicloud_rebuild, false);
 
   const tfModule = classifyChangedFiles(['infra/opentofu/modules/alicloud-vpc-single-ecs/main.tf']);
   assert.equal(tfModule.opentofu, true);
   assert.equal(tfModule.api, true);
   assert.equal(tfModule.scripts_deploy, true);
   assert.equal(tfModule.provider_alicloud_rebuild, false);
-  assert.equal(tfModule.provider_tencent_rebuild, false);
 });
 
 test('classifyChangedFiles maps cross-domain consumer edges, seed script, and non-ASCII template path', () => {
@@ -171,6 +163,7 @@ test('classifyChangedFiles maps cross-domain consumer edges, seed script, and no
 
   for (const apiConsumerFile of [
     'scripts/openstack/tunnel/setup-platform-wg-hub.sh',
+    'deploy/current-system/Caddyfile.routes.inc',
     'deploy/current-system/Caddyfile.openstack',
     'deploy/current-system/Caddyfile.openstack.http',
     'deploy/current-system/docker-compose.openstack.yml',
@@ -228,9 +221,9 @@ test('classify-changes CLI writes valid GITHUB_OUTPUT key=value pairs', () => {
 test('select-api-tests partitions all API specs into disjoint, exhaustive unit and postgres buckets', () => {
   const partition = partitionApiTests(repoRoot);
   verifyApiTestPartition(partition);
-  assert.ok(partition.all.length >= 140, `Expected >= 140 API specs, found ${partition.all.length}`);
-  assert.ok(partition.unit.length >= 110, `Expected >= 110 unit specs, found ${partition.unit.length}`);
-  assert.ok(partition.postgres.length >= 30, `Expected >= 30 postgres specs, found ${partition.postgres.length}`);
+  assert.ok(partition.all.length >= 80, `Expected >= 80 API specs, found ${partition.all.length}`);
+  assert.ok(partition.unit.length >= 55, `Expected >= 55 unit specs, found ${partition.unit.length}`);
+  assert.ok(partition.postgres.length >= 20, `Expected >= 20 postgres specs, found ${partition.postgres.length}`);
   assert.ok(partition.unit.includes('test/platform-port-mapping.spec.ts'));
   assert.ok(partition.unit.includes('test/admin-system-config.e2e-spec.ts'));
   assert.ok(partition.unit.includes('test/single-instance-opentofu-execution.spec.ts'));

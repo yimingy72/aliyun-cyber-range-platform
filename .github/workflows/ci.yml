@@ -35,7 +35,6 @@ jobs:
       scripts_deploy: ${{ steps.filter.outputs.scripts_deploy }}
       opentofu: ${{ steps.filter.outputs.opentofu }}
       provider_alicloud_rebuild: ${{ steps.filter.outputs.provider_alicloud_rebuild }}
-      provider_tencent_rebuild: ${{ steps.filter.outputs.provider_tencent_rebuild }}
       docker_build: ${{ steps.filter.outputs.docker_build }}
     steps:
       - uses: actions/checkout@v4
@@ -351,12 +350,6 @@ jobs:
         with:
           path: .local/provider-fast-wait/cache
           key: ${{ runner.os }}-alicloud-fast-wait-${{ hashFiles('scripts/provider/alicloud-fast-wait/**') }}
-      - name: Cache pinned Tencent Cloud provider archive
-        uses: actions/cache@v4
-        with:
-          path: .local/tencentcloud-idempotency
-          # Includes the source archive, mirror zip, and Go cache; provider verification still runs in Docker.
-          key: ${{ runner.os }}-tencentcloud-provider-${{ hashFiles('scripts/provider/tencentcloud-idempotency/*') }}
       - name: Ensure verified Alibaba Cloud provider mirror
         shell: bash
         env:
@@ -379,25 +372,6 @@ jobs:
           OPENTOFU_PROVIDER_MIRROR_ROOT="$PWD/.local/provider-fast-wait/mirror" \
             OPENTOFU_WORKSPACES_ROOT="$tmp_ws" \
             sh scripts/docker/seed-provider-mirror.sh tofu version -json
-      - name: Ensure verified Tencent Cloud provider mirror & offline OpenTofu validation
-        shell: bash
-        env:
-          FORCE_REBUILD: ${{ needs.changes.outputs.provider_tencent_rebuild }}
-        run: |
-          set -euo pipefail
-          source scripts/provider/tencentcloud-idempotency/manifest.env
-          mirror_zip="$PWD/.local/tencentcloud-idempotency/mirror/registry.opentofu.org/tencentcloudstack/tencentcloud/terraform-provider-tencentcloud_${TENCENTCLOUD_PROVIDER_VERSION}_linux_amd64.zip"
-          if [ "$FORCE_REBUILD" = "true" ] || [ ! -f "$mirror_zip" ] || [ "$(sha256sum "$mirror_zip" | awk '{print $1}')" != "$TENCENTCLOUD_PROVIDER_CUSTOM_SHA256" ]; then
-            if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
-              sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-            fi
-            TENCENTCLOUD_PROVIDER_BUILD_OUTPUT="$PWD/.local/tencentcloud-idempotency" sh scripts/provider/tencentcloud-idempotency/build.sh
-            sudo chown -R "$(id -u):$(id -g)" "$PWD/.local/tencentcloud-idempotency" 2>/dev/null || true
-          else
-            echo "Reusing checksum-verified Tencent Cloud provider archive (${TENCENTCLOUD_PROVIDER_VERSION})."
-          fi
-          TENCENTCLOUD_PROVIDER_MIRROR_HOST_PATH="$PWD/.local/tencentcloud-idempotency/mirror" \
-            sh scripts/dev/validate-tencentcloud-opentofu.sh
       - name: Validate Alibaba Cloud OpenTofu formatting, modules, and tests
         shell: bash
         run: |

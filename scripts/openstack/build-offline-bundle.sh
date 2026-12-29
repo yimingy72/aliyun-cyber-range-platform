@@ -27,6 +27,9 @@ set -euo pipefail
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "${SCRIPT_DIR}/../.." && pwd)
+LOG_PREFIX="bundle-build"
+# shellcheck source=../lib/common.sh
+source "${SCRIPT_DIR}/../lib/common.sh"
 
 OUTPUT_DIR=""
 IMAGE_TAG="${CYBER_RANGE_IMAGE_TAG:-openstack-release}"
@@ -74,66 +77,18 @@ Optional:
 EOF
 }
 
-log_info() {
-  printf '[bundle-build] %s\n' "$*"
-}
-
-log_warn() {
-  printf '[bundle-build] WARN: %s\n' "$*" >&2
-}
-
-log_err() {
-  printf '[bundle-build] ERROR: %s\n' "$*" >&2
-}
-
-require_opt_arg() {
-  local opt="$1"
-  local argc="$2"
-  if [[ "$argc" -lt 2 ]]; then
-    log_err "Option ${opt} requires a value."
-    exit 2
-  fi
-}
-
 validate_safe_tag() {
-  local name="$1"
-  local val="$2"
-  if [[ -z "$val" ]]; then
-    log_err "${name} cannot be empty."
-    exit 2
-  fi
-  if [[ "$val" == *"/"* || "$val" == *".."* ]]; then
-    log_err "${name} must not contain '/' or '..': ${val}"
-    exit 2
-  fi
-  if ! [[ "$val" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
-    log_err "${name} contains invalid characters (allowed: [A-Za-z0-9._-], must start with alphanumeric): ${val}"
-    exit 2
-  fi
+  local name="$1" val="$2"
+  [[ -n "$val" ]] || { log_err "${name} cannot be empty."; exit 2; }
+  [[ "$val" != *"/"* && "$val" != *".."* ]] || { log_err "${name} must not contain '/' or '..': ${val}"; exit 2; }
+  [[ "$val" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { log_err "${name} contains invalid characters (allowed: [A-Za-z0-9._-], must start with alphanumeric): ${val}"; exit 2; }
 }
 
-sha256_file() {
-  local target="$1"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$target" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$target" | awk '{print $1}'
-  else
-    log_err "Neither sha256sum nor shasum is installed."
-    exit 1
-  fi
-}
-
-file_size_bytes() {
-  local target="$1"
-  wc -c < "$target" | tr -d '[:space:]'
-}
+file_size_bytes() { wc -c < "$1" | tr -d '[:space:]'; }
 
 json_escape() {
   local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"
   printf '%s' "$s"
 }
 
@@ -253,6 +208,8 @@ fi
 
 # Verify companion scripts & templates exist in repo
 TEMPLATE_ENV_SRC="${SCRIPT_DIR}/.env.openstack.example"
+CADDY_ROUTES_SRC="${REPO_ROOT}/deploy/current-system/Caddyfile.routes.inc"
+COMMON_SH_SRC="${REPO_ROOT}/scripts/lib/common.sh"
 TLS_SCRIPT_SRC="${SCRIPT_DIR}/generate-internal-tls.sh"
 INSTALL_SCRIPT_SRC="${SCRIPT_DIR}/install-offline-bundle.sh"
 SYNC_KC_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/sync-keycloak-realm.sh"
@@ -260,7 +217,7 @@ REBIND_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/rebind-public-url.sh"
 REENCRYPT_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/reencrypt-identity-passwords.mjs"
 PREFLIGHT_SCRIPT_SRC="${REPO_ROOT}/scripts/deploy/preflight-check.sh"
 
-for req_file in "$TEMPLATE_ENV_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC" "$SYNC_KC_SCRIPT_SRC" "$REBIND_SCRIPT_SRC" "$REENCRYPT_SCRIPT_SRC" "$PREFLIGHT_SCRIPT_SRC"; do
+for req_file in "$TEMPLATE_ENV_SRC" "$CADDY_ROUTES_SRC" "$COMMON_SH_SRC" "$TLS_SCRIPT_SRC" "$INSTALL_SCRIPT_SRC" "$SYNC_KC_SCRIPT_SRC" "$REBIND_SCRIPT_SRC" "$REENCRYPT_SCRIPT_SRC" "$PREFLIGHT_SCRIPT_SRC"; do
   if [[ ! -r "$req_file" ]]; then
     log_err "Required companion file missing: ${req_file}"
     exit 1
@@ -555,8 +512,10 @@ if [[ -n "$SEED_CHALLENGE_IMAGES" ]]; then
 fi
 
 # 5. Copy templates & installer scripts
-cp "$TEMPLATE_ENV_SRC" "${STAGE_BUNDLE}/templates/.env.openstack.example"
-chmod 0644 "${STAGE_BUNDLE}/templates/.env.openstack.example"
+install -m 0644 "$TEMPLATE_ENV_SRC" "${STAGE_BUNDLE}/templates/.env.openstack.example"
+install -m 0644 "$CADDY_ROUTES_SRC" "${STAGE_BUNDLE}/templates/Caddyfile.routes.inc"
+mkdir -p "${STAGE_BUNDLE}/scripts/lib"
+install -m 0644 "$COMMON_SH_SRC" "${STAGE_BUNDLE}/scripts/lib/common.sh"
 
 install -m 0755 "$TLS_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/generate-internal-tls.sh"
 install -m 0755 "$INSTALL_SCRIPT_SRC" "${STAGE_BUNDLE}/scripts/install-offline-bundle.sh"

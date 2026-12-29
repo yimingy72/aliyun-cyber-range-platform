@@ -67,13 +67,9 @@ RANGE_PROVISIONER_MODE=dry-run
 ```bash
 # 阿里云定制 provider: 1.282.0-range.1（默认写入 .local/provider-fast-wait/mirror/）
 pnpm provider:build
-
-# 腾讯云定制 provider: 1.83.34-range.1（默认写入 .local/tencentcloud-idempotency/mirror/）
-sh scripts/provider/tencentcloud-idempotency/build.sh
 ```
 
 - **阿里云 `1.282.0-range.1`**：基于官方 1.282.0 仅将 ECS 创建首次状态轮询等待从 10 秒缩短至 2 秒，保留删除等待及原有状态判定与重试逻辑；可用 `OPENTOFU_PROVIDER_MIRROR_HOST_PATH` 覆盖宿主机目录。`pnpm provider:download` 保留官方 1.282.0 供旧版本回滚，不能将官方 ZIP 重命名为定制版本。详见 [阿里云 Provider 构建说明](scripts/provider/alicloud-fast-wait/README.md)。
-- **腾讯云 `1.83.34-range.1`**：将持久 `client_token` 与云端到期终止时间 `action_timer_terminate_at` 随 CVM 创建原子提交，并禁止平台 NAT 未知结果的自动重复创建；可用 `TENCENTCLOUD_PROVIDER_MIRROR_HOST_PATH` 覆盖宿主机目录。真实编排开通默认由 `TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED=0` 关闭。详见 [腾讯云 Provider 补丁说明](scripts/provider/tencentcloud-idempotency/README.md)。
 
 #### 并发与运行时升级要点
 
@@ -186,8 +182,6 @@ MCP Gateway 基于 **Streamable HTTP** 协议暴露 `POST /mcp`，健康检查�
 | [OpenTofu 升级与回滚](docs/operations/2026-10-09-opentofu-performance.md) | OpenTofu 升级前置检查与回滚注意事项 |
 | [批量单实例运行时发布与回滚](docs/operations/2026-10-09-batch-launch-speed.md) | 单实例定制 Provider 与运行时发布回滚流程 |
 | [阿里云 Provider 构建说明](scripts/provider/alicloud-fast-wait/README.md) | `1.282.0-range.1` 源码补丁、可复现构建与校验说明 |
-| [腾讯云 Provider 补丁说明](scripts/provider/tencentcloud-idempotency/README.md) | `1.83.34-range.1` 幂等性与到期终止补丁说明 |
-| [墨攻场景转换说明](scripts/migration/README.md) | 墨攻场景离线转换工具边界与回归测试 |
 
 ## 开发校验与安全边界
 
@@ -216,13 +210,13 @@ NODE_OPTIONS="--no-experimental-webstorage" pnpm --filter @aliyun-cyber-range/we
 pnpm --filter @aliyun-cyber-range/api exec jest <spec>
 pnpm --filter @aliyun-cyber-range/mcp test
 
-# 完整容器化 CI 等价验证
-bash scripts/ci/verify-docker.sh
+# 根脚本与契约测试
+node --test test/*.test.mjs
 ```
 
 ### 安全与运行边界
 
-- **容器化验证优先**：完整的前端、后端、worker、数据库迁移与 OpenTofu 验证默认通过 Docker 容器执行（`scripts/ci/verify-docker.sh`）。
+- **本地与 CI 验证**：代码与文档不变量通过 `pnpm lint:invariants` 校验，完整自动化验证由 `.github/workflows/ci.yml` 按变更域并行执行。
 - **真实云资源授权边界**：未获明确授权不得连接或变更真实阿里云/腾讯云账号、生产数据或公网部署；本地演练使用 `RANGE_PROVISIONER_MODE=dry-run` 或隔离测试替身；经授权的真云 smoke 须使用最小资源集并在结束后立即销毁并核验释放。
 - **凭据与访问保护**：严禁提交 `.env`、真实云 AK/SK、OIDC/加密密钥或 SSH/VNC 凭据；MCP 调用受角色、scope、资源归属与工作空间约束，不要将 access token 或实例凭据交给不受信任的客户端或 Agent。
 - **账单口径说明**：平台账单用于费用可见性、班级分摊与归属审计；原始云账单及最终结算金额仍以云厂商官方账单为准。
