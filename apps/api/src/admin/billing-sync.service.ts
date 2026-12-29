@@ -91,7 +91,10 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy() {
-    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
   }
 
   async syncRecentDays(days: number) {
@@ -138,7 +141,10 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         }
         try {
           await runInExecutionCloudWorkspace(this.systemConfigService, space.id, async () => {
-            if (space.provider === 'openstack') { await this.syncRecentDays(days); return; }
+            if (space.provider === 'openstack') {
+              await this.syncRecentDays(days);
+              return;
+            }
             if ((await this.currentMode()) !== 'resource') await this.syncRecentDays(days);
           }, { provider: space.provider, accountUid: space.accountUid });
         } catch { failed = true; }
@@ -221,7 +227,15 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           const snapshotScope = readAliyunSnapshotEcsScope(line, proof, billingDate, cloudAccountUid);
           if (snapshotScope && !resolved.retainedProducts.has('snapshot')) {
             const source = (proof.snapshotParentProof ?? proof).ledgers.find((l) => l.id === snapshotScope.sourceLedgerId)!;
-            const matched = this.buildMatchedBillLine({ cloudAccountUid, syncBatchId, billingDate, line, ledger: source, cloudResourceId: source.cloudResourceId, cloudResourceType: 'ecs' });
+            const matched = this.buildMatchedBillLine({
+              cloudAccountUid,
+              syncBatchId,
+              billingDate,
+              line,
+              ledger: source,
+              cloudResourceId: source.cloudResourceId,
+              cloudResourceType: 'ecs',
+            });
             dayItems.set(matched.sourceFingerprint, matched);
             continue;
           }
@@ -261,7 +275,12 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         if (resolved.retainedProducts.size) {
           for (const line of previous) {
             const ledger = this.previousVerifiedLedger(line, proof, billingDate, cloudAccountUid);
-            if (resolved.retainedProducts.has(line.productCode) && ledger?.cloudAccountUid === cloudAccountUid && ledger.cloudResourceId === line.cloudResourceId && ledger.cloudResourceType === line.cloudResourceType) {
+            if (
+              resolved.retainedProducts.has(line.productCode) &&
+              ledger?.cloudAccountUid === cloudAccountUid &&
+              ledger.cloudResourceId === line.cloudResourceId &&
+              ledger.cloudResourceType === line.cloudResourceType
+            ) {
               const fingerprint = line.syncBatchId === syncBatchId ? line.sourceFingerprint : this.buildSourceFingerprint(syncBatchId, line.rawPayload);
               dayItems.set(fingerprint, {
                 ...line, syncBatchId, sourceFingerprint: fingerprint, billingDate, cloudAccountUid, ...billingExpenseScope(ledger, line.productCode),
@@ -289,16 +308,38 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     cloudWorkspaceId: string, billingDate: string, cloudConfig: { accessKeyId: string; accessKeySecret: string },
     items: RawBillLine[], proof: PlatformBillingProof, cloudAccountUid: string,
   ) {
-    const eipLedgers = proof.ledgers.filter((l) => l.cloudProvider === 'alibaba_cloud' && l.cloudAccountUid === cloudAccountUid && l.cloudResourceType === 'eip' && isPlatformCreatedLedger(l, proof) && ledgerBillingDateMatches(l, billingDate));
+    const eipLedgers = proof.ledgers.filter(
+      (l) =>
+        l.cloudProvider === 'alibaba_cloud' &&
+        l.cloudAccountUid === cloudAccountUid &&
+        l.cloudResourceType === 'eip' &&
+        isPlatformCreatedLedger(l, proof) &&
+        ledgerBillingDateMatches(l, billingDate),
+    );
     if (!eipLedgers.length) return;
-    const safeCode = (v: unknown) => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,95}$/.test(v) && ![cloudConfig.accessKeyId, cloudConfig.accessKeySecret].some((s) => s && v.includes(s)) ? v : 'other';
+    const safeCode = (v: unknown) =>
+      typeof v === 'string' &&
+      /^[A-Za-z][A-Za-z0-9_.-]{0,95}$/.test(v) &&
+      ![cloudConfig.accessKeyId, cloudConfig.accessKeySecret].some((s) => s && v.includes(s))
+        ? v
+        : 'other';
     const productCounts = (rows: RawBillLine[]) => {
       const counts = new Map<string, number>();
-      for (const row of rows) { const c = safeCode(readString(row, 'ProductCode')); counts.set(c, (counts.get(c) ?? 0) + 1); }
+      for (const row of rows) {
+        const c = safeCode(readString(row, 'ProductCode'));
+        counts.set(c, (counts.get(c) ?? 0) + 1);
+      }
       return Object.fromEntries(counts);
     };
     const networkProducts = new Map<string, number>();
-    for (const line of items.filter((l) => /eip|cdt|cbwp|vpc|公网|数据传输/i.test(['ProductCode', 'ProductName', 'ProductDetail', 'ProductType', 'PipCode', 'CommodityCode', 'BillingItemCode', 'BillingItem'].map((k) => readString(l, k)).join(' ')))) {
+    const networkFields = [
+      'ProductCode', 'ProductName', 'ProductDetail', 'ProductType',
+      'PipCode', 'CommodityCode', 'BillingItemCode', 'BillingItem',
+    ];
+    const networkLines = items.filter((l) =>
+      /eip|cdt|cbwp|vpc|公网|数据传输/i.test(networkFields.map((k) => readString(l, k)).join(' ')),
+    );
+    for (const line of networkLines) {
       const id = readString(line, 'InstanceID');
       const group = JSON.stringify({
         ...Object.fromEntries(['ProductCode', 'ProductType', 'PipCode', 'CommodityCode', 'BillingItemCode'].map((k) => [k, safeCode(line[k])])),
@@ -306,6 +347,10 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       });
       networkProducts.set(group, (networkProducts.get(group) ?? 0) + 1);
     }
+    const receiptMatchFields = [
+      'InstanceID', 'SplitItemID', 'ResourceId', 'ItemName', 'NickName',
+      'InstanceName', 'InstanceConfig', 'InternetIP', 'Tag',
+    ];
     this.logger.log(JSON.stringify({
       event: 'billing_sync_eip_receipts', cloudWorkspaceId, billingDate, sourceLineCount: items.length,
       products: productCounts(items), networkProducts: [...networkProducts].map(([g, count]) => ({ ...JSON.parse(g), count })),
@@ -313,7 +358,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         resourceId: l.cloudResourceId,
         exactProducts: productCounts(items.filter((line) => readString(line, 'InstanceID') === l.cloudResourceId)),
         relatedLineCount: items.filter((line) => readString(line, 'InstanceID').includes(l.cloudResourceId)).length,
-        matchedFields: ['InstanceID', 'SplitItemID', 'ResourceId', 'ItemName', 'NickName', 'InstanceName', 'InstanceConfig', 'InternetIP', 'Tag'].filter((k) => items.some((line) => readString(line, k).includes(l.cloudResourceId))),
+        matchedFields: receiptMatchFields.filter((k) => items.some((line) => readString(line, k).includes(l.cloudResourceId))),
       })),
     }));
   }
@@ -334,7 +379,15 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     const previous = currentBillingRows(
       await listBillingLineItemsQuery(this.prisma, { cloudProvider: 'alibaba_cloud', cloudAccountUid: uid, startAt: billingDate, endAt: billingDate }),
       this.platformBillingStartedAt,
-    ).filter((row) => this.previousVerifiedLedger(row, proof, billingDate, uid) && input.items.some((item) => readString(item, 'ProductCode') === row.productCode && readString(item, 'InstanceID') === readString(row.rawPayload, 'InstanceID')));
+    ).filter(
+      (row) =>
+        this.previousVerifiedLedger(row, proof, billingDate, uid) &&
+        input.items.some(
+          (item) =>
+            readString(item, 'ProductCode') === row.productCode &&
+            readString(item, 'InstanceID') === readString(row.rawPayload, 'InstanceID'),
+        ),
+    );
 
     const issues: string[] = [];
     const snapshotHistories: Record<string, AliyunSnapshotHistory> = {};
@@ -345,14 +398,24 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       diagnostic: (code) => issues.push(code), getArchive: input.getArchive, snapshotHistories,
     });
     if (resolved.retainedProducts.size || issues.length) {
-      return { groups: [], coveredLedgerIds: [], rowCount: input.items.length, issue: { code: issues[0] ?? 'ALLOCATION_PENDING', message: BILLING_REASONS[issues[0] ?? 'ALLOCATION_PENDING'] ?? '资源级分账未完整核实，保留上次已核验金额。' } };
+      const code = issues[0] ?? 'ALLOCATION_PENDING';
+      return {
+        groups: [],
+        coveredLedgerIds: [],
+        rowCount: input.items.length,
+        issue: { code, message: BILLING_REASONS[code] ?? '资源级分账未完整核实，保留上次已核验金额。' },
+      };
     }
 
     const groups = new Map<string, ScopedBillingResult['groups'][number]>();
     const covered = new Set<string>();
     const coveredCategories: Record<string, string[]> = {};
     for (const line of resolved.items) {
-      if (!isAlibabaBillingPayload(line) || (line.OwnerID !== undefined && String(line.OwnerID) !== uid) || (line.BillingDate !== undefined && readString(line, 'BillingDate') !== billingDate)) {
+      if (
+        !isAlibabaBillingPayload(line) ||
+        (line.OwnerID !== undefined && String(line.OwnerID) !== uid) ||
+        (line.BillingDate !== undefined && readString(line, 'BillingDate') !== billingDate)
+      ) {
         throw new Error('Scoped bill identity or date mismatch');
       }
       const product = readString(line, 'ProductCode');
@@ -367,7 +430,15 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         ? this.findActiveLedgerResource(proof, classification.cloudResourceId, classification.cloudResourceType, billingDate, uid, billRegionId(line))
         : null);
       if (ledger && alibabaInstanceBillingTagsAgree(ledger, line)) {
-        const matched = this.buildMatchedBillLine({ cloudAccountUid: uid, syncBatchId: `billing-resource:${key}`, billingDate, line, ledger, cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType });
+        const matched = this.buildMatchedBillLine({
+          cloudAccountUid: uid,
+          syncBatchId: `billing-resource:${key}`,
+          billingDate,
+          line,
+          ledger,
+          cloudResourceId: ledger.cloudResourceId,
+          cloudResourceType: ledger.cloudResourceType,
+        });
         matched.sourceFingerprint = `billing-resource:${key}:${billingKey(stableJson(Object.fromEntries(Object.entries(line).filter(([k]) => !k.startsWith('__')))))}`;
         matched.syncBatchId = currentBillingSyncBatchId(matched.syncBatchId, this.platformBillingStartedAt);
         group.items.push(matched);
@@ -382,7 +453,15 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       } else {
         const evidence = pendingPlatformBillingEvidence({ line, cloudAccountUid: uid, billingDate, proof });
         if (evidence) {
-          return { groups: [], coveredLedgerIds: [], rowCount: input.items.length, issue: { code: evidence.kind === 'source_pending' ? 'SOURCE_UNVERIFIED' : 'ALLOCATION_PENDING', message: '官方收费组尚不能完整归属，保留上次已核验金额。' } };
+          return {
+            groups: [],
+            coveredLedgerIds: [],
+            rowCount: input.items.length,
+            issue: {
+              code: evidence.kind === 'source_pending' ? 'SOURCE_UNVERIFIED' : 'ALLOCATION_PENDING',
+              message: '官方收费组尚不能完整归属，保留上次已核验金额。',
+            },
+          };
         }
       }
       groups.set(key, group);
@@ -407,7 +486,11 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       cloudResourceId: input.cloudResourceId, cloudResourceType: input.cloudResourceType,
       ...billingAmountFields(readAmount(input.line)), currency: readCurrency(input.line),
       ...billingExpenseScope(input.ledger, productCode), matchedLedgerId: input.ledger.id,
-      rawPayload: { ...input.line, __platformCloudProvider: 'alibaba_cloud', ...(!ledgerBillingDateMatches(input.ledger, input.billingDate) ? { __platformPostReleaseCharge: true } : {}) },
+      rawPayload: {
+        ...input.line,
+        __platformCloudProvider: 'alibaba_cloud',
+        ...(!ledgerBillingDateMatches(input.ledger, input.billingDate) ? { __platformPostReleaseCharge: true } : {}),
+      },
     };
   }
 
@@ -423,18 +506,38 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async resolveSplitItems(
-    items: RawBillLine[], billingDate: string, cloudAccountUid: string,
+    items: RawBillLine[],
+    billingDate: string,
+    cloudAccountUid: string,
     context: Awaited<ReturnType<SystemConfigService['getExecutionAccountContext']>>,
-    proof: PlatformBillingProof, previous: BillingLineItemRecord[],
-    scope?: { instanceId?: string; splitProducts?: SplitBillingProduct[]; diagnostic: (code: string) => void; getArchive?: (sourceId: string) => Promise<AliyunSnapshotHistory | null>; snapshotHistories?: Record<string, AliyunSnapshotHistory> },
+    proof: PlatformBillingProof,
+    previous: BillingLineItemRecord[],
+    scope?: {
+      instanceId?: string;
+      splitProducts?: SplitBillingProduct[];
+      diagnostic: (code: string) => void;
+      getArchive?: (sourceId: string) => Promise<AliyunSnapshotHistory | null>;
+      snapshotHistories?: Record<string, AliyunSnapshotHistory>;
+    },
   ) {
     let resolved = items;
     const retainedProducts = new Set<string>();
     for (const productCode of [...new Set<SplitBillingProduct>(['snapshot', 'oss', 'cbwp', ...(scope?.splitProducts ?? [])])]) {
       const original = items.filter((line) => readString(line, 'ProductCode') === productCode);
       const previousProduct = previous.filter((line) => line.productCode === productCode);
-      if (!original.length && previousProduct.length) { retainedProducts.add(productCode); continue; }
-      if (!scope?.splitProducts?.includes(productCode) && !original.some((l) => classifyPlatformBillLine(l).kind === 'aggregated' && pendingPlatformBillingEvidence({ line: l, cloudAccountUid, billingDate, proof })) && !previousProduct.some((l) => l.rawPayload.__platformBillingSource === 'DescribeSplitItemBill')) continue;
+      if (!original.length && previousProduct.length) {
+        retainedProducts.add(productCode);
+        continue;
+      }
+      const needsSplit =
+        Boolean(scope?.splitProducts?.includes(productCode)) ||
+        original.some(
+          (l) =>
+            classifyPlatformBillLine(l).kind === 'aggregated' &&
+            pendingPlatformBillingEvidence({ line: l, cloudAccountUid, billingDate, proof }),
+        ) ||
+        previousProduct.some((l) => l.rawPayload.__platformBillingSource === 'DescribeSplitItemBill');
+      if (!needsSplit) continue;
       try {
         const split = await this.billingBssClient.listDailySplitBillingItems({ billingDate, productCode, ...(scope?.instanceId ? { instanceId: scope.instanceId } : {}) }, context);
         const networkSplit = ['eip', 'cdt', 'cbwp'].includes(productCode) && scope?.splitProducts?.includes(productCode);
@@ -448,38 +551,98 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           const line = { ...raw, __platformBillingSource: 'DescribeSplitItemBill' };
           if (productCode === 'oss') {
             const classification = classifyPlatformBillLine(line);
-            const bucket = proof.ledgers.find((l) => isPlatformCreatedLedger(l, proof) && l.cloudProvider === 'alibaba_cloud' && l.cloudAccountUid === cloudAccountUid && l.cloudResourceType === 'oss_bucket' && l.cloudResourceId === classification.cloudResourceId);
+            const bucket = proof.ledgers.find(
+              (l) =>
+                isPlatformCreatedLedger(l, proof) &&
+                l.cloudProvider === 'alibaba_cloud' &&
+                l.cloudAccountUid === cloudAccountUid &&
+                l.cloudResourceType === 'oss_bucket' &&
+                l.cloudResourceId === classification.cloudResourceId,
+            );
             const binding = bucket && readAliyunOssDedicatedBilling(bucket);
             if (bucket && binding && aliyunOssBindingCoversBillingDay(binding, billingDate)) {
-              if (billRegionConflict(line) || !billRegionId(line) || bucket.regionId !== billRegionId(line)) throw new Error('Dedicated OSS split region is unverified; prior bills were retained');
+              if (billRegionConflict(line) || !billRegionId(line) || bucket.regionId !== billRegionId(line)) {
+                throw new Error('Dedicated OSS split region is unverified; prior bills were retained');
+              }
               if (!verifiedBuckets.has(bucket.id)) {
-                if (!(await refreshAliyunOssBindingVerification(bucket, context)).verified) throw new Error('Dedicated OSS bucket identity is unverified; prior bills were retained');
+                if (!(await refreshAliyunOssBindingVerification(bucket, context)).verified) {
+                  throw new Error('Dedicated OSS bucket identity is unverified; prior bills were retained');
+                }
                 verifiedBuckets.add(bucket.id);
               }
             }
           }
           if (productCode === 'snapshot' && /^i-[a-z0-9]+$/i.test(readString(line, 'SplitItemID'))) {
             const parent = proof.snapshotParentProof ?? proof;
-            const source = parent.ledgers.find((l) => isPlatformCreatedLedger(l, parent) && l.cloudProvider === 'alibaba_cloud' && l.cloudAccountUid === cloudAccountUid && l.regionId === billRegionId(line) && l.cloudResourceType === 'ecs' && l.cloudResourceId === readString(line, 'SplitItemID'));
+            const splitItemId = readString(line, 'SplitItemID');
+            const source = parent.ledgers.find(
+              (l) =>
+                isPlatformCreatedLedger(l, parent) &&
+                l.cloudProvider === 'alibaba_cloud' &&
+                l.cloudAccountUid === cloudAccountUid &&
+                l.regionId === billRegionId(line) &&
+                l.cloudResourceType === 'ecs' &&
+                l.cloudResourceId === splitItemId,
+            );
             const start = source && aliyunSnapshotHistoryStartAt(source, proof);
-            const sourceArtifacts = source ? parent.packedImages.filter((a) => a.sourceInstanceId === source.cloudResourceId && a.cloudAccountUid === cloudAccountUid && a.regionId === source.regionId && (a.cloudWorkspaceId ?? 'legacy-unbound') === (source.cloudWorkspaceId ?? 'legacy-unbound')) : [];
+            const sourceArtifacts = source
+              ? parent.packedImages.filter(
+                  (a) =>
+                    a.sourceInstanceId === source.cloudResourceId &&
+                    a.cloudAccountUid === cloudAccountUid &&
+                    a.regionId === source.regionId &&
+                    (a.cloudWorkspaceId ?? 'legacy-unbound') === (source.cloudWorkspaceId ?? 'legacy-unbound'),
+                )
+              : [];
             if (source && start && sourceArtifacts.some((a) => aliyunPackSnapshotBaselineIssue(a, billingDate) === null)) {
-              if (!histories.has(source.id)) histories.set(source.id, await collectAliyunSnapshotHistory(context, { sourceLedger: source, sourceCreatedAt: start, billingDate }, { archivedHistory: await scope?.getArchive?.(source.id) }));
+              if (!histories.has(source.id)) {
+                const collected = await collectAliyunSnapshotHistory(
+                  context,
+                  { sourceLedger: source, sourceCreatedAt: start, billingDate },
+                  { archivedHistory: await scope?.getArchive?.(source.id) },
+                );
+                histories.set(source.id, collected);
+              }
               const history = histories.get(source.id);
               if (history && scope?.snapshotHistories) scope.snapshotHistories[source.id] = history;
               if (!history) scope?.diagnostic('SNAPSHOT_HISTORY_UNAVAILABLE');
               const feeScope = verifyAliyunSnapshotEcsBillEvidence({ line, billingDate, cloudAccountUid, proof, history: history ?? null });
               if (feeScope) Object.assign(line, { __platformSnapshotEcsScope: feeScope });
             } else if (source) {
-              scope?.diagnostic(sourceArtifacts.length ? aliyunPackSnapshotBaselineIssue(sourceArtifacts[0]!, billingDate) ?? 'SNAPSHOT_HISTORY_UNAVAILABLE' : 'SNAPSHOT_BASELINE_MISSING');
+              const issueCode = sourceArtifacts.length
+                ? aliyunPackSnapshotBaselineIssue(sourceArtifacts[0]!, billingDate) ?? 'SNAPSHOT_HISTORY_UNAVAILABLE'
+                : 'SNAPSHOT_BASELINE_MISSING';
+              scope?.diagnostic(issueCode);
             }
           }
           scopedSplit.push(line);
         }
-        if (previousProduct.some((p) => p.rawPayload.__platformSnapshotEcsScope && !scopedSplit.some((l) => readString(l, 'SplitItemID') === p.cloudResourceId && readAliyunSnapshotEcsScope(l, proof, billingDate, cloudAccountUid)))) {
+        const missingSnapshotScope = previousProduct.some(
+          (p) =>
+            p.rawPayload.__platformSnapshotEcsScope &&
+            !scopedSplit.some(
+              (l) =>
+                readString(l, 'SplitItemID') === p.cloudResourceId &&
+                readAliyunSnapshotEcsScope(l, proof, billingDate, cloudAccountUid),
+            ),
+        );
+        if (missingSnapshotScope) {
           throw new Error('Source ECS snapshot evidence is incomplete; previous verified revision was retained');
         }
-        if (productCode === 'oss' && previousProduct.length && scopedSplit.some((l) => ['Refund', 'Adjustment'].includes(readString(l, 'Item')) && proof.ledgers.some((ledger) => readAliyunOssDedicatedBilling(ledger) && ledger.cloudAccountUid === cloudAccountUid && ledger.cloudResourceId === readString(l, 'SplitItemID')))) {
+        const hasOssCorrection =
+          productCode === 'oss' &&
+          previousProduct.length > 0 &&
+          scopedSplit.some(
+            (l) =>
+              ['Refund', 'Adjustment'].includes(readString(l, 'Item')) &&
+              proof.ledgers.some(
+                (ledger) =>
+                  readAliyunOssDedicatedBilling(ledger) &&
+                  ledger.cloudAccountUid === cloudAccountUid &&
+                  ledger.cloudResourceId === readString(l, 'SplitItemID'),
+              ),
+          );
+        if (hasOssCorrection) {
           throw new Error('OSS correction usage interval is unknown; prior verified revision was retained');
         }
         resolved = [...resolved.filter((l) => readString(l, 'ProductCode') !== productCode), ...scopedSplit];
@@ -498,21 +661,56 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       for (const line of lines) {
         const currency = readString(line, 'Currency');
         if (!/^[A-Z]{3}$/.test(currency)) return null;
-        const key = JSON.stringify([readString(line, 'ProductCode'), currency, billRegionId(line), readString(line, 'InstanceID'), readString(line, 'CommodityCode'), readString(line, 'BillingItemCode') || readString(line, 'BillingItem'), readString(line, 'Item')]);
+        const key = JSON.stringify([
+          readString(line, 'ProductCode'),
+          currency,
+          billRegionId(line),
+          readString(line, 'InstanceID'),
+          readString(line, 'CommodityCode'),
+          readString(line, 'BillingItemCode') || readString(line, 'BillingItem'),
+          readString(line, 'Item'),
+        ]);
         totals.set(key, (totals.get(key) ?? new BillingDecimal(0)).plus(readAmount(line)));
       }
       return totals;
     };
     const sourceTotals = group(original);
     const splitTotals = group(split);
-    return Boolean(sourceTotals && splitTotals && sourceTotals.size === splitTotals.size && [...sourceTotals].every(([k, v]) => splitTotals.has(k) && v.equals(splitTotals.get(k)!)));
+    return Boolean(
+      sourceTotals &&
+        splitTotals &&
+        sourceTotals.size === splitTotals.size &&
+        [...sourceTotals].every(([k, v]) => splitTotals.has(k) && v.equals(splitTotals.get(k)!)),
+    );
   }
 
   private async repairImageLedgerOrigins(proof: PlatformBillingProof, cloudAccountUid: string) {
     let changed = false;
-    for (const ledger of proof.ledgers.filter((i) => i.cloudProvider === 'alibaba_cloud' && i.cloudAccountUid === cloudAccountUid && (i.cloudResourceType === 'image' || i.cloudResourceType === 'snapshot'))) {
-      const packed = proof.packedImages.filter((a) => (a.cloudProvider ?? 'alibaba_cloud') === 'alibaba_cloud' && a.cloudAccountUid === ledger.cloudAccountUid && a.regionId === ledger.regionId && (ledger.cloudResourceType === 'image' ? a.imageId === ledger.cloudResourceId : a.backingSnapshotIds.includes(ledger.cloudResourceId)));
-      const imported = proof.imageImports.filter((j) => (j.cloudProvider ?? 'alibaba_cloud') === 'alibaba_cloud' && j.cloudAccountUid === ledger.cloudAccountUid && j.regionId === ledger.regionId && (ledger.cloudResourceType === 'image' ? j.imageId === ledger.cloudResourceId : j.backingSnapshotIds.includes(ledger.cloudResourceId)));
+    const imageLedgers = proof.ledgers.filter(
+      (i) =>
+        i.cloudProvider === 'alibaba_cloud' &&
+        i.cloudAccountUid === cloudAccountUid &&
+        (i.cloudResourceType === 'image' || i.cloudResourceType === 'snapshot'),
+    );
+    for (const ledger of imageLedgers) {
+      const packed = proof.packedImages.filter(
+        (a) =>
+          (a.cloudProvider ?? 'alibaba_cloud') === 'alibaba_cloud' &&
+          a.cloudAccountUid === ledger.cloudAccountUid &&
+          a.regionId === ledger.regionId &&
+          (ledger.cloudResourceType === 'image'
+            ? a.imageId === ledger.cloudResourceId
+            : a.backingSnapshotIds.includes(ledger.cloudResourceId)),
+      );
+      const imported = proof.imageImports.filter(
+        (j) =>
+          (j.cloudProvider ?? 'alibaba_cloud') === 'alibaba_cloud' &&
+          j.cloudAccountUid === ledger.cloudAccountUid &&
+          j.regionId === ledger.regionId &&
+          (ledger.cloudResourceType === 'image'
+            ? j.imageId === ledger.cloudResourceId
+            : j.backingSnapshotIds.includes(ledger.cloudResourceId)),
+      );
       if (packed.length + imported.length !== 1) continue;
       const artifact = packed[0];
       const job = imported[0];
@@ -521,7 +719,15 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       const rangeInstanceId = artifact?.sourceRangeInstanceId ?? null;
       const billingStartAt = artifact?.createdAt ?? job!.uploadCompletedAt ?? job!.createdAt;
       const tagsSnapshot = { ...ledger.tagsSnapshot, ...(artifact ? { PlatformPackedImageArtifactId: artifact.id } : { PlatformImageImportJobId: job!.id }) };
-      if (ledger.billingScope === billingScope && ledger.ownerUserId === ownerUserId && ledger.rangeInstanceId === rangeInstanceId && ledger.billingStartAt.getTime() === billingStartAt.getTime() && JSON.stringify(tagsSnapshot) === JSON.stringify(ledger.tagsSnapshot)) continue;
+      if (
+        ledger.billingScope === billingScope &&
+        ledger.ownerUserId === ownerUserId &&
+        ledger.rangeInstanceId === rangeInstanceId &&
+        ledger.billingStartAt.getTime() === billingStartAt.getTime() &&
+        JSON.stringify(tagsSnapshot) === JSON.stringify(ledger.tagsSnapshot)
+      ) {
+        continue;
+      }
       await updateBillingLedgerResourceQuery(this.prisma, ledger.id, { billingScope, ownerUserId, rangeInstanceId, billingStartAt, tagsSnapshot });
       changed = true;
     }
@@ -567,8 +773,14 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     for (const billingDate of input.dates) {
       if (billingDate < todayBillingDate && typeof this.prisma.billingLineItem?.findMany === 'function') {
         const dayStart = new Date(`${billingDate}T00:00:00.000Z`);
-        const existingItems = (await listBillingLineItemsQuery(this.prisma, { startAt: dayStart, endAt: dayStart, cloudProvider: 'openstack', cloudAccountUid: input.cloudAccountUid }))
-          .filter((item) => item.billingDate.toISOString().slice(0, 10) === billingDate);
+        const existingItems = (
+          await listBillingLineItemsQuery(this.prisma, {
+            startAt: dayStart,
+            endAt: dayStart,
+            cloudProvider: 'openstack',
+            cloudAccountUid: input.cloudAccountUid,
+          })
+        ).filter((item) => item.billingDate.toISOString().slice(0, 10) === billingDate);
         if (existingItems.length > 0 && existingItems.every((item) => item.rawPayload?.finalized !== false)) continue;
       }
 
@@ -620,7 +832,12 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       let matched = containerLedgersByResourceId.get(primaryResourceId) ?? null;
       if (!matched && !claimedLegacyResourceIds.has(legacyResourceId)) {
         const legacy = containerLedgersByResourceId.get(legacyResourceId) ?? null;
-        if (legacy && lease.leaseKind !== 'range_hybrid' && Math.abs(legacy.billingStartAt.getTime() - lease.billingStartAt.getTime()) <= 60_000 && (!legacy.tagsSnapshot?.ContainerHostKey || legacy.tagsSnapshot.ContainerHostKey === lease.hostKey)) {
+        if (
+          legacy &&
+          lease.leaseKind !== 'range_hybrid' &&
+          Math.abs(legacy.billingStartAt.getTime() - lease.billingStartAt.getTime()) <= 60_000 &&
+          (!legacy.tagsSnapshot?.ContainerHostKey || legacy.tagsSnapshot.ContainerHostKey === lease.hostKey)
+        ) {
           matched = legacy;
           claimedLegacyResourceIds.add(legacyResourceId);
         }
@@ -628,7 +845,10 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
 
       if (matched) {
         if (JSON.stringify(matched.tagsSnapshot) !== JSON.stringify(nextTagsSnapshot) || (matched.releasedAt?.getTime() ?? null) !== (effectiveReleasedAt?.getTime() ?? null)) {
-          const updated = await updateBillingLedgerResourceQuery(this.prisma, matched.id, { ...(effectiveReleasedAt ? { releasedAt: effectiveReleasedAt } : {}), tagsSnapshot: nextTagsSnapshot }).catch(() => null);
+          const updated = await updateBillingLedgerResourceQuery(this.prisma, matched.id, {
+            ...(effectiveReleasedAt ? { releasedAt: effectiveReleasedAt } : {}),
+            tagsSnapshot: nextTagsSnapshot,
+          }).catch(() => null);
           if (updated) {
             const idx = activeLedgers.findIndex((l) => l.id === matched!.id);
             if (idx >= 0) activeLedgers[idx] = updated;
@@ -642,9 +862,19 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         const linkedInstance = instancesById.get(lease.instanceId) ?? null;
         const linkedJobs = jobsByInstanceId.get(lease.instanceId) ?? [];
         const createJob = [...linkedJobs].reverse().find((j) => j.jobType === 'create') ?? linkedJobs[0] ?? null;
-        const singleCfg = linkedInstance?.singleInstanceConfig && typeof linkedInstance.singleInstanceConfig === 'object' ? (linkedInstance.singleInstanceConfig as Record<string, unknown>) : null;
-        const execCtx = linkedInstance?.resourceSummary?.executionContext && typeof linkedInstance.resourceSummary.executionContext === 'object' ? (linkedInstance.resourceSummary.executionContext as Record<string, unknown>) : null;
-        const resolvedRegionId = (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) || (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) || input.defaultRegion?.trim() || 'RegionOne';
+        const singleCfg =
+          linkedInstance?.singleInstanceConfig && typeof linkedInstance.singleInstanceConfig === 'object'
+            ? (linkedInstance.singleInstanceConfig as Record<string, unknown>)
+            : null;
+        const execCtx =
+          linkedInstance?.resourceSummary?.executionContext && typeof linkedInstance.resourceSummary.executionContext === 'object'
+            ? (linkedInstance.resourceSummary.executionContext as Record<string, unknown>)
+            : null;
+        const resolvedRegionId =
+          (typeof singleCfg?.regionId === 'string' && singleCfg.regionId.trim()) ||
+          (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
+          input.defaultRegion?.trim() ||
+          'RegionOne';
         const created = await createBillingLedgerResourceQuery(this.prisma, {
           cloudProvider: 'openstack', cloudAccountUid: input.cloudAccountUid, regionId: resolvedRegionId,
           cloudResourceId: primaryResourceId, cloudResourceType: 'container_instance',
@@ -669,7 +899,12 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       isPlatformCreatedLedger(item, proof) && item.cloudProvider === 'alibaba_cloud' &&
       item.cloudAccountUid === cloudAccountUid && item.cloudResourceId === cloudResourceId &&
       item.cloudResourceType === cloudResourceType && (!regionId || item.regionId === regionId) &&
-      (item.cloudResourceType !== 'oss_bucket' || Boolean(regionId && readAliyunOssDedicatedBilling(item) && aliyunOssBindingCoversBillingDay(readAliyunOssDedicatedBilling(item)!, billingDate))),
+      (item.cloudResourceType !== 'oss_bucket' ||
+        Boolean(
+          regionId &&
+            readAliyunOssDedicatedBilling(item) &&
+            aliyunOssBindingCoversBillingDay(readAliyunOssDedicatedBilling(item)!, billingDate),
+        )),
     );
     return matches.length === 1 && billingDate >= billingDayText(matches[0]!.billingStartAt) ? matches[0]! : null;
   }

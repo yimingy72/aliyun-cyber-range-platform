@@ -57,7 +57,13 @@ function parseExplicitOpenStackCredentials(input: { accessKeyId?: unknown; acces
   return { accessKeyId, accessKeySecret, providerConfig };
 }
 
-async function runOpenStackCatalogRead<T>(host: OpenStackContextsHost, contextId: string, regionId: string | undefined, label: string, fn: (client: OpenStackClient, targetRegion: string, context: OpenStackReadyCredentials) => Promise<T>): Promise<T> {
+async function runOpenStackCatalogRead<T>(
+  host: OpenStackContextsHost,
+  contextId: string,
+  regionId: string | undefined,
+  label: string,
+  fn: (client: OpenStackClient, targetRegion: string, context: OpenStackReadyCredentials) => Promise<T>,
+): Promise<T> {
   const context = await requireOpenStackContext(host, contextId);
   const targetRegion = regionId?.trim() || context.regionId;
   if (!isRegionId(targetRegion, 'openstack')) throw new BadRequestException('OpenStack 区域名称格式无效。');
@@ -135,13 +141,22 @@ export async function prepareOpenStackContextBinding(prisma: PrismaService, inpu
       } else if (externalNetworkName) {
         const matched = externalNetworks.filter((net) => net.name === externalNetworkName);
         if (matched.length !== 1) {
-          throw new BadRequestException(matched.length === 0 ? `OpenStack 外部网络 ${externalNetworkName} 未在区域 ${resolvedRegionId} 找到。` : `OpenStack 外部网络名称 ${externalNetworkName} 存在多个匹配，请指定 externalNetworkId。`);
+          throw new BadRequestException(
+            matched.length === 0
+              ? `OpenStack 外部网络 ${externalNetworkName} 未在区域 ${resolvedRegionId} 找到。`
+              : `OpenStack 外部网络名称 ${externalNetworkName} 存在多个匹配，请指定 externalNetworkId。`,
+          );
         }
         externalNetworkId = matched[0].id;
       }
     }
 
-    const encryptedContainerRegistry = encryptContainerRegistryConfigSecrets(providerConfig.containerRegistry, existingProviderConfig?.containerRegistry, accountUid, encryptionKey);
+    const encryptedContainerRegistry = encryptContainerRegistryConfigSecrets(
+      providerConfig.containerRegistry,
+      existingProviderConfig?.containerRegistry,
+      accountUid,
+      encryptionKey,
+    );
     resolvedProviderConfig = {
       ...providerConfig, projectId: validation.projectId,
       ...(resolvedProjectName ? { projectName: resolvedProjectName } : {}),
@@ -211,12 +226,18 @@ export async function testOpenStackRegistryConnectionOp(prisma: PrismaService, i
     let existingRow: { provider: string; accountUid: string; status: string; cloudWorkspaceId: string | null; providerConfig: Prisma.JsonValue | null } | null = null;
     let workspaceArchived = false;
     if (input.cloudAccountContextId) {
-      existingRow = await prisma.cloudAccountContext.findUnique({ where: { id: input.cloudAccountContextId }, select: { provider: true, accountUid: true, status: true, cloudWorkspaceId: true, providerConfig: true } });
+      existingRow = await prisma.cloudAccountContext.findUnique({
+        where: { id: input.cloudAccountContextId },
+        select: { provider: true, accountUid: true, status: true, cloudWorkspaceId: true, providerConfig: true },
+      });
       if (existingRow?.cloudWorkspaceId) {
         workspaceArchived = Boolean((await prisma.cloudWorkspace.findUnique({ where: { id: existingRow.cloudWorkspaceId }, select: { archivedAt: true } }))?.archivedAt);
       }
     } else if (input.cloudWorkspaceId) {
-      const space = await prisma.cloudWorkspace.findUnique({ where: { id: input.cloudWorkspaceId }, select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true } });
+      const space = await prisma.cloudWorkspace.findUnique({
+        where: { id: input.cloudWorkspaceId },
+        select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true },
+      });
       workspaceArchived = Boolean(space?.archivedAt);
       if (space?.provider === 'openstack' && !workspaceArchived) {
         existingRow = await prisma.cloudAccountContext.findFirst({
@@ -226,7 +247,14 @@ export async function testOpenStackRegistryConnectionOp(prisma: PrismaService, i
         });
       }
     }
-    if (!workspaceArchived && existingRow?.provider === 'openstack' && existingRow.status !== 'disabled' && existingRow.providerConfig && typeof existingRow.providerConfig === 'object' && !Array.isArray(existingRow.providerConfig)) {
+    if (
+      !workspaceArchived &&
+      existingRow?.provider === 'openstack' &&
+      existingRow.status !== 'disabled' &&
+      existingRow.providerConfig &&
+      typeof existingRow.providerConfig === 'object' &&
+      !Array.isArray(existingRow.providerConfig)
+    ) {
       const storedReg = (existingRow.providerConfig as OpenStackProviderConfig).containerRegistry;
       if (storedReg?.encryptedPassword && storedReg.url) {
         if (!isSameRegistryOrigin(sanitized.url, storedReg.url)) throw new BadRequestException('修改容器镜像仓库地址后请重新输入密码。');
@@ -289,7 +317,10 @@ export async function discoverOpenStackResourcesOp(host: OpenStackContextsHost, 
   }
 }
 
-export async function listOpenStackRegionsOp(host: OpenStackContextsHost, contextId: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regions: OpenStackRegion[] }> {
+export async function listOpenStackRegionsOp(
+  host: OpenStackContextsHost,
+  contextId: string,
+): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regions: OpenStackRegion[] }> {
   const context = await requireOpenStackContext(host, contextId);
   try {
     return { provider: 'openstack', cloudAccountContextId: context.id, regions: await createOpenStackClientFromCredentials(context).listRegions() };
@@ -299,36 +330,61 @@ export async function listOpenStackRegionsOp(host: OpenStackContextsHost, contex
   }
 }
 
-export function listOpenStackAvailabilityZonesOp(host: OpenStackContextsHost, contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; availabilityZones: OpenStackAvailabilityZone[] }> {
+export function listOpenStackAvailabilityZonesOp(
+  host: OpenStackContextsHost,
+  contextId: string,
+  regionId?: string,
+): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; availabilityZones: OpenStackAvailabilityZone[] }> {
   return runOpenStackCatalogRead(host, contextId, regionId, '可用区', async (client, targetRegion, context) => ({
     provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, availabilityZones: await client.listAvailabilityZones(targetRegion),
   }));
 }
 
-export function listOpenStackExternalNetworksOp(host: OpenStackContextsHost, contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; externalNetworks: OpenStackNetwork[] }> {
+export function listOpenStackExternalNetworksOp(
+  host: OpenStackContextsHost,
+  contextId: string,
+  regionId?: string,
+): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; externalNetworks: OpenStackNetwork[] }> {
   return runOpenStackCatalogRead(host, contextId, regionId, '外部网络', async (client, targetRegion, context) => ({
     provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, externalNetworks: await client.listExternalNetworks(targetRegion),
   }));
 }
 
-export function listOpenStackFlavorsOp(host: OpenStackContextsHost, contextId: string, regionId?: string): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; flavors: OpenStackFlavor[] }> {
+export function listOpenStackFlavorsOp(
+  host: OpenStackContextsHost,
+  contextId: string,
+  regionId?: string,
+): Promise<{ provider: 'openstack'; cloudAccountContextId: string; regionId: string; flavors: OpenStackFlavor[] }> {
   return runOpenStackCatalogRead(host, contextId, regionId, '规格列表', async (client, targetRegion, context) => ({
     provider: 'openstack', cloudAccountContextId: context.id, regionId: targetRegion, flavors: sortOpenStackFlavors(await client.listFlavors(targetRegion)),
   }));
 }
 
-export async function listCurrentWorkspaceOpenStackFlavorsOp(host: OpenStackContextsHost, regionId?: string): Promise<{ provider: 'openstack'; regionId: string; flavors: OpenStackFlavor[] }> {
+export async function listCurrentWorkspaceOpenStackFlavorsOp(
+  host: OpenStackContextsHost,
+  regionId?: string,
+): Promise<{ provider: 'openstack'; regionId: string; flavors: OpenStackFlavor[] }> {
   const scope = getCurrentCloudWorkspaceScope();
   if (!scope || 'system' in scope) throw new ForbiddenException('Cloud workspace scope is required.');
   if (scope.provider !== 'openstack') throw new BadRequestException('当前工作空间不是 OpenStack 工作空间。');
   const contextId = await runInSystemCloudWorkspaceScope(async () => {
-    const workspace = await host.prisma.cloudWorkspace.findUnique({ where: { id: scope.cloudWorkspaceId }, select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true } });
+    const workspace = await host.prisma.cloudWorkspace.findUnique({
+      where: { id: scope.cloudWorkspaceId },
+      select: { id: true, provider: true, archivedAt: true, activeCloudAccountContextId: true },
+    });
     if (!workspace || workspace.archivedAt || workspace.provider !== 'openstack') throw new BadRequestException('当前 OpenStack 工作空间不可用。');
     if (workspace.activeCloudAccountContextId) {
-      const active = await host.prisma.cloudAccountContext.findFirst({ where: { id: workspace.activeCloudAccountContextId, cloudWorkspaceId: workspace.id, provider: 'openstack', status: 'ready' }, select: { id: true } });
+      const active = await host.prisma.cloudAccountContext.findFirst({
+        where: { id: workspace.activeCloudAccountContextId, cloudWorkspaceId: workspace.id, provider: 'openstack', status: 'ready' },
+        select: { id: true },
+      });
       if (active) return active.id;
     }
-    const fallback = await host.prisma.cloudAccountContext.findFirst({ where: { cloudWorkspaceId: workspace.id, provider: 'openstack', status: 'ready' }, orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }], select: { id: true } });
+    const fallback = await host.prisma.cloudAccountContext.findFirst({
+      where: { cloudWorkspaceId: workspace.id, provider: 'openstack', status: 'ready' },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+      select: { id: true },
+    });
     if (!fallback) throw new BadRequestException('当前 OpenStack 工作空间尚未配置可用的云账号上下文。');
     return fallback.id;
   });

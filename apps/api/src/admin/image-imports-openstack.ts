@@ -521,7 +521,11 @@ export async function uploadOpenStackImageStream(
   } catch (error) {
     streamUploadActive = false;
     if (counterStream) {
-      try { stream.unpipe(counterStream); } catch { /* ignore unpipe teardown errors */ }
+      try {
+        stream.unpipe(counterStream);
+      } catch {
+        /* ignore unpipe teardown errors */
+      }
       if (!counterStream.destroyed) counterStream.destroy();
     }
     const residualDeleted = createdImageId && client && context

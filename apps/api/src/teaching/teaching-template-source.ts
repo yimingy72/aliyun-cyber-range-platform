@@ -81,7 +81,19 @@ export function checkedVisibleNodes(value: unknown, source: TeachingTemplateSour
 
 function versionFingerprint(v: RangeTemplateVersion) {
   return createHash('sha256')
-    .update(JSON.stringify([v.modulePathOrRef, v.topologyGraph, v.topologySpec, v.scenarioTemplateSpec, v.compiledProvisionSpec, v.compiledSpec, v.variableSchema, v.outputSchema, v.defaultNetworkPolicy]))
+    .update(
+      JSON.stringify([
+        v.modulePathOrRef,
+        v.topologyGraph,
+        v.topologySpec,
+        v.scenarioTemplateSpec,
+        v.compiledProvisionSpec,
+        v.compiledSpec,
+        v.variableSchema,
+        v.outputSchema,
+        v.defaultNetworkPolicy,
+      ]),
+    )
     .digest('hex');
 }
 
@@ -150,7 +162,13 @@ function dependencies(version: RangeTemplateVersion) {
 function verifiedNodes({ rows, containerRows, regionId, zoneId, provider }: ReturnType<typeof dependencies>, byAsset: Map<string, TeachingImageSource>): Node[] {
   const vmNodes = rows.map(({ key, name, assetId, imageId }) => {
     const imageSource = byAsset.get(assetId);
-    if (!imageSource || imageSource.imageId !== imageId || imageSource.provider !== provider || (regionId && regionId !== imageSource.regionId) || (zoneId && zoneId !== imageSource.zoneId)) {
+    if (
+      !imageSource ||
+      imageSource.imageId !== imageId ||
+      imageSource.provider !== provider ||
+      (regionId && regionId !== imageSource.regionId) ||
+      (zoneId && zoneId !== imageSource.zoneId)
+    ) {
       throw unavailable();
     }
     return { key, name, imageSource };
@@ -214,7 +232,13 @@ export async function requireTeachingTemplateSource(
 }
 
 function checkFrozenVersion(version: RangeTemplateVersion | null, frozen: TeachingTemplateSource) {
-  if (!version || version.id !== frozen.versionId || version.cloudWorkspaceId !== frozen.cloudWorkspaceId || version.templateId !== frozen.templateId || versionFingerprint(version) !== frozen.versionFingerprint) {
+  if (
+    !version ||
+    version.id !== frozen.versionId ||
+    version.cloudWorkspaceId !== frozen.cloudWorkspaceId ||
+    version.templateId !== frozen.templateId ||
+    versionFingerprint(version) !== frozen.versionFingerprint
+  ) {
     throw unavailable();
   }
   const { rows, containerRows } = dependencies(version);
@@ -255,7 +279,10 @@ export async function availablePublishedTemplateQuestions(
   const scoped = questions.flatMap((q) => (q.templateSource ? [{ id: q.id, source: q.templateSource }] : []));
   const available = new Set<string>();
   if (!scoped.length) return available;
-  const workspaceId = cloudWorkspaceId ?? (await tx.teachingClass.findFirst({ where: { id: classId, deletedAt: null }, select: { cloudWorkspaceId: true } }))?.cloudWorkspaceId ?? null;
+  const workspaceId =
+    cloudWorkspaceId ??
+    (await tx.teachingClass.findFirst({ where: { id: classId, deletedAt: null }, select: { cloudWorkspaceId: true } }))?.cloudWorkspaceId ??
+    null;
   if (!workspaceId) return available;
 
   const versions = await tx.rangeTemplateVersion.findMany({
@@ -265,8 +292,12 @@ export async function availablePublishedTemplateQuestions(
   const valid = await availablePublishedTaskImageSources(tx, workspaceId, scoped.flatMap((q) => q.source.nodes.flatMap((n) => (n.imageSource ? [n.imageSource] : []))));
   for (const { id, source } of scoped) {
     if (!source.nodes.every((n) => !n.imageSource || valid.has(n.imageSource))) continue;
-    try { checkFrozenVersion(byId.get(source.versionId) ?? null, source); available.add(id); }
-    catch (e) { if (!(e instanceof ConflictException)) throw e; }
+    try {
+      checkFrozenVersion(byId.get(source.versionId) ?? null, source);
+      available.add(id);
+    } catch (e) {
+      if (!(e instanceof ConflictException)) throw e;
+    }
   }
   return available;
 }
@@ -336,11 +367,19 @@ export async function listTeachingTemplates(tx: Tx, workspaceId: string, page: n
       try {
         const facts = dependencies(version);
         return facts.provider === root.cloudProvider ? [{ root, version, facts }] : [];
-      } catch (e) { if (e instanceof ConflictException) return []; throw e; }
+      } catch (e) {
+        if (e instanceof ConflictException) return [];
+        throw e;
+      }
     });
     const images = await publicCandidateImages(tx, workspaceId, [...new Set(candidates.flatMap((c) => c.facts.rows.map((r) => r.assetId)))]);
     for (const { root, version, facts } of candidates) {
-      try { verifiedNodes(facts, images); } catch (e) { if (e instanceof ConflictException) continue; throw e; }
+      try {
+        verifiedNodes(facts, images);
+      } catch (e) {
+        if (e instanceof ConflictException) continue;
+        throw e;
+      }
       if (total >= (page - 1) * pageSize && items.length < pageSize) {
         items.push({
           id: root.id, versionId: version.id, version: version.version, name: root.name,

@@ -27,18 +27,48 @@ export class ContainerExecAuthError extends Error {
   }
 }
 
-export interface ContainerExecTerminalConfig { tokenSecret: string; defaultTtlSeconds?: number; defaultIdleTimeoutMs?: number; maxInputFrameBytes?: number }
-export interface ContainerExecClientResolver { resolveDockerClient(hostKey: string, cloudWorkspaceId?: string): Promise<DockerMtlsClientLike> | DockerMtlsClientLike }
+export interface ContainerExecTerminalConfig {
+  tokenSecret: string;
+  defaultTtlSeconds?: number;
+  defaultIdleTimeoutMs?: number;
+  maxInputFrameBytes?: number;
+}
+
+export interface ContainerExecClientResolver {
+  resolveDockerClient(hostKey: string, cloudWorkspaceId?: string): Promise<DockerMtlsClientLike> | DockerMtlsClientLike;
+}
+
 export interface IssueContainerExecTokenInput {
-  userId: string; workspaceId: string; instanceId: string; hostKey: string; containerId: string;
-  ttlSeconds?: number; shell?: string[]; user?: string; maxSessionEndAt?: number;
+  userId: string;
+  workspaceId: string;
+  instanceId: string;
+  hostKey: string;
+  containerId: string;
+  ttlSeconds?: number;
+  shell?: string[];
+  user?: string;
+  maxSessionEndAt?: number;
 }
-export interface IssuedContainerExecToken { token: string; payload: ContainerExecTokenPayload; expiresAt: string }
+
+export interface IssuedContainerExecToken {
+  token: string;
+  payload: ContainerExecTokenPayload;
+  expiresAt: string;
+}
+
 export interface OpenContainerExecSessionRequest {
-  token: string; expectedContext: ContainerExecTokenExpectedContext; transport: ContainerExecBridgeTransport;
-  preverifiedPayload?: ContainerExecTokenPayload; idleTimeoutMs?: number; onClosed?: (reason: string) => void;
+  token: string;
+  expectedContext: ContainerExecTokenExpectedContext;
+  transport: ContainerExecBridgeTransport;
+  preverifiedPayload?: ContainerExecTokenPayload;
+  idleTimeoutMs?: number;
+  onClosed?: (reason: string) => void;
 }
-export interface ActiveContainerExecSession { readonly info: ContainerExecSessionPublicInfo; close(reason?: string): void }
+
+export interface ActiveContainerExecSession {
+  readonly info: ContainerExecSessionPublicInfo;
+  close(reason?: string): void;
+}
 
 @Injectable()
 export class ContainerExecTerminalService {
@@ -184,21 +214,41 @@ export class ContainerExecTerminalService {
     let streamHandle: DockerExecStreamHandle;
     try {
       dockerClient = await this.clientResolver.resolveDockerClient(payload.hostKey, payload.workspaceId);
-      if (closed) { request.onClosed?.('client_disconnected_during_handshake'); throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal attach completed.'); }
+      if (closed) {
+        request.onClosed?.('client_disconnected_during_handshake');
+        throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal attach completed.');
+      }
       exec = await dockerClient.createExec(payload.containerId, {
-        cmd: payload.shell?.length ? payload.shell : ['/bin/sh'], user: payload.user, tty: true,
-        privileged: false, env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, consoleSize: [24, 80],
+        cmd: payload.shell?.length ? payload.shell : ['/bin/sh'],
+        user: payload.user,
+        tty: true,
+        privileged: false,
+        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        consoleSize: [24, 80],
       });
-      if (closed) { request.onClosed?.('client_disconnected_during_handshake'); throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal stream started.'); }
+      if (closed) {
+        request.onClosed?.('client_disconnected_during_handshake');
+        throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected before terminal stream started.');
+      }
       streamHandle = await dockerClient.startExecStream(exec.id, { tty: true });
     } catch (err) {
       if (err instanceof ContainerExecAuthError) throw err;
-      if (!closed) { try { request.transport.close(1011, 'Container terminal backend unavailable'); } catch { /* ignore */ } }
+      if (!closed) {
+        try {
+          request.transport.close(1011, 'Container terminal backend unavailable');
+        } catch {
+          /* ignore */
+        }
+      }
       throw new ContainerExecAuthError('EXEC_START_FAILED', 'Failed to attach container interactive terminal.');
     }
 
     if (closed) {
-      try { streamHandle.close(); } catch { /* ignore */ }
+      try {
+        streamHandle.close();
+      } catch {
+        /* ignore */
+      }
       request.onClosed?.('client_disconnected_during_handshake');
       throw new ContainerExecAuthError('CLIENT_DISCONNECTED', 'Client disconnected during terminal handshake.');
     }
@@ -229,12 +279,30 @@ export class ContainerExecTerminalService {
     const cleanup = (reason: string, wsCloseCode?: number, wsCloseReason?: string) => {
       if (closed) return;
       closed = true;
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
-      if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = undefined; }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
+      }
       this.activeSessions.delete(sessionId);
-      try { streamHandle.close(); } catch { /* ignore */ }
-      if (wsCloseCode !== undefined) { try { request.transport.close(wsCloseCode, wsCloseReason); } catch { /* ignore */ } }
-      if (reason === 'client_disconnected' || reason === 'idle_timeout') void dockerClient.inspectExec(exec.id).catch(() => undefined);
+      try {
+        streamHandle.close();
+      } catch {
+        /* ignore */
+      }
+      if (wsCloseCode !== undefined) {
+        try {
+          request.transport.close(wsCloseCode, wsCloseReason);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (reason === 'client_disconnected' || reason === 'idle_timeout') {
+        void dockerClient.inspectExec(exec.id).catch(() => undefined);
+      }
       request.onClosed?.(reason);
     };
     closeHandler = (reason: string) => cleanup(reason);
@@ -263,8 +331,12 @@ export class ContainerExecTerminalService {
       if (closed) return;
       resetIdleTimer();
       let parsed: unknown;
-      try { parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString('utf8') : raw); }
-      catch { sendServerMessage({ type: 'error', code: 'INVALID_CONTROL_FRAME', message: 'Control message must be valid JSON.' }); return; }
+      try {
+        parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString('utf8') : raw);
+      } catch {
+        sendServerMessage({ type: 'error', code: 'INVALID_CONTROL_FRAME', message: 'Control message must be valid JSON.' });
+        return;
+      }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         sendServerMessage({ type: 'error', code: 'INVALID_CONTROL_FRAME', message: 'Control message must be a JSON object.' });
         return;
@@ -296,7 +368,10 @@ export class ContainerExecTerminalService {
     resetIdleTimer();
     if (typeof payload.maxSessionEndAt === 'number' && Number.isFinite(payload.maxSessionEndAt)) {
       const remainingMs = payload.maxSessionEndAt * 1000 - this.clock().getTime();
-      if (remainingMs <= 0) { cleanup('attempt_deadline_reached', 4008, 'Session deadline reached'); return sessionHandle; }
+      if (remainingMs <= 0) {
+        cleanup('attempt_deadline_reached', 4008, 'Session deadline reached');
+        return sessionHandle;
+      }
       deadlineTimer = setTimeout(() => cleanup('attempt_deadline_reached', 4008, 'Session deadline reached'), Math.min(remainingMs, 2_147_483_647));
       deadlineTimer.unref?.();
     }
@@ -311,7 +386,10 @@ export class ContainerExecTerminalService {
   closeSessionsForInstance(instanceId: string, reason = 'instance_closed'): number {
     let closedCount = 0;
     for (const session of [...this.activeSessions.values()]) {
-      if (session.info.instanceId === instanceId) { session.close(reason); closedCount += 1; }
+      if (session.info.instanceId === instanceId) {
+        session.close(reason);
+        closedCount += 1;
+      }
     }
     return closedCount;
   }

@@ -35,10 +35,20 @@ export type AlibabaCloudOpenTofuRenderedVariables = {
     instance_type_policies: Record<string, unknown>;
     attempted_zones?: Array<{ zone_id: string; can_create_all_hosts: boolean; estimated_total_price: number | null; reason?: string }>;
   };
-  dmz_cidr: string; office_cidr: string; server_cidr: string;
-  dmz_private_ip: string; office_private_ip: string; server_private_ip: string;
-  instance_type: string; image_id: string; host_passwords: Record<string, string>; instance_password: string;
-  allowed_ingress_cidr: string; internet_max_bandwidth_out?: number; system_disk_category?: string; system_disk_size?: number;
+  dmz_cidr: string;
+  office_cidr: string;
+  server_cidr: string;
+  dmz_private_ip: string;
+  office_private_ip: string;
+  server_private_ip: string;
+  instance_type: string;
+  image_id: string;
+  host_passwords: Record<string, string>;
+  instance_password: string;
+  allowed_ingress_cidr: string;
+  internet_max_bandwidth_out?: number;
+  system_disk_category?: string;
+  system_disk_size?: number;
   tags: Record<string, string>;
 };
 
@@ -73,7 +83,9 @@ export class AlibabaCloudOpenTofuRenderer {
       if (backends.has(backend)) throw new Error('Alibaba DNAT backend protocol, IP and internal port must be unique per NAT gateway');
       backends.add(backend);
       if (!entry.backendPrivateIp) continue;
-      const interfaces = plan.hostNetworkInterfaces.find((i) => i.hostKey === entry.backendHostKey)?.interfaces ?? (host ? [{ privateIp: host.privateIp, zoneKey: host.zoneKey }] : []);
+      const interfaces =
+        plan.hostNetworkInterfaces.find((i) => i.hostKey === entry.backendHostKey)?.interfaces
+        ?? (host ? [{ privateIp: host.privateIp, zoneKey: host.zoneKey }] : []);
       if (!interfaces.some((nic) => nic.privateIp === entry.backendPrivateIp && (!entry.backendZoneKey || nic.zoneKey === entry.backendZoneKey))) {
         throw new Error('DNAT must target an owned host NIC in the mapped zone');
       }

@@ -11,7 +11,12 @@ import { buildWindowsDnsUserData } from './guest-dns-scripts';
 const DEFAULT_OPENSTACK_DNS_NAMESERVERS = ['223.5.5.5', '114.114.114.114'];
 const IPV4_PATTERN = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
-export type OpenStackRangeHostFlavorSelection = { flavorId?: string; flavorName?: string; instanceType?: string; vcpus?: number };
+export type OpenStackRangeHostFlavorSelection = {
+  flavorId?: string;
+  flavorName?: string;
+  instanceType?: string;
+  vcpus?: number;
+};
 
 export type RenderOpenStackRangeVariablesInput = {
   plan: EnterpriseProvisionPlan;
@@ -45,18 +50,36 @@ export type RenderOpenStackRangeVariablesInput = {
 };
 
 export type RenderedOpenStackSecurityGroupRule = {
-  key: string; host_key: string; device_index: number | null; nic_key: string;
-  direction: 'ingress' | 'egress'; action: 'ACCEPT' | 'DROP'; protocol: 'tcp' | 'udp' | 'icmp' | 'all';
-  port: string; port_range_min: number | null; port_range_max: number | null;
-  cidr_block: string; remote_group_nic_key: string; priority: number; description: string;
+  key: string;
+  host_key: string;
+  device_index: number | null;
+  nic_key: string;
+  direction: 'ingress' | 'egress';
+  action: 'ACCEPT' | 'DROP';
+  protocol: 'tcp' | 'udp' | 'icmp' | 'all';
+  port: string;
+  port_range_min: number | null;
+  port_range_max: number | null;
+  cidr_block: string;
+  remote_group_nic_key: string;
+  priority: number;
+  description: string;
 };
 
 export type OpenStackRangeRenderedVariables = {
-  resource_name_prefix: string; range_instance_id: string; region: string; zone_id: string;
-  external_network_id: string; external_network_name: string; default_dns_nameservers: string[];
+  resource_name_prefix: string;
+  range_instance_id: string;
+  region: string;
+  zone_id: string;
+  external_network_id: string;
+  external_network_name: string;
+  default_dns_nameservers: string[];
   non_snat_zone_mode: 'isolated_router' | 'shared_router' | 'none';
-  default_egress_allow_all: boolean; default_key_pair: string; default_config_drive: boolean;
-  enable_neutron_tags: boolean; entry_host_key: string;
+  default_egress_allow_all: boolean;
+  default_key_pair: string;
+  default_config_drive: boolean;
+  enable_neutron_tags: boolean;
+  entry_host_key: string;
   network_zones: Array<{ key: string; name: string; cidr: string; enable_snat: boolean; dns_nameservers: string[] }>;
   hosts: Array<{
     key: string; name: string; host_name: string; image_id: string; flavor_id: string; flavor_name: string;
@@ -226,7 +249,13 @@ export function renderOpenStackRangeVariables(input: RenderOpenStackRangeVariabl
       diskQuotaGb: c.diskQuotaGb, privileged: c.privileged, capabilitiesAdd: c.capabilitiesAdd,
       command: c.command, entrypoint: c.entrypoint,
       securityRules: [
-        ...rangeCidrs.map((cidr) => ({ direction: 'ingress' as const, action: 'accept' as const, protocol: 'all' as const, remoteIpPrefix: cidr, description: `Allow intra-range traffic from ${cidr}` })),
+        ...rangeCidrs.map((cidr) => ({
+          direction: 'ingress' as const,
+          action: 'accept' as const,
+          protocol: 'all' as const,
+          remoteIpPrefix: cidr,
+          description: `Allow intra-range traffic from ${cidr}`,
+        })),
         ...plan.dnatEntries.filter((e) => e.backendHostKey === c.key).map((e) => ({
           direction: 'ingress' as const, action: 'accept' as const,
           protocol: (e.protocol.trim().toLowerCase() === 'udp' ? 'udp' : 'tcp') as 'tcp' | 'udp',
@@ -257,7 +286,14 @@ export function renderOpenStackRangeVariables(input: RenderOpenStackRangeVariabl
     }
     const protocol = entry.protocol.trim().toLowerCase();
     if (protocol !== 'tcp' && protocol !== 'udp') throw new Error(`OpenStack DNAT 规则「${entry.key}」协议仅支持 tcp/udp，当前为 ${entry.protocol}。`);
-    if (!Number.isInteger(entry.externalPort) || entry.externalPort < 1 || entry.externalPort > 65535 || !Number.isInteger(entry.internalPort) || entry.internalPort < 1 || entry.internalPort > 65535) {
+    if (
+      !Number.isInteger(entry.externalPort) ||
+      entry.externalPort < 1 ||
+      entry.externalPort > 65535 ||
+      !Number.isInteger(entry.internalPort) ||
+      entry.internalPort < 1 ||
+      entry.internalPort > 65535
+    ) {
       throw new Error(`OpenStack DNAT 规则「${entry.key}」端口号超出 1..65535 范围。`);
     }
     const tuple = `${entry.eipKey}:${entry.externalPort}:${protocol}`;
@@ -277,7 +313,12 @@ export function renderOpenStackRangeVariables(input: RenderOpenStackRangeVariabl
     }
 
     const matchingNic = entry.backendPrivateIp
-      ? interfaces.find((n) => n.host_key === entry.backendHostKey && (n.private_ip === entry.backendPrivateIp || n.secondary_ips.includes(entry.backendPrivateIp!)) && (!entry.backendZoneKey || n.zone_key === entry.backendZoneKey))
+      ? interfaces.find(
+          (n) =>
+            n.host_key === entry.backendHostKey &&
+            (n.private_ip === entry.backendPrivateIp || n.secondary_ips.includes(entry.backendPrivateIp!)) &&
+            (!entry.backendZoneKey || n.zone_key === entry.backendZoneKey),
+        )
       : interfaces.find((n) => n.host_key === entry.backendHostKey && (entry.backendZoneKey ? n.zone_key === entry.backendZoneKey : n.device_index === 0));
     if (!matchingNic) throw new Error(`OpenStack DNAT 规则「${entry.key}」目标 IP/网段与主机 ${entry.backendHostKey} 网卡不匹配。`);
 
@@ -302,12 +343,29 @@ export function renderOpenStackRangeVariables(input: RenderOpenStackRangeVariabl
       eips.push({
         key: eip.key, name: eip.name, mode: 'direct', bind_host_key: eip.bindTargetKey,
         bind_device_index: 0, bind_nic_key: primaryNic?.key ?? '',
-        creation_intent_id: sha256Intent(['openstack', 'eip-direct', account.cloudAccountContextId, account.accountUid, input.rangeInstanceId, input.tags.PlatformCreateJobId, eip.key, eip.bindTargetKey]),
+        creation_intent_id: sha256Intent([
+          'openstack',
+          'eip-direct',
+          account.cloudAccountContextId,
+          account.accountUid,
+          input.rangeInstanceId,
+          input.tags.PlatformCreateJobId,
+          eip.key,
+          eip.bindTargetKey,
+        ]),
       });
     } else if (dnatEipKeys.has(eip.key) || !snatEipKeys.has(eip.key)) {
       eips.push({
         key: eip.key, name: eip.name, mode: 'dnat', bind_host_key: '', bind_device_index: 0, bind_nic_key: '',
-        creation_intent_id: sha256Intent(['openstack', 'eip-dnat', account.cloudAccountContextId, account.accountUid, input.rangeInstanceId, input.tags.PlatformCreateJobId, eip.key]),
+        creation_intent_id: sha256Intent([
+          'openstack',
+          'eip-dnat',
+          account.cloudAccountContextId,
+          account.accountUid,
+          input.rangeInstanceId,
+          input.tags.PlatformCreateJobId,
+          eip.key,
+        ]),
       });
     }
   }

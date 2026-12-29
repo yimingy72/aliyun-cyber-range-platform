@@ -8,19 +8,36 @@ import { OpenStackClient, OpenStackRequestError } from './openstack-client';
 import type { OpenStackProviderConfig } from './openstack-types';
 
 export type SystemCloudConfig = {
-  provider: 'alibaba_cloud'; defaultRegion: string; defaultZoneId: string;
-  accessKeyId: string; accessKeySecret: string; imageImportBucket: string;
+  provider: 'alibaba_cloud';
+  defaultRegion: string;
+  defaultZoneId: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+  imageImportBucket: string;
 };
 export type SystemCloudAccountContext = Omit<SystemCloudConfig, 'provider'> & {
-  provider: CloudWorkspaceProvider; cloudAccountContextId?: string | null;
-  accountUid: string | null; accountUidResolved: boolean; providerConfig?: OpenStackProviderConfig | null;
+  provider: CloudWorkspaceProvider;
+  cloudAccountContextId?: string | null;
+  accountUid: string | null;
+  accountUidResolved: boolean;
+  providerConfig?: OpenStackProviderConfig | null;
 };
 export type InstanceTypeAvailabilityMatch = {
-  instanceTypeId: string; cpu: number; memoryGiB: number; family: string; generation: string; architecture: string;
+  instanceTypeId: string;
+  cpu: number;
+  memoryGiB: number;
+  family: string;
+  generation: string;
+  architecture: string;
 };
 export type InstanceTypeAvailabilitySnapshot = {
-  cpu: number; memory: number; regionId: string; zoneId: string;
-  exactAvailable: boolean; matches: InstanceTypeAvailabilityMatch[]; warning: string | null;
+  cpu: number;
+  memory: number;
+  regionId: string;
+  zoneId: string;
+  exactAvailable: boolean;
+  matches: InstanceTypeAvailabilityMatch[];
+  warning: string | null;
 };
 
 export const MASKED_SYSTEM_CLOUD_SECRET = '********';
@@ -29,13 +46,28 @@ const ALICLOUD_PAGE_SIZE = 100;
 const DEFAULT_SYSTEM_DISK_CATEGORY = 'cloud_essd';
 
 type MaybeArray<T> = T | T[];
+type AliyunSupportedResource = {
+  Status?: string;
+  Value?: string;
+};
+type AliyunAvailableResource = {
+  Type?: string;
+  SupportedResources?: { SupportedResource?: MaybeArray<AliyunSupportedResource> };
+};
 type AliyunDescribeAvailableResourceResponse = {
-  AvailableZones?: { AvailableZone?: MaybeArray<{ AvailableResources?: { AvailableResource?: MaybeArray<{ Type?: string; SupportedResources?: { SupportedResource?: MaybeArray<{ Status?: string; Value?: string }> } }> } }> };
+  AvailableZones?: {
+    AvailableZone?: MaybeArray<{
+      AvailableResources?: { AvailableResource?: MaybeArray<AliyunAvailableResource> };
+    }>;
+  };
 };
 
 const normalizeValue = (value: string | null | undefined) => value?.trim() ?? '';
 const normalizeArray = <T>(value: MaybeArray<T> | null | undefined): T[] => (!value ? [] : Array.isArray(value) ? value : [value]);
-const toNumber = (value: number | string | undefined) => { const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0; return Number.isFinite(n) ? n : 0; };
+const toNumber = (value: number | string | undefined) => {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(n) ? n : 0;
+};
 
 export function maskSystemCloudConfig(snapshot: SystemCloudConfig): SystemCloudConfig {
   return {
@@ -72,7 +104,10 @@ export class SystemConfigService {
       return { ...selected, provider: 'alibaba_cloud' };
     }
     const active = await this.resolveActiveContextSnapshot();
-    if (active) { this.syncProcessEnv(active.snapshot); return active.snapshot; }
+    if (active) {
+      this.syncProcessEnv(active.snapshot);
+      return active.snapshot;
+    }
 
     const existing = await this.prisma.systemCloudConfig.findUnique({ where: { id: SYSTEM_CLOUD_CONFIG_ROW_ID } });
     if (existing) {
@@ -82,7 +117,13 @@ export class SystemConfigService {
     }
 
     const snapshot = this.readEnvSnapshot();
-    const persisted = { provider: snapshot.provider, defaultRegion: snapshot.defaultRegion, defaultZoneId: snapshot.defaultZoneId, accessKeyId: snapshot.accessKeyId, accessKeySecret: snapshot.accessKeySecret };
+    const persisted = {
+      provider: snapshot.provider,
+      defaultRegion: snapshot.defaultRegion,
+      defaultZoneId: snapshot.defaultZoneId,
+      accessKeyId: snapshot.accessKeyId,
+      accessKeySecret: snapshot.accessKeySecret,
+    };
     await this.prisma.systemCloudConfig.upsert({ where: { id: SYSTEM_CLOUD_CONFIG_ROW_ID }, update: persisted, create: { id: SYSTEM_CLOUD_CONFIG_ROW_ID, ...persisted } });
     this.syncProcessEnv(snapshot);
     return snapshot;
@@ -212,7 +253,15 @@ export class SystemConfigService {
       context = await this.getAccountContextById(id);
     }
     if (options.regionId && context.defaultRegion !== options.regionId) throw new BadRequestException('部署区域与镜像来源不一致。');
-    if (!context.cloudAccountContextId || !context.accountUidResolved || !context.accountUid || !context.defaultRegion || !context.defaultZoneId || !context.accessKeyId || !context.accessKeySecret) {
+    if (
+      !context.cloudAccountContextId ||
+      !context.accountUidResolved ||
+      !context.accountUid ||
+      !context.defaultRegion ||
+      !context.defaultZoneId ||
+      !context.accessKeyId ||
+      !context.accessKeySecret
+    ) {
       throw new BadRequestException('云资源执行缺少已验证且冻结的云账号配置。');
     }
     if (scope && !('system' in scope) && (context.provider !== scope.provider || context.accountUid !== scope.accountUid)) {
@@ -246,7 +295,16 @@ export class SystemConfigService {
     if (!space || space.archivedAt || !space.accountUid || space.isReadOnly) {
       throw new BadRequestException('后台任务的云账号工作空间未核验或绑定已删除，已保留原任务与资源记录。');
     }
-    return runInCloudWorkspace({ cloudWorkspaceId: space.id, provider: space.provider, accountUid: space.accountUid, isReadOnly: space.isReadOnly, actorUserId: 'system:worker' }, work);
+    return runInCloudWorkspace(
+      {
+        cloudWorkspaceId: space.id,
+        provider: space.provider,
+        accountUid: space.accountUid,
+        isReadOnly: space.isReadOnly,
+        actorUserId: 'system:worker',
+      },
+      work,
+    );
   }
 
   async listExecutionCloudWorkspaces() {
@@ -288,7 +346,17 @@ export class SystemConfigService {
     const selectedContextId = scope.cloudAccountContextId ?? space.activeCloudAccountContextId;
     if (!selectedContextId) {
       if (space.isReadOnly && !space.accountUid) {
-        return { provider: space.provider, cloudAccountContextId: null, accountUid: null, accountUidResolved: false, defaultRegion: '', defaultZoneId: '', accessKeyId: '', accessKeySecret: '', imageImportBucket: '' };
+        return {
+          provider: space.provider,
+          cloudAccountContextId: null,
+          accountUid: null,
+          accountUidResolved: false,
+          defaultRegion: '',
+          defaultZoneId: '',
+          accessKeyId: '',
+          accessKeySecret: '',
+          imageImportBucket: '',
+        };
       }
       throw new BadRequestException('当前工作空间未绑定可用的云账号配置。');
     }
@@ -310,7 +378,14 @@ export class SystemConfigService {
     };
   }
 
-  private toSnapshot(config: { provider: string; defaultRegion: string; defaultZoneId: string; accessKeyId: string; accessKeySecret: string; imageImportBucket?: string }): SystemCloudConfig {
+  private toSnapshot(config: {
+    provider: string;
+    defaultRegion: string;
+    defaultZoneId: string;
+    accessKeyId: string;
+    accessKeySecret: string;
+    imageImportBucket?: string;
+  }): SystemCloudConfig {
     if (config.provider !== 'alibaba_cloud') throw new BadRequestException('当前版本尚未开放腾讯云全局活跃配置，请保留阿里云全局账号并通过独立入口验证腾讯云。');
     return {
       provider: 'alibaba_cloud', defaultRegion: normalizeValue(config.defaultRegion), defaultZoneId: normalizeValue(config.defaultZoneId),
@@ -380,7 +455,16 @@ export class SystemConfigService {
         const cpu = toNumber(item.CpuCoreCount);
         const memoryGiB = toNumber(item.MemorySize);
         return instanceTypeId && cpu && memoryGiB
-          ? [{ instanceTypeId, cpu, memoryGiB, family: normalizeValue(item.InstanceTypeFamily), generation: typeof item.Generation === 'string' ? item.Generation.trim() : String(item.Generation ?? ''), architecture: normalizeValue(item.CpuArchitecture).toUpperCase() }]
+          ? [
+              {
+                instanceTypeId,
+                cpu,
+                memoryGiB,
+                family: normalizeValue(item.InstanceTypeFamily),
+                generation: typeof item.Generation === 'string' ? item.Generation.trim() : String(item.Generation ?? ''),
+                architecture: normalizeValue(item.CpuArchitecture).toUpperCase(),
+              },
+            ]
           : [];
       });
     } catch (error) {

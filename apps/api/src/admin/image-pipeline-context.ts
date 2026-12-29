@@ -62,7 +62,11 @@ export function isCloudImageRecordInScope(
   record: { provider: string; accountUid: string | null; regionId: string },
   accountContext: { provider: string; accountUid: string | null; defaultRegion: string },
 ): boolean {
-  return record.provider === accountContext.provider && record.accountUid === accountContext.accountUid && Boolean(accountContext.accountUid || record.regionId === accountContext.defaultRegion);
+  return (
+    record.provider === accountContext.provider &&
+    record.accountUid === accountContext.accountUid &&
+    Boolean(accountContext.accountUid || record.regionId === accountContext.defaultRegion)
+  );
 }
 
 export function topologyRegion(spec?: Record<string, unknown> | null): string | undefined {
@@ -145,10 +149,16 @@ export async function assertCustomSnapshotNotInUse(
       topologyRegion(inst.runtimeScenarioTemplateSpec) ?? topologyRegion(inst.runtimeCompiledProvisionSpec) ??
       topologyRegion(sourceVersions[idx]?.scenarioTemplateSpec);
     const scopedIds = region && region !== snapshot.regionId ? new Set<string>() : imageIds;
+    const runtimeReferenced =
+      containsImageReference(inst.runtimeScenarioTemplateSpec, assetIds, scopedIds) ||
+      containsImageReference(inst.runtimeCompiledProvisionSpec, assetIds, scopedIds);
+    const draftReferenced =
+      containsImageReference(inst.draftScenarioTemplateSpec, assetIds, scopedIds) ||
+      containsImageReference(inst.draftCompiledProvisionSpec, assetIds, scopedIds);
     const basis = [
       ...((cfg?.platformImageAssetId && assetIds.has(cfg.platformImageAssetId)) || (cfg?.imageId && scopedIds.has(cfg.imageId)) ? ['single-instance'] : []),
-      ...(containsImageReference(inst.runtimeScenarioTemplateSpec, assetIds, scopedIds) || containsImageReference(inst.runtimeCompiledProvisionSpec, assetIds, scopedIds) ? ['runtime'] : []),
-      ...(containsImageReference(inst.draftScenarioTemplateSpec, assetIds, scopedIds) || containsImageReference(inst.draftCompiledProvisionSpec, assetIds, scopedIds) ? ['draft'] : []),
+      ...(runtimeReferenced ? ['runtime'] : []),
+      ...(draftReferenced ? ['draft'] : []),
       ...(containsImageReference(inst.resourceSummary, assetIds, scopedIds) ? ['resource-summary'] : []),
       ...(containsImageReference(sourceVersions[idx], assetIds, scopedIds) ? ['unfrozen-source-version'] : []),
     ];
@@ -174,7 +184,9 @@ export async function assertCustomSnapshotNotInUse(
     if (template.visibility === 'platform' && published && draft) consumedVersions.push({ version: published, basis: 'current-publication' });
     const basis = consumedVersions
       .filter(({ version }) => {
-        const region = topologyRegion(version?.scenarioTemplateSpec ?? template.scenarioTemplateSpec) ?? topologyRegion(version?.compiledProvisionSpec ?? template.compiledProvisionSpec);
+        const region =
+          topologyRegion(version?.scenarioTemplateSpec ?? template.scenarioTemplateSpec)
+          ?? topologyRegion(version?.compiledProvisionSpec ?? template.compiledProvisionSpec);
         const scopedIds = region && region !== snapshot.regionId ? new Set<string>() : imageIds;
         return [
           version?.topologySpec ?? template.topologySpec, version?.topologyGraph ?? template.topologyGraph,
@@ -239,8 +251,14 @@ export async function listOpenStackRegionSnapshots(
   const seen = new Set<string>();
   const append = (images: OpenStackImage[], strict: boolean) => {
     for (const image of images) {
-      if (!image.id?.trim()) { if (strict) throw new BadGatewayException('OpenStack Glance 镜像缺少有效 ID。'); continue; }
-      if (seen.has(image.id)) { if (strict) throw new BadGatewayException('OpenStack Glance 镜像列表存在重复 ID。'); continue; }
+      if (!image.id?.trim()) {
+        if (strict) throw new BadGatewayException('OpenStack Glance 镜像缺少有效 ID。');
+        continue;
+      }
+      if (seen.has(image.id)) {
+        if (strict) throw new BadGatewayException('OpenStack Glance 镜像列表存在重复 ID。');
+        continue;
+      }
       seen.add(image.id);
       if (isOpenStackImageActiveStatus(image.status) && classifyOpenStackImageScope(image, projectId) === scope) {
         snapshots.push(mapOpenStackImageToSnapshot(image, lastSyncedAt));
@@ -265,7 +283,10 @@ export async function collectOpenStackAssociatedSnapshotIds(
     ...(glanceImage ? parseOpenStackBlockDeviceMapping(glanceImage).snapshotIds : []),
   ]);
   const expectedWorkspaceId = snapshot.cloudWorkspaceId ?? 'legacy-unbound';
-  const artifacts = (await prisma.packedImageArtifact.findMany({ where: { sourceSnapshotId: snapshot.id }, orderBy: { createdAt: 'desc' } })) as unknown as PackedImageArtifactRecord[];
+  const artifacts = (await prisma.packedImageArtifact.findMany({
+    where: { sourceSnapshotId: snapshot.id },
+    orderBy: { createdAt: 'desc' },
+  })) as unknown as PackedImageArtifactRecord[];
   for (const artifact of artifacts) {
     if (
       (artifact.cloudProvider ?? 'alibaba_cloud') === 'openstack' &&

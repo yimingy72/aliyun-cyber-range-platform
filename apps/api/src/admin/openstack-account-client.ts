@@ -17,7 +17,10 @@ export function resolveOpenStackNoVncPublicBaseUrl(
   return caddyHost && !caddyHost.includes('://') ? `https://${caddyHost}/vnc-proxy` : undefined;
 }
 
-export type OpenStackClientOverrides = { timeoutMs?: number; maxRetries?: number };
+export type OpenStackClientOverrides = {
+  timeoutMs?: number;
+  maxRetries?: number;
+};
 
 export function createOpenStackClient(
   account: SystemCloudAccountContext,

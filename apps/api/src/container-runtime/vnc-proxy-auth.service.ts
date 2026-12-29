@@ -210,7 +210,15 @@ export class VncProxyAuthService {
 
   async issueCookieForOpenVnc(
     response: Response | undefined,
-    input: { userId: string; workspaceId?: string | null; cloudAccountContextId?: string | null; instanceId?: string | null; ttlSeconds?: number; forwardedProto?: string; vncUrl?: string | null },
+    input: {
+      userId: string;
+      workspaceId?: string | null;
+      cloudAccountContextId?: string | null;
+      instanceId?: string | null;
+      ttlSeconds?: number;
+      forwardedProto?: string;
+      vncUrl?: string | null;
+    },
   ): Promise<void> {
     if (!response) return;
     const vncUrl = input.vncUrl?.trim() ?? '';

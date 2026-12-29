@@ -6,18 +6,52 @@ import {
   validateForwardTarget, type ForwardTargetGuardOptions, type Ipv4CidrEntry,
 } from './port-mapping-target-guard';
 
-export type GatewayMappingSpec = { id: string; publicPort: number; targetIp: string; targetPort: number; protocol?: string; label?: string };
-export type PlatformIngressGatewayLogger = { log(message: string): void; warn(message: string): void; error(message: string): void };
+export type GatewayMappingSpec = {
+  id: string;
+  publicPort: number;
+  targetIp: string;
+  targetPort: number;
+  protocol?: string;
+  label?: string;
+};
+
+export type PlatformIngressGatewayLogger = {
+  log(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+};
+
 export type PlatformIngressGatewayOptions = {
   fetchActiveMappings: () => Promise<GatewayMappingSpec[]>;
   fetchBlockedControlPlaneIps?: () => Promise<ReadonlySet<string>>;
-  listenHost?: string; syncIntervalMs?: number; healthHost?: string; healthPort?: number | null;
-  refreshToken?: string; idleTimeoutMs?: number; upstreamConnectTimeoutMs?: number;
-  maxConnectionsPerPort?: number; allowLoopbackTargetsForTest?: boolean; logger?: PlatformIngressGatewayLogger;
+  listenHost?: string;
+  syncIntervalMs?: number;
+  healthHost?: string;
+  healthPort?: number | null;
+  refreshToken?: string;
+  idleTimeoutMs?: number;
+  upstreamConnectTimeoutMs?: number;
+  maxConnectionsPerPort?: number;
+  allowLoopbackTargetsForTest?: boolean;
+  logger?: PlatformIngressGatewayLogger;
 };
 
-type ActiveSession = { generation: number; clientSocket: net.Socket; upstreamSocket: net.Socket; destroy(): void };
-type ActivePortListener = { publicPort: number; mappingId: string; targetIp: string; targetPort: number; generation: number; server: net.Server; sessions: Set<ActiveSession> };
+type ActiveSession = {
+  generation: number;
+  clientSocket: net.Socket;
+  upstreamSocket: net.Socket;
+  destroy(): void;
+};
+
+type ActivePortListener = {
+  publicPort: number;
+  mappingId: string;
+  targetIp: string;
+  targetPort: number;
+  generation: number;
+  server: net.Server;
+  sessions: Set<ActiveSession>;
+};
 
 const DEFAULT_SYNC_INTERVAL_MS = 1_500;
 const DEFAULT_HEALTH_HOST = '127.0.0.1';
@@ -101,26 +135,45 @@ export class PlatformIngressGateway {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = null; }
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
     if (this.syncInFlight) await this.syncInFlight.catch(() => undefined);
     const closers: Array<Promise<void>> = [];
-    for (const [port, entry] of this.listeners.entries()) { this.listeners.delete(port); closers.push(this.closeListener(entry)); }
+    for (const [port, entry] of this.listeners.entries()) {
+      this.listeners.delete(port);
+      closers.push(this.closeListener(entry));
+    }
     if (this.healthServer) {
       const server = this.healthServer;
       this.healthServer = null;
       this.resolvedHealthPort = null;
-      closers.push(new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections?.(); }));
+      closers.push(new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      }));
     }
     await Promise.all(closers);
   }
 
   async syncOnce(): Promise<void> {
     if (this.stopped) return;
-    if (this.syncInFlight) { this.resyncRequested = true; await this.syncInFlight; return; }
+    if (this.syncInFlight) {
+      this.resyncRequested = true;
+      await this.syncInFlight;
+      return;
+    }
     this.syncInFlight = (async () => {
       try {
-        do { this.resyncRequested = false; if (this.stopped) return; await this.reconcileMappings(); } while (this.resyncRequested && !this.stopped);
-      } finally { this.syncInFlight = null; }
+        do {
+          this.resyncRequested = false;
+          if (this.stopped) return;
+          await this.reconcileMappings();
+        } while (this.resyncRequested && !this.stopped);
+      } finally {
+        this.syncInFlight = null;
+      }
     })();
     await this.syncInFlight;
   }
@@ -221,7 +274,11 @@ export class PlatformIngressGateway {
       this.logger.error(`Listener error on :${entry.publicPort}: ${err.message}`);
       if (this.listeners.get(entry.publicPort) === entry) this.listeners.delete(entry.publicPort);
       for (const s of [...entry.sessions]) s.destroy();
-      try { server.close(); } catch { /* ignore */ }
+      try {
+        server.close();
+      } catch {
+        /* ignore */
+      }
     });
     await new Promise<void>((resolve) => {
       const onError = (err: Error) => {
@@ -242,7 +299,10 @@ export class PlatformIngressGateway {
   }
 
   private handleClientConnection(entry: ActivePortListener, clientSocket: net.Socket): void {
-    if (this.stopped || this.listeners.get(entry.publicPort) !== entry) { clientSocket.destroy(); return; }
+    if (this.stopped || this.listeners.get(entry.publicPort) !== entry) {
+      clientSocket.destroy();
+      return;
+    }
     if (entry.sessions.size >= this.maxConnectionsPerPort) {
       this.logger.warn(`Connection limit (${this.maxConnectionsPerPort}) reached on :${entry.publicPort}; rejecting client.`);
       clientSocket.destroy();
@@ -298,7 +358,11 @@ export class PlatformIngressGateway {
   private closeListener(entry: ActivePortListener): Promise<void> {
     for (const s of [...entry.sessions]) s.destroy();
     return new Promise<void>((resolve) => {
-      try { entry.server.close(() => resolve()); } catch { resolve(); }
+      try {
+        entry.server.close(() => resolve());
+      } catch {
+        resolve();
+      }
     });
   }
 
@@ -309,9 +373,15 @@ export class PlatformIngressGateway {
     };
     const server = http.createServer((req, res) => {
       const urlPath = (req.url ?? '/').split('?')[0];
-      if (req.method === 'GET' && urlPath === '/healthz') { respond(res, 200, this.getStats()); return; }
+      if (req.method === 'GET' && urlPath === '/healthz') {
+        respond(res, 200, this.getStats());
+        return;
+      }
       if (req.method === 'POST' && urlPath === '/internal/refresh') {
-        if (this.refreshToken && !safeTokenEquals(this.refreshToken, typeof req.headers['x-gateway-refresh-token'] === 'string' ? req.headers['x-gateway-refresh-token'] : undefined)) {
+        const providedRefreshToken = typeof req.headers['x-gateway-refresh-token'] === 'string'
+          ? req.headers['x-gateway-refresh-token']
+          : undefined;
+        if (this.refreshToken && !safeTokenEquals(this.refreshToken, providedRefreshToken)) {
           respond(res, 401, { ok: false, error: 'Unauthorized' });
           return;
         }

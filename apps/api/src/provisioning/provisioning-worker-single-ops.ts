@@ -26,7 +26,10 @@ export type SingleInstanceJobInput = {
   batchLease?: SingleInstanceOpenTofuBatchLease;
 };
 
-export type SingleInstanceExecutionItem = { instance: RangeInstanceRecord; job: ProvisionJobRecord };
+export type SingleInstanceExecutionItem = {
+  instance: RangeInstanceRecord;
+  job: ProvisionJobRecord;
+};
 
 export type WorkerControlContext = {
   prisma: PrismaService;
@@ -136,7 +139,12 @@ export async function runResourceAlertReclaimerJob(
     await ctx.portMappings.releaseAllMappingsForResourceId(instance.cloudWorkspaceId, instance.id).catch(() => undefined);
   }
   const summary = instance.resourceSummary?.executionContext
-    ? { mode: 'opentofu' as const, creationAttempted: false, cloudReleaseDeadlines: instance.resourceSummary.cloudReleaseDeadlines, executionContext: instance.resourceSummary.executionContext }
+    ? {
+        mode: 'opentofu' as const,
+        creationAttempted: false,
+        cloudReleaseDeadlines: instance.resourceSummary.cloudReleaseDeadlines,
+        executionContext: instance.resourceSummary.executionContext,
+      }
     : null;
   if (instance.instanceMode === 'range') {
     await ctx.updateRangeForClaim(job, { status: 'destroyed', resourceSummary: summary, accessEntry: null, errorSummary: null });
@@ -162,14 +170,23 @@ export async function dispatchClaimedSingleJob(
   const current = await ctx.adminTx.withSingleInstanceControlLock(async () => {
     let latest = (await ctx.prisma.rangeInstance.findUnique({ where: { id: instance.id } })) as unknown as RangeInstanceRecord | null;
     if (latest && !latest.lastJobId) {
-      const active = (await ctx.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).filter((v) => ['pending', 'running'].includes(v.status));
+      const jobs = await ctx.prisma.provisionJob.findMany({
+        where: { rangeInstanceId: instance.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      const active = jobs.filter((v) => ['pending', 'running'].includes(v.status));
       if (active.length === 1 && active[0].id === job.id) {
         latest = (await ctx.prisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ lastJobId: job.id }) })) as unknown as RangeInstanceRecord;
       }
     }
     return latest;
   });
-  if (!current || current.lastJobId !== job.id || !(await ctx.ownsClaim(job, instance.instanceMode)) || (['destroyed', 'create_failed'].includes(current.status) && job.jobType !== 'retry')) {
+  if (
+    !current ||
+    current.lastJobId !== job.id ||
+    !(await ctx.ownsClaim(job, instance.instanceMode)) ||
+    (['destroyed', 'create_failed'].includes(current.status) && job.jobType !== 'retry')
+  ) {
     if (await ctx.ownsClaim(job, instance.instanceMode)) {
       await ctx.prisma.provisionJob.update({ where: { id: job.id }, data: { status: 'failed', finishedAt: new Date(), errorSummary: 'Superseded single-instance job' } });
     }
@@ -239,7 +256,11 @@ async function executeClaimedSingleInstanceJob(ctx: WorkerControlContext, input:
       await ctx.singleInstanceBatchExecutionService.executeCreateBatch(allowed);
     }
 
-    const refreshed = await Promise.all(allowed.map((i) => ctx.prisma.rangeInstance.findUnique({ where: { id: i.instance.id } }) as unknown as Promise<RangeInstanceRecord | null>));
+    const refreshed = await Promise.all(
+      allowed.map(
+        (i) => ctx.prisma.rangeInstance.findUnique({ where: { id: i.instance.id } }) as unknown as Promise<RangeInstanceRecord | null>,
+      ),
+    );
     for (const [index, item] of allowed.entries()) {
       if (needsSingleInstancePublicIpRefresh(refreshed[index] ?? null)) await queueSingleInstanceRefresh(ctx, item, 0);
     }
@@ -291,18 +312,26 @@ async function collectSingleInstanceExecutionItems(
   if (!group) return [currentItem];
 
   const targetStatus = input.effectiveJobType === 'create' ? 'pending_create' : 'pending_destroy';
-  const keyOf = (c: RangeInstanceRecord['singleInstanceConfig']) => JSON.stringify([c?.cloudAccountUid, c?.cloudAccountContextId, c?.regionId, c?.networkProfileId, c?.executionBackend]);
+  const keyOf = (c: RangeInstanceRecord['singleInstanceConfig']) =>
+    JSON.stringify([c?.cloudAccountUid, c?.cloudAccountContextId, c?.regionId, c?.networkProfileId, c?.executionBackend]);
   const expectedKey = keyOf(input.instance.singleInstanceConfig);
+  const allowOpenTofuCreateSibling =
+    input.instance.singleInstanceConfig?.executionBackend === 'opentofu' && input.effectiveJobType === 'create';
   const candidateInstances = group.instances.filter(
     (inst) =>
-      (inst.status === targetStatus || (input.instance.singleInstanceConfig?.executionBackend === 'opentofu' && input.effectiveJobType === 'create' && ['creating', 'running'].includes(inst.status))) &&
-      inst.ownerUserId === input.instance.ownerUserId && inst.cloudWorkspaceId === input.instance.cloudWorkspaceId && keyOf(inst.singleInstanceConfig) === expectedKey,
+      (inst.status === targetStatus || (allowOpenTofuCreateSibling && ['creating', 'running'].includes(inst.status))) &&
+      inst.ownerUserId === input.instance.ownerUserId &&
+      inst.cloudWorkspaceId === input.instance.cloudWorkspaceId &&
+      keyOf(inst.singleInstanceConfig) === expectedKey,
   );
-  const jobsById = new Map(
-    (await Promise.all(candidateInstances.map((inst) => (inst.lastJobId ? (ctx.prisma.provisionJob.findUnique({ where: { id: inst.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null>) : Promise.resolve(null)))))
-      .filter((j): j is ProvisionJobRecord => Boolean(j))
-      .map((j) => [j.id, j]),
+  const candidateJobs = await Promise.all(
+    candidateInstances.map((inst) =>
+      inst.lastJobId
+        ? (ctx.prisma.provisionJob.findUnique({ where: { id: inst.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null>)
+        : Promise.resolve(null),
+    ),
   );
+  const jobsById = new Map(candidateJobs.filter((j): j is ProvisionJobRecord => Boolean(j)).map((j) => [j.id, j]));
 
   const siblingsToClaim = candidateInstances.flatMap((inst) => {
     const job = inst.lastJobId ? jobsById.get(inst.lastJobId) : null;
@@ -342,7 +371,10 @@ export async function processExpiredInstanceLifecycle(params: {
       return;
     }
     if (now.getTime() < previous.finishedAt.getTime() + 60_000 * 2 ** previous.retryCount) return;
-    if (instance.instanceMode === 'single') { await adminTx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now }); return; }
+    if (instance.instanceMode === 'single') {
+      await adminTx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now });
+      return;
+    }
     const current = (await prisma.rangeInstance.findUnique({ where: { id: instance.id } })) as unknown as RangeInstanceRecord | null;
     if (!current || current.status !== 'destroy_failed' || current.lastJobId !== previous.id || current.instanceMode !== 'range') return;
     await adminTx.queueRangeInstanceJob({

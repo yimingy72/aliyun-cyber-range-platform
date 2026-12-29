@@ -75,9 +75,16 @@ type OpenTofuRangeProvisionerOptions = {
 };
 
 type PreparedWorkspace = {
-  workspaceDir: string; planFilePath: string; outputsFilePath: string; varsFilePath: string;
-  runnerEnv: NodeJS.ProcessEnv; cleanupRunnerEnv?: () => Promise<void>; hasPriorState: boolean;
-  priorState?: WorkspaceState; priorVariables?: Record<string, any>; renderedVariables?: Record<string, any>;
+  workspaceDir: string;
+  planFilePath: string;
+  outputsFilePath: string;
+  varsFilePath: string;
+  runnerEnv: NodeJS.ProcessEnv;
+  cleanupRunnerEnv?: () => Promise<void>;
+  hasPriorState: boolean;
+  priorState?: WorkspaceState;
+  priorVariables?: Record<string, any>;
+  renderedVariables?: Record<string, any>;
 };
 
 const DEFAULT_OPENTOFU_RANGE_PARALLELISM = 12;
@@ -334,7 +341,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       await runProvisionStep(input.reportStep, 'destroy', async () => {
         await cleanupOpenStackRangeContainersOnDestroy({ input, containerPool: this.containerPool, containerPersistence: this.containerPersistence });
         const command = await this.runner.destroy({ workspaceDir: workspace.workspaceDir, signal: input.signal, env: workspace.runnerEnv, varsFilePath: workspace.varsFilePath });
-        const absenceProof = unresolvedApply ? await verifyAliyunUnresolvedApplyAbsence({ input, workspaceDir: workspace.workspaceDir, varsFilePath: workspace.varsFilePath, priorState }) : false;
+        const absenceProof = unresolvedApply
+          ? await verifyAliyunUnresolvedApplyAbsence({
+              input,
+              workspaceDir: workspace.workspaceDir,
+              varsFilePath: workspace.varsFilePath,
+              priorState,
+            })
+          : false;
         await assertDestroyComplete(workspace.workspaceDir, priorState, unresolvedApply && !absenceProof);
         return { result: command, message: 'OpenTofu destroy completed.', stdoutExcerpt: command.stdout, stderrExcerpt: command.stderr };
       });
@@ -503,7 +517,12 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     workspaceDir?: string,
   ): Promise<{ env: NodeJS.ProcessEnv; cleanup: () => Promise<void> }> {
     if (runtimeConfig.provider === 'openstack') {
-      const result = await buildOpenStackRunnerEnv({ runtimeConfig, workspaceDir: workspaceDir ?? this.workspacesRootDir, workspacesRootDir: this.workspacesRootDir, baseEnv: this.env });
+      const result = await buildOpenStackRunnerEnv({
+        runtimeConfig,
+        workspaceDir: workspaceDir ?? this.workspacesRootDir,
+        workspacesRootDir: this.workspacesRootDir,
+        baseEnv: this.env,
+      });
       return { env: result.env, cleanup: result.cleanup };
     }
     return { env: await this.buildRunnerEnv(runtimeConfig), cleanup: async () => {} };

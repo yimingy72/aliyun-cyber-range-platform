@@ -414,7 +414,10 @@ export class ImageExportsService {
       // Guard prevents ERR_UNHANDLED_ERROR if source errors before consumer attaches its listener.
       counter.on('error', () => undefined);
 
-      const onSourceError = (err: Error) => { sourceFailed = err; if (!counter.destroyed) counter.destroy(err); };
+      const onSourceError = (err: Error) => {
+        sourceFailed = err;
+        if (!counter.destroyed) counter.destroy(err);
+      };
       const onSourceClose = () => {
         if (!sourceStream.readableEnded && !counter.destroyed) {
           sourceFailed = new Error('OpenStack Glance 镜像源流提前中断');

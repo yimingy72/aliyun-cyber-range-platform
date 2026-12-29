@@ -14,8 +14,13 @@ const ALLOWED_RULE_PROTOCOLS = new Set(['tcp', 'udp', 'icmp', 'all']);
 const ALLOWED_RULE_ACTIONS = new Set(['accept', 'drop']);
 
 export interface ParsedIpv4Cidr {
-  cidr: string; prefixLength: number; networkInt: number; broadcastInt: number;
-  maskInt: number; firstUsableInt: number; lastUsableInt: number;
+  cidr: string;
+  prefixLength: number;
+  networkInt: number;
+  broadcastInt: number;
+  maskInt: number;
+  firstUsableInt: number;
+  lastUsableInt: number;
 }
 
 export function ipv4ToUint32(ip: string): number {
@@ -186,9 +191,14 @@ function computeZoneNeutronUnionRules(zoneNodes: OpenStackContainerNodeSpec[]): 
 }
 
 export interface PlanRangeContainerIpvlanInput {
-  rangeInstanceId: string; ownerId?: string; networkZones: OpenStackContainerNetworkZoneSpec[];
-  containerNodes: OpenStackContainerNodeSpec[]; managementSubnetCidr?: string; controlPlaneCidrs?: string[];
-  dockerMtu?: number; reservedPortDeviceOwner?: string;
+  rangeInstanceId: string;
+  ownerId?: string;
+  networkZones: OpenStackContainerNetworkZoneSpec[];
+  containerNodes: OpenStackContainerNodeSpec[];
+  managementSubnetCidr?: string;
+  controlPlaneCidrs?: string[];
+  dockerMtu?: number;
+  reservedPortDeviceOwner?: string;
 }
 
 export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): RangeContainerIpvlanPlan {
@@ -276,7 +286,14 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         portName: reservedPortName, zoneKey, networkId: zoneEntry.spec.networkId, subnetId: zoneEntry.spec.subnetId,
         fixedIp, nodeKey: node.nodeKey, deviceOwner: reservedPortDeviceOwner, owner: 'opentofu_range_state',
         description: `Cyber Range container reserved IP (${rangeInstanceId}/${zoneKey}/${node.nodeKey})`,
-        tags: ['CreatedBy=cyber-range-platform', 'PlatformResourceType=container-reserved-port', `RangeInstanceId=${rangeInstanceId}`, `TenantIsolationKey=${tenantIsolationKey}`, `ZoneKey=${zoneKey}`, `NodeKey=${node.nodeKey}`],
+        tags: [
+          'CreatedBy=cyber-range-platform',
+          'PlatformResourceType=container-reserved-port',
+          `RangeInstanceId=${rangeInstanceId}`,
+          `TenantIsolationKey=${tenantIsolationKey}`,
+          `ZoneKey=${zoneKey}`,
+          `NodeKey=${node.nodeKey}`,
+        ],
       });
       containerBindings.push({
         nodeKey: node.nodeKey, containerName: `cr-${tenantIsolationKey}-${nodeSlug}`, zoneKey, fixedIp, dockerNetworkName,
@@ -308,7 +325,13 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
         portName: hostPortName, networkId: zoneEntry.spec.networkId, subnetId: zoneEntry.spec.subnetId,
         noFixedIp: true, portSecurityEnabled: true, owner: 'opentofu_range_state', allowedAddressPairs,
         neutronUnionSecurityRules: computeZoneNeutronUnionRules(zoneNodes),
-        tags: ['CreatedBy=cyber-range-platform', 'PlatformResourceType=container-host-zone-port', `RangeInstanceId=${rangeInstanceId}`, `TenantIsolationKey=${tenantIsolationKey}`, `ZoneKey=${zoneKey}`],
+        tags: [
+          'CreatedBy=cyber-range-platform',
+          'PlatformResourceType=container-host-zone-port',
+          `RangeInstanceId=${rangeInstanceId}`,
+          `TenantIsolationKey=${tenantIsolationKey}`,
+          `ZoneKey=${zoneKey}`,
+        ],
       },
       parentNetdevGuard: buildParentNetdevGuard({ tenantIsolationKey, zoneKey, managementSubnetCidr: input.managementSubnetCidr, controlPlaneCidrs: input.controlPlaneCidrs }),
       interfaceMatchStrategy: parentInterfaceHint ? 'explicit_name' : 'mac_address',
@@ -334,8 +357,12 @@ export function planRangeContainerIpvlan(input: PlanRangeContainerIpvlanInput): 
 }
 
 export interface PlanSingleContainerIsolationInput {
-  singleInstanceId: string; ownerId: string; node: OpenStackContainerNodeSpec;
-  internalOnly?: boolean; subnetCidr?: string; dockerMtu?: number;
+  singleInstanceId: string;
+  ownerId: string;
+  node: OpenStackContainerNodeSpec;
+  internalOnly?: boolean;
+  subnetCidr?: string;
+  dockerMtu?: number;
 }
 
 export function planSingleContainerIsolation(input: PlanSingleContainerIsolationInput): SingleContainerIsolationPlan {

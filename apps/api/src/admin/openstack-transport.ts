@@ -17,7 +17,10 @@ export class BoundedTtlCache<T> {
   get(key: string, minRemainingMs = 0): T | undefined {
     const entry = this.store.get(key);
     if (!entry) return undefined;
-    if (entry.expiresAt - Date.now() <= minRemainingMs) { this.store.delete(key); return undefined; }
+    if (entry.expiresAt - Date.now() <= minRemainingMs) {
+      this.store.delete(key);
+      return undefined;
+    }
     return entry.value;
   }
 
@@ -115,10 +118,24 @@ export function resolveSameOriginNextLink(serviceBaseUrl: string, nextHref: stri
     base = new URL(serviceBaseUrl);
     resolved = new URL(nextHref, base);
   } catch {
-    throw new OpenStackRequestError({ status: 502, code: 'UNTRUSTED_PAGINATION_URL', message: `OpenStack ${service}:${operation} returned an invalid pagination URL`, service, operation, retryable: false });
+    throw new OpenStackRequestError({
+      status: 502,
+      code: 'UNTRUSTED_PAGINATION_URL',
+      message: `OpenStack ${service}:${operation} returned an invalid pagination URL`,
+      service,
+      operation,
+      retryable: false,
+    });
   }
   if (resolved.origin !== base.origin || resolved.protocol !== base.protocol || resolved.username !== '' || resolved.password !== '') {
-    throw new OpenStackRequestError({ status: 502, code: 'UNTRUSTED_PAGINATION_URL', message: `OpenStack ${service}:${operation} pagination URL crosses origin or protocol boundary`, service, operation, retryable: false });
+    throw new OpenStackRequestError({
+      status: 502,
+      code: 'UNTRUSTED_PAGINATION_URL',
+      message: `OpenStack ${service}:${operation} pagination URL crosses origin or protocol boundary`,
+      service,
+      operation,
+      retryable: false,
+    });
   }
   return resolved.toString();
 }
@@ -206,11 +223,16 @@ export async function nodeTlsRequest(input: {
     let readable: Readable | null = null;
     let activeRes: http.IncomingMessage | null = null;
     let req: http.ClientRequest | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
 
     const onAbort = () => finishReject(new Error('OpenStack request aborted'));
     const teardownReadable = () => {
       if (!readable) return;
-      try { if (req) readable.unpipe(req); } catch { /* ignore */ }
+      try {
+        if (req) readable.unpipe(req);
+      } catch {
+        /* ignore */
+      }
       if (!readable.destroyed) readable.destroy();
     };
     const cleanup = (destroyStreams: boolean) => {
@@ -223,13 +245,26 @@ export async function nodeTlsRequest(input: {
       }
       agent?.destroy();
     };
-    const finishResolve = (response: Response) => { if (settled) return; settled = true; cleanup(false); resolve(response); };
-    const finishReject = (error: unknown) => { if (settled) return; settled = true; cleanup(true); reject(error instanceof Error ? error : new Error(String(error))); };
+    const finishResolve = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      cleanup(false);
+      resolve(response);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup(true);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
 
     input.abortSignal?.addEventListener('abort', onAbort, { once: true });
-    if (input.abortSignal?.aborted) { finishReject(new Error('OpenStack request aborted')); return; }
+    if (input.abortSignal?.aborted) {
+      finishReject(new Error('OpenStack request aborted'));
+      return;
+    }
 
-    const totalTimer = setTimeout(() => finishReject(new Error('OpenStack request timed out')), Math.max(1, input.timeoutMs));
+    totalTimer = setTimeout(() => finishReject(new Error('OpenStack request timed out')), Math.max(1, input.timeoutMs));
     totalTimer.unref?.();
 
     req = (isHttps ? https : http).request(parsed, { method: input.method, headers: input.headers, agent, timeout: input.timeoutMs }, (res) => {
@@ -257,33 +292,71 @@ export async function nodeTlsRequest(input: {
     req.on('error', finishReject);
     req.on('close', () => { if (!settled && readable && !readable.readableEnded) teardownReadable(); });
 
-    if (input.body === undefined) { req.end(); return; }
-    if (typeof input.body === 'string' || input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) { req.end(input.body); return; }
+    if (input.body === undefined) {
+      req.end();
+      return;
+    }
+    if (typeof input.body === 'string' || input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) {
+      req.end(input.body);
+      return;
+    }
     try {
       readable = toNodeReadable(input.body);
       readable.on('error', finishReject);
       readable.pipe(req);
-    } catch (error) { finishReject(error); }
+    } catch (error) {
+      finishReject(error);
+    }
   });
 }
 
 export async function dispatchOpenStackHttp(input: {
-  url: string; method: string; headers?: Record<string, string>; body?: string | OpenStackUploadStreamData;
-  timeoutMs: number; abortSignal?: AbortSignal; fetchImpl?: typeof fetch; insecure?: boolean; caCert?: string;
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  body?: string | OpenStackUploadStreamData;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  insecure?: boolean;
+  caCert?: string;
 }): Promise<Response> {
   const headers = input.headers ?? {};
   if (!input.fetchImpl && input.url.startsWith('https://') && (input.insecure === true || Boolean(input.caCert))) {
-    return nodeTlsRequest({ url: input.url, method: input.method, headers, body: input.body, timeoutMs: input.timeoutMs, abortSignal: input.abortSignal, insecure: input.insecure === true, caCert: input.caCert });
+    return nodeTlsRequest({
+      url: input.url,
+      method: input.method,
+      headers,
+      body: input.body,
+      timeoutMs: input.timeoutMs,
+      abortSignal: input.abortSignal,
+      insecure: input.insecure === true,
+      caCert: input.caCert,
+    });
   }
   let body: BodyInit | undefined;
   let needsDuplex = false;
   if (input.body !== undefined) {
-    if (typeof input.body === 'string') body = input.body;
-    else if (input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) body = Buffer.from(input.body);
-    else if (isReadableStream(input.body)) { body = input.body as unknown as BodyInit; needsDuplex = true; }
-    else if (isAsyncIterable(input.body)) { body = toWebReadableStream(input.body) as unknown as BodyInit; needsDuplex = true; }
+    if (typeof input.body === 'string') {
+      body = input.body;
+    } else if (input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) {
+      body = Buffer.from(input.body);
+    } else if (isReadableStream(input.body)) {
+      body = input.body as unknown as BodyInit;
+      needsDuplex = true;
+    } else if (isAsyncIterable(input.body)) {
+      body = toWebReadableStream(input.body) as unknown as BodyInit;
+      needsDuplex = true;
+    }
   }
   const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
   const signal = input.abortSignal ? AbortSignal.any([input.abortSignal, timeoutSignal]) : timeoutSignal;
-  return (input.fetchImpl ?? globalThis.fetch)(input.url, { method: input.method, headers, body, redirect: 'error', signal, ...(needsDuplex ? { duplex: 'half' } : {}) } as RequestInit);
+  return (input.fetchImpl ?? globalThis.fetch)(input.url, {
+    method: input.method,
+    headers,
+    body,
+    redirect: 'error',
+    signal,
+    ...(needsDuplex ? { duplex: 'half' } : {}),
+  } as RequestInit);
 }

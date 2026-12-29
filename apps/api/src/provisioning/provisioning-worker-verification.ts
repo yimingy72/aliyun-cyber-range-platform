@@ -28,15 +28,23 @@ export class AliyunVerificationRequestError extends Error {
 }
 
 export type AliyunRpcRequestInput = {
-  endpoint: string; version: string; action: string;
-  accessKeyId: string; accessKeySecret: string; parameters?: Record<string, string>;
+  endpoint: string;
+  version: string;
+  action: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+  parameters?: Record<string, string>;
 };
 export type AliyunRpcExecutor = <T>(input: AliyunRpcRequestInput) => Promise<T>;
 export type DestroyRuntimeConfig = {
-  accessKeyId: string; accessKeySecret: string; defaultRegion: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+  defaultRegion: string;
   provider?: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
-  accountUid?: string | null; cloudAccountContextId?: string | null;
-  defaultZoneId?: string; accountUidResolved?: boolean;
+  accountUid?: string | null;
+  cloudAccountContextId?: string | null;
+  defaultZoneId?: string;
+  accountUidResolved?: boolean;
 };
 
 export async function performAliyunVerificationRpc<ResponsePayload>(input: AliyunRpcRequestInput): Promise<ResponsePayload> {
@@ -221,23 +229,58 @@ export async function findResidualCloudResources(
   for (const subnetId of new Set(Object.values(resourceSummary.subnetIds ?? {}).filter(Boolean))) {
     checks.push(async () => ((await checkVSwitchExists(subnetId, runtimeConfig, regionId, rpc, frozen)) ? [`vswitch:${subnetId}`] : []));
   }
-  checks.push(async () =>
-    (await findExistingBatchIds('DescribeInstances', 'InstanceIds', 'Instances', 'Instance', 'InstanceId', Object.values(resourceSummary.hostIds ?? {}).filter(Boolean), runtimeConfig, regionId, rpc)).map((id) => `instance:${id}`),
-  );
+  checks.push(async () => {
+    const existing = await findExistingBatchIds(
+      'DescribeInstances',
+      'InstanceIds',
+      'Instances',
+      'Instance',
+      'InstanceId',
+      Object.values(resourceSummary.hostIds ?? {}).filter(Boolean),
+      runtimeConfig,
+      regionId,
+      rpc,
+    );
+    return existing.map((id) => `instance:${id}`);
+  });
   checks.push(async () =>
     (await findExistingBatchIds('DescribeDisks', 'DiskIds', 'Disks', 'Disk', 'DiskId', inventoryDiskIds(resourceSummary), runtimeConfig, regionId, rpc)).map((id) => `disk:${id}`),
   );
   for (const id of new Set(Object.values(resourceSummary.secondaryNetworkInterfaceIds ?? {}).filter(Boolean))) {
-    checks.push(async () =>
-      (await checkSingleAliyunResource({ service: 'ecs', action: 'DescribeNetworkInterfaces', paramKey: 'NetworkInterfaceId.1', collection: 'NetworkInterfaceSets', item: 'NetworkInterfaceSet', field: 'NetworkInterfaceId', pageSize: '100', id, runtimeConfig, regionId, rpc }))
-        ? [`eni:${id}`] : [],
-    );
+    checks.push(async () => {
+      const exists = await checkSingleAliyunResource({
+        service: 'ecs',
+        action: 'DescribeNetworkInterfaces',
+        paramKey: 'NetworkInterfaceId.1',
+        collection: 'NetworkInterfaceSets',
+        item: 'NetworkInterfaceSet',
+        field: 'NetworkInterfaceId',
+        pageSize: '100',
+        id,
+        runtimeConfig,
+        regionId,
+        rpc,
+      });
+      return exists ? [`eni:${id}`] : [];
+    });
   }
   for (const id of new Set(Object.values(resourceSummary.natGatewayIds ?? {}).filter(Boolean))) {
-    checks.push(async () =>
-      (await checkSingleAliyunResource({ service: 'vpc', action: 'DescribeNatGateways', paramKey: 'NatGatewayId', collection: 'NatGateways', item: 'NatGateway', field: 'NatGatewayId', pageSize: '50', id, runtimeConfig, regionId, rpc }))
-        ? [`nat:${id}`] : [],
-    );
+    checks.push(async () => {
+      const exists = await checkSingleAliyunResource({
+        service: 'vpc',
+        action: 'DescribeNatGateways',
+        paramKey: 'NatGatewayId',
+        collection: 'NatGateways',
+        item: 'NatGateway',
+        field: 'NatGatewayId',
+        pageSize: '50',
+        id,
+        runtimeConfig,
+        regionId,
+        rpc,
+      });
+      return exists ? [`nat:${id}`] : [];
+    });
   }
   for (const [field, kind] of [['securityGroupIds', 'security_group'], ['networkAclIds', 'network_acl'], ['snatEntryIds', 'snat_entry'], ['dnatEntryIds', 'dnat_entry']] as const) {
     for (const id of new Set(Object.values(resourceSummary[field] ?? {}).filter(Boolean))) {
@@ -245,10 +288,22 @@ export async function findResidualCloudResources(
     }
   }
   for (const id of new Set([resourceSummary.eipAllocationId, ...Object.values(resourceSummary.eipAllocationIds ?? {})].filter((v): v is string => Boolean(v)))) {
-    checks.push(async () =>
-      (await checkSingleAliyunResource({ service: 'vpc', action: 'DescribeEipAddresses', paramKey: 'AllocationId', collection: 'EipAddresses', item: 'EipAddress', field: 'AllocationId', pageSize: '100', id, runtimeConfig, regionId, rpc }))
-        ? [`eip:${id}`] : [],
-    );
+    checks.push(async () => {
+      const exists = await checkSingleAliyunResource({
+        service: 'vpc',
+        action: 'DescribeEipAddresses',
+        paramKey: 'AllocationId',
+        collection: 'EipAddresses',
+        item: 'EipAddress',
+        field: 'AllocationId',
+        pageSize: '100',
+        id,
+        runtimeConfig,
+        regionId,
+        rpc,
+      });
+      return exists ? [`eip:${id}`] : [];
+    });
   }
 
   const results: string[][] = new Array(checks.length);
@@ -331,7 +386,11 @@ async function checkVpcExists(
   }
   if (!validReceipt || !validRegion || payload.VpcId !== vpcId) {
     const safe = (v: unknown) => v === undefined ? 'missing' : v === '' ? 'empty' : typeof v === 'string' && REQUEST_ID_RE.test(v) ? v : 'invalid';
-    throw new Error(`Cloud VPC destroy verification returned an unexpected resource identity (expectedVpcId=${safe(vpcId)}, VpcId=${safe(payload?.VpcId)}, RegionId=${safe(payload?.RegionId)}, RequestId=${safe(payload?.RequestId)})`);
+    throw new Error(
+      `Cloud VPC destroy verification returned an unexpected resource identity (`
+      + `expectedVpcId=${safe(vpcId)}, VpcId=${safe(payload?.VpcId)}, `
+      + `RegionId=${safe(payload?.RegionId)}, RequestId=${safe(payload?.RequestId)})`,
+    );
   }
   return true;
 }
@@ -406,10 +465,22 @@ async function checkAliyunRecordedNetworkResource(
   recordedId: string, runtimeConfig: { accessKeyId: string; accessKeySecret: string }, regionId: string, rpc: AliyunRpcExecutor,
 ): Promise<boolean> {
   const spec = {
-    security_group: { service: 'ecs', action: 'DescribeSecurityGroups', collection: 'SecurityGroups', item: 'SecurityGroup', field: 'SecurityGroupId', prefix: 'sg', parent: null },
-    network_acl: { service: 'vpc', action: 'DescribeNetworkAcls', collection: 'NetworkAcls', item: 'NetworkAcl', field: 'NetworkAclId', prefix: 'nacl', parent: null },
-    snat_entry: { service: 'vpc', action: 'DescribeSnatTableEntries', collection: 'SnatTableEntries', item: 'SnatTableEntry', field: 'SnatEntryId', prefix: 'snat', parent: 'SnatTableId' },
-    dnat_entry: { service: 'vpc', action: 'DescribeForwardTableEntries', collection: 'ForwardTableEntries', item: 'ForwardTableEntry', field: 'ForwardEntryId', prefix: 'fwd', parent: 'ForwardTableId' },
+    security_group: {
+      service: 'ecs', action: 'DescribeSecurityGroups', collection: 'SecurityGroups',
+      item: 'SecurityGroup', field: 'SecurityGroupId', prefix: 'sg', parent: null,
+    },
+    network_acl: {
+      service: 'vpc', action: 'DescribeNetworkAcls', collection: 'NetworkAcls',
+      item: 'NetworkAcl', field: 'NetworkAclId', prefix: 'nacl', parent: null,
+    },
+    snat_entry: {
+      service: 'vpc', action: 'DescribeSnatTableEntries', collection: 'SnatTableEntries',
+      item: 'SnatTableEntry', field: 'SnatEntryId', prefix: 'snat', parent: 'SnatTableId',
+    },
+    dnat_entry: {
+      service: 'vpc', action: 'DescribeForwardTableEntries', collection: 'ForwardTableEntries',
+      item: 'ForwardTableEntry', field: 'ForwardEntryId', prefix: 'fwd', parent: 'ForwardTableId',
+    },
   }[kind];
   const parts = recordedId.split(':');
   const id = parts.at(-1)!;
@@ -441,7 +512,13 @@ async function checkAliyunRecordedNetworkResource(
     { ...payload, TotalCount: numeric(payload.TotalCount), PageNumber: numeric(payload.PageNumber), PageSize: numeric(payload.PageSize) },
     rows, spec.field, [id],
   );
-  if (checked.some((row) => (spec.parent && row[spec.parent] !== undefined && row[spec.parent] !== parameters[spec.parent]) || (row.RegionId !== undefined && row.RegionId !== regionId))) {
+  if (
+    checked.some(
+      (row) =>
+        (spec.parent && row[spec.parent] !== undefined && row[spec.parent] !== parameters[spec.parent]) ||
+        (row.RegionId !== undefined && row.RegionId !== regionId),
+    )
+  ) {
     throw new Error('Cloud network verification returned a foreign region or parent identity');
   }
   return checked.length > 0;
@@ -494,21 +571,37 @@ export async function verifyAlibabaUnknownApplyAbsent(params: {
       .filter((log) => log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId);
     const firstCreate = source.jobType === 'create' && (source.retryCount ?? 0) === 0;
     const failedApplies = logs.filter((log) => log.stepName === 'tofu_apply' && log.status === 'failed');
-    const originalCreate = firstCreate && (source.status === 'failed' || (source.status === 'running' && job.id === source.id && job.startedAt?.getTime() === source.startedAt.getTime()));
+    const originalCreate =
+      firstCreate &&
+      (source.status === 'failed' ||
+        (source.status === 'running' && job.id === source.id && job.startedAt?.getTime() === source.startedAt.getTime()));
     const submissionFailures = failedApplies.filter((log) => log.startedAt && log.startedAt.getTime() <= submittedAt && log.finishedAt && log.finishedAt.getTime() >= submittedAt);
-    const rejectedCloudInit = firstCreate && source.status === 'failed' && failedApplies.some((log) => /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
-    const nativeReceipts = logs.filter((log) => log.stepName === 'range_resource_creation_receipt' && log.status === 'succeeded').map((log) => readRangeCreationReceipt(log.message));
+    const rejectedCloudInit =
+      firstCreate &&
+      source.status === 'failed' &&
+      failedApplies.some((log) => /\bCode:\s*ImageNotSupportCloudInit(?:\\n|\s|$)/.test(log.stdoutExcerpt ?? ''));
+    const nativeReceipts = logs
+      .filter((log) => log.stepName === 'range_resource_creation_receipt' && log.status === 'succeeded')
+      .map((log) => readRangeCreationReceipt(log.message));
 
     for (const key of missing) {
       const address = aliyunRangeHostAddress(key);
       const noPhysicalReceipt = !summary.hostIds?.[key] && !summary.systemDiskIds?.[key] && !summary.diskInventoryHostIds?.[key] &&
         nativeReceipts.every((receipts) => receipts && !receipts.some((r) => r.address === address));
       if (originalCreate && noPhysicalReceipt) {
-        if (missing.length === 1 && submissionFailures.some((log) => /\bCode:\s*InvalidPrivateIpAddress\.Duplicated(?:\\[nr]|\s|$)/.test(`${log.stdoutExcerpt ?? ''}\n${log.stderrExcerpt ?? ''}`))) {
+        const duplicateIpFailure =
+          missing.length === 1 &&
+          submissionFailures.some((log) =>
+            /\bCode:\s*InvalidPrivateIpAddress\.Duplicated(?:\\[nr]|\s|$)/.test(`${log.stdoutExcerpt ?? ''}\n${log.stderrExcerpt ?? ''}`),
+          );
+        if (duplicateIpFailure) {
           checkUnrecordedComputeResources = true;
           continue;
         }
-        if (intent.newHostKeys?.includes(key) && submissionFailures.some((log) => hasAliyunRangeStockRejection(log.stdoutExcerpt ?? '', address, account.defaultRegion, submittedAt))) {
+        const stockRejected =
+          intent.newHostKeys?.includes(key) &&
+          submissionFailures.some((log) => hasAliyunRangeStockRejection(log.stdoutExcerpt ?? '', address, account.defaultRegion, submittedAt));
+        if (stockRejected) {
           continue;
         }
       }
@@ -524,7 +617,13 @@ export async function verifyAlibabaUnknownApplyAbsent(params: {
         parameters: { RegionId: account.defaultRegion, ImageId: frozen[0].imageId, Status: 'ALL', PageNumber: '1', PageSize: '100' },
       });
       const images = readVerificationPage(response, response.Images?.Image, 'ImageId', [frozen[0].imageId]) as Record<string, unknown>[];
-      if (response.TotalCount !== 1 || images.length !== 1 || images[0].ImageId !== frozen[0].imageId || images[0].Status !== 'Available' || images[0].IsSupportCloudinit !== false) {
+      if (
+        response.TotalCount !== 1 ||
+        images.length !== 1 ||
+        images[0].ImageId !== frozen[0].imageId ||
+        images[0].Status !== 'Available' ||
+        images[0].IsSupportCloudinit !== false
+      ) {
         throw new Error('Alibaba original image does not prove its userdata creation request was rejected');
       }
     }

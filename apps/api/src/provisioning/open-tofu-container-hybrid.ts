@@ -11,8 +11,14 @@ import type { EnterpriseProvisionPlan } from './enterprise-provision-plan';
 import type { ProvisioningHostDnatEndpoint, RangeProvisionCreateInput, RangeProvisionDestroyInput } from './provisioning.types';
 
 export type ContainerHostPortOutput = {
-  port_id?: string; host_slot_key?: string; zone_key?: string; network_id?: string;
-  subnet_id?: string; mac_address?: string; security_group_id?: string; allowed_address_pairs?: string[];
+  port_id?: string;
+  host_slot_key?: string;
+  zone_key?: string;
+  network_id?: string;
+  subnet_id?: string;
+  mac_address?: string;
+  security_group_id?: string;
+  allowed_address_pairs?: string[];
 };
 
 export function resolveContainerHostFlavorTiers(): ContainerHostFlavorTier[] {

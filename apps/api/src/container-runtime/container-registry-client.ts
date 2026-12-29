@@ -10,17 +10,47 @@ import type { DockerRegistryAuth } from './container-runtime.types';
 import { extractRegistryHostPort, resolveConfiguredRegistryPullHost } from './registry-endpoint';
 
 export type ResolvedContainerRegistryConfig = {
-  source: 'workspace' | 'none'; type: OpenStackContainerRegistryType; url: string; pullHost: string;
-  project?: string; username?: string; password?: string; caCertPem?: string;
-  insecureSkipVerify: boolean; harborUiUrl?: string;
+  source: 'workspace' | 'none';
+  type: OpenStackContainerRegistryType;
+  url: string;
+  pullHost: string;
+  project?: string;
+  username?: string;
+  password?: string;
+  caCertPem?: string;
+  insecureSkipVerify: boolean;
+  harborUiUrl?: string;
 };
-export type ContainerRegistryCatalogImage = { repository: string; tag: string; digest: string | null; sizeBytes: string | null };
-export type ContainerRegistryCatalogResult = { repositoriesScanned: number; images: ContainerRegistryCatalogImage[] };
+
+export type ContainerRegistryCatalogImage = {
+  repository: string;
+  tag: string;
+  digest: string | null;
+  sizeBytes: string | null;
+};
+
+export type ContainerRegistryCatalogResult = {
+  repositoriesScanned: number;
+  images: ContainerRegistryCatalogImage[];
+};
+
 export type ContainerRegistryTestResult = {
-  ok: true; type: OpenStackContainerRegistryType; url: string; pullHost: string;
-  project?: string; version?: string; repositoryCount?: number; message: string;
+  ok: true;
+  type: OpenStackContainerRegistryType;
+  url: string;
+  pullHost: string;
+  project?: string;
+  version?: string;
+  repositoryCount?: number;
+  message: string;
 };
-type RegistryHttpResponse = { ok: boolean; status: number; headers: Record<string, string>; text: string };
+
+type RegistryHttpResponse = {
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+};
 
 const REPO_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
 const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
@@ -73,7 +103,11 @@ export function resolveWorkspaceContainerRegistryConfig(
   if (reg?.url?.trim()) {
     const url = reg.url.trim().replace(/\/+$/, '');
     const type: OpenStackContainerRegistryType = reg.type === 'oci_registry' ? 'oci_registry' : 'harbor';
-    const pullHost = extractRegistryHostPort(reg.pullHost) || extractRegistryHostPort(account?.providerConfig?.containerHostPool?.registryPullHost) || extractRegistryHostPort(url) || '';
+    const pullHost =
+      extractRegistryHostPort(reg.pullHost) ||
+      extractRegistryHostPort(account?.providerConfig?.containerHostPool?.registryPullHost) ||
+      extractRegistryHostPort(url) ||
+      '';
     const password = decryptContainerRegistryPassword(reg, account?.accountUid);
     const project = reg.project?.trim() || (type === 'harbor' ? 'cyber-range' : undefined);
     const caCertPem = reg.caCertPem?.trim() || account?.providerConfig?.containerHostPool?.registryCaCertPem?.trim() || undefined;
@@ -125,10 +159,24 @@ function encodeHarborRepoSubpath(repoSubpath: string): string {
   return trimmed.includes('/') ? encodeURIComponent(encodeURIComponent(trimmed)) : encodeURIComponent(trimmed);
 }
 
+const TLS_VERIFICATION_ERROR_PATTERN = new RegExp(
+  [
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'ERR_TLS_CERT_ALTNAME_INVALID',
+    'CERT_HAS_EXPIRED',
+    'CERT_UNTRUSTED',
+    'unable to verify the first certificate',
+    'self[- ]signed certificate',
+  ].join('|'),
+  'i',
+);
+
 function isTlsVerificationError(err: unknown): boolean {
   const code = String((err as { code?: unknown; cause?: { code?: unknown } })?.code ?? (err as { cause?: { code?: unknown } })?.cause?.code ?? '');
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|CERT_UNTRUSTED|unable to verify the first certificate|self[- ]signed certificate/i.test(`${code} ${msg}`);
+  return TLS_VERIFICATION_ERROR_PATTERN.test(`${code} ${msg}`);
 }
 
 export class ContainerRegistryClient {
@@ -201,7 +249,12 @@ export class ContainerRegistryClient {
           const status = res.statusCode ?? 0;
           resolve({ ok: status >= 200 && status < 300, status, headers: respHeaders, text: method === 'HEAD' ? '' : Buffer.concat(chunks).toString('utf8') });
         });
-        res.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
+        res.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
       });
       req.on('timeout', () => req.destroy(Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' })));
       req.on('error', reject);
@@ -211,7 +264,11 @@ export class ContainerRegistryClient {
 
   private validateBearerRealmUrl(realm: string): URL {
     let realmUrl: URL;
-    try { realmUrl = new URL(realm); } catch { throw new BadRequestException('镜像仓库认证挑战中的 Bearer realm 地址无效。'); }
+    try {
+      realmUrl = new URL(realm);
+    } catch {
+      throw new BadRequestException('镜像仓库认证挑战中的 Bearer realm 地址无效。');
+    }
     if (realmUrl.protocol !== 'http:' && realmUrl.protocol !== 'https:') throw new BadRequestException('镜像仓库 Bearer realm 仅支持 HTTP/HTTPS 协议。');
     if (realmUrl.username || realmUrl.password) throw new BadRequestException('镜像仓库 Bearer realm 不允许包含内嵌凭据。');
     if (isBlockedMetadataHost(realmUrl.hostname) || isForbiddenRemoteEndpointHost(realmUrl.hostname)) {
@@ -401,7 +458,11 @@ export class ContainerRegistryClient {
       const rawHref = match[1].trim();
       if (!rawHref || /[\r\n\t\s]/.test(rawHref)) throw new BadRequestException('镜像仓库返回了无效的分页 Link 地址。');
       let resolved: URL;
-      try { resolved = new URL(rawHref, baseUrl); } catch { throw new BadRequestException('镜像仓库返回了无效的分页 Link 地址。'); }
+      try {
+        resolved = new URL(rawHref, baseUrl);
+      } catch {
+        throw new BadRequestException('镜像仓库返回了无效的分页 Link 地址。');
+      }
       if (resolved.origin.toLowerCase() !== baseUrl.origin.toLowerCase() || resolved.protocol !== baseUrl.protocol || resolved.username !== '' || resolved.password !== '') {
         throw new BadRequestException('镜像仓库分页 Link 地址不允许跨源或降级协议，已拒绝继续分页。');
       }
@@ -431,7 +492,10 @@ export class ContainerRegistryClient {
       const parsed = (resp.text ? JSON.parse(resp.text) : {}) as Record<string, unknown>;
       for (const entry of Array.isArray(parsed?.[key]) ? parsed[key] : []) {
         const trimmed = typeof entry === 'string' ? entry.trim() : '';
-        if (trimmed && pattern.test(trimmed) && !seen.has(trimmed)) { seen.add(trimmed); items.push(trimmed); }
+        if (trimmed && pattern.test(trimmed) && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          items.push(trimmed);
+        }
       }
       nextPath = this.resolveNextOciLinkPath(resp.headers.link);
     }
@@ -472,8 +536,10 @@ export class ContainerRegistryClient {
     try {
       if (this.config.type === 'harbor' && repository.includes('/')) {
         const slashIdx = repository.indexOf('/');
+        const project = encodeURIComponent(repository.slice(0, slashIdx));
+        const repoSubpath = encodeHarborRepoSubpath(repository.slice(slashIdx + 1));
         const harborResp = await this.requestHarborApi(
-          `/api/v2.0/projects/${encodeURIComponent(repository.slice(0, slashIdx))}/repositories/${encodeHarborRepoSubpath(repository.slice(slashIdx + 1))}/artifacts/${encodeURIComponent(digest)}`,
+          `/api/v2.0/projects/${project}/repositories/${repoSubpath}/artifacts/${encodeURIComponent(digest)}`,
           { method: 'DELETE' },
         );
         if (harborResp.ok || harborResp.status === 404) return true;

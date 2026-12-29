@@ -12,20 +12,43 @@ import {
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 
 export type OpenStackNetworkQuotaDemand = {
-  router?: number; network?: number; subnet?: number; port?: number;
-  floatingip?: number; securityGroup?: number; securityGroupRule?: number;
+  router?: number;
+  network?: number;
+  subnet?: number;
+  port?: number;
+  floatingip?: number;
+  securityGroup?: number;
+  securityGroupRule?: number;
 };
-export type OpenStackVolumeQuotaDemand = { volumes?: number; gigabytes?: number };
+export type OpenStackVolumeQuotaDemand = {
+  volumes?: number;
+  gigabytes?: number;
+};
 export type OpenStackQuotaPreflightClient = Pick<OpenStackClient, 'getNetworkQuotaDetails' | 'getVolumeLimits'>;
 export type OpenStackFlavorHostRequest = {
-  key: string; vcpus?: number; memoryGiB?: number; systemDiskGiB?: number;
-  minimumDiskGiB?: number; bootFromVolume?: boolean; flavorId?: string; flavorName?: string;
+  key: string;
+  vcpus?: number;
+  memoryGiB?: number;
+  systemDiskGiB?: number;
+  minimumDiskGiB?: number;
+  bootFromVolume?: boolean;
+  flavorId?: string;
+  flavorName?: string;
 };
 export type OpenStackSelectedFlavor = {
-  flavorId: string; flavorName: string; vcpus: number; ramMiB: number; diskGiB: number; bootFromVolume?: boolean;
+  flavorId: string;
+  flavorName: string;
+  vcpus: number;
+  ramMiB: number;
+  diskGiB: number;
+  bootFromVolume?: boolean;
 };
 export type OpenStackImageAvailability = {
-  imageId: string; name: string; minimumSystemDiskSize: number; isWindows: boolean; image: OpenStackImage;
+  imageId: string;
+  name: string;
+  minimumSystemDiskSize: number;
+  isWindows: boolean;
+  image: OpenStackImage;
 };
 export type OpenStackFlavorSchedulerClient = Pick<OpenStackClient, 'listFlavors' | 'getComputeLimits'> & Partial<Pick<OpenStackClient, 'hasService'>>;
 export type OpenStackImageLookupClient = Pick<OpenStackClient, 'getImage'>;
@@ -305,7 +328,11 @@ export function estimateOpenStackRangeQuotaDemand(rendered: {
   const needInternalRouter = nonSnatRoutable.length > 0 && (nonSnatMode === 'isolated_router' || (nonSnatMode === 'shared_router' && !needExternalRouter));
 
   const routerInterfaceCount = snatZones.length + (nonSnatMode === 'none' ? 0 : nonSnatRoutable.length);
-  const portCount = Math.max(rendered.network_interfaces.length, rendered.hosts.length) + (rendered.reserved_ports?.length ?? 0) + routerInterfaceCount + (needExternalRouter ? 1 : 0);
+  const portCount =
+    Math.max(rendered.network_interfaces.length, rendered.hosts.length) +
+    (rendered.reserved_ports?.length ?? 0) +
+    routerInterfaceCount +
+    (needExternalRouter ? 1 : 0);
 
   const nics = rendered.network_interfaces.length
     ? rendered.network_interfaces

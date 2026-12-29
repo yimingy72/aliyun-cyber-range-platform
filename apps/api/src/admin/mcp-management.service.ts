@@ -19,32 +19,87 @@ export const MCP_CONFIG_ROW_ID = 'default';
 const MAX_AGENT_PROMPT_LENGTH = 2000;
 const HEALTH_PROBE_TIMEOUT_MS = 2000;
 
-export interface McpServiceHealthStatus { reachable: boolean; ok: boolean; mcpEnabled: boolean | null; checkedAt: string; error: string | null }
+export interface McpServiceHealthStatus {
+  reachable: boolean;
+  ok: boolean;
+  mcpEnabled: boolean | null;
+  checkedAt: string;
+  error: string | null;
+}
+
 export interface McpToolStateItem {
-  name: string; title: string; description: string; group: McpToolGroupId; groupLabel: string;
-  operationType: McpToolOperationType; requiredPermissions: readonly string[]; roleLabels: readonly McpRoleBadge[];
-  adminOnly: boolean; enabled: boolean; allowedForCurrentUser: boolean; usableForCurrentUser: boolean;
+  name: string;
+  title: string;
+  description: string;
+  group: McpToolGroupId;
+  groupLabel: string;
+  operationType: McpToolOperationType;
+  requiredPermissions: readonly string[];
+  roleLabels: readonly McpRoleBadge[];
+  adminOnly: boolean;
+  enabled: boolean;
+  allowedForCurrentUser: boolean;
+  usableForCurrentUser: boolean;
 }
-export interface McpToolGroupSummary { id: McpToolGroupId; label: string; totalCount: number; enabledCount: number; usableCount: number }
-export interface McpRuntimePolicySnapshot { enabled: boolean; disabledTools: string[]; updatedAt: string | null }
+
+export interface McpToolGroupSummary {
+  id: McpToolGroupId;
+  label: string;
+  totalCount: number;
+  enabledCount: number;
+  usableCount: number;
+}
+
+export interface McpRuntimePolicySnapshot {
+  enabled: boolean;
+  disabledTools: string[];
+  updatedAt: string | null;
+}
+
 export interface McpManagementConfigView {
-  enabled: boolean; agentPrompt: string; customAgentPrompt: string | null; defaultAgentPrompt: string;
-  renderedAgentPrompt: string; mcpPublicUrl: string | null; disabledTools: string[];
-  updatedAt: string | null; updatedByUserId: string | null; updatedByUsername: string | null;
-  canManage: boolean; roleLabel: string; serviceStatus: McpServiceHealthStatus;
+  enabled: boolean;
+  agentPrompt: string;
+  customAgentPrompt: string | null;
+  defaultAgentPrompt: string;
+  renderedAgentPrompt: string;
+  mcpPublicUrl: string | null;
+  disabledTools: string[];
+  updatedAt: string | null;
+  updatedByUserId: string | null;
+  updatedByUsername: string | null;
+  canManage: boolean;
+  roleLabel: string;
+  serviceStatus: McpServiceHealthStatus;
   summary: { totalTools: number; enabledTools: number; disabledTools: number; usableTools: number };
-  groups: McpToolGroupSummary[]; tools: McpToolStateItem[];
+  groups: McpToolGroupSummary[];
+  tools: McpToolStateItem[];
 }
+
 export interface UpdateMcpConfigPayload {
-  enabled?: boolean; agentPrompt?: string | null; resetAgentPrompt?: boolean; disabledTools?: string[];
-  toolToggle?: { name: string; enabled: boolean }; groupToggle?: { group: string; enabled: boolean };
+  enabled?: boolean;
+  agentPrompt?: string | null;
+  resetAgentPrompt?: boolean;
+  disabledTools?: string[];
+  toolToggle?: { name: string; enabled: boolean };
+  groupToggle?: { group: string; enabled: boolean };
   presetAction?: 'enable_all' | 'read_only_only';
 }
 
-type StoredMcpConfig = { enabled: boolean; agentPrompt: string | null; disabledTools: string[]; updatedByUserId: string | null; updatedAt: Date | null };
+type StoredMcpConfig = {
+  enabled: boolean;
+  agentPrompt: string | null;
+  disabledTools: string[];
+  updatedByUserId: string | null;
+  updatedAt: Date | null;
+};
+
 type ResolvedMcpAccess = {
-  rbacMode: 'off' | 'shadow' | 'enforce'; isPlatformManager: boolean; canManage: boolean;
-  canView: boolean; permissions: Set<string> | null; roleLabel: string;
+  rbacMode: 'off' | 'shadow' | 'enforce';
+  isPlatformManager: boolean;
+  canManage: boolean;
+  canView: boolean;
+  permissions: Set<string> | null;
+  roleLabel: string;
 };
 export type McpHealthProbeFn = () => Promise<McpServiceHealthStatus>;
 
@@ -151,9 +206,16 @@ export class McpManagementService {
           updatedTools = true;
         }
         if (input.presetAction !== undefined) {
-          if (input.presetAction === 'enable_all') for (const tool of activeCatalog) nextDisabledSet.delete(tool.name);
-          else if (input.presetAction === 'read_only_only') for (const tool of activeCatalog) { if (tool.operationType === 'read') nextDisabledSet.delete(tool.name); else nextDisabledSet.add(tool.name); }
-          else throw new BadRequestException('不支持的快捷策略。');
+          if (input.presetAction === 'enable_all') {
+            for (const tool of activeCatalog) nextDisabledSet.delete(tool.name);
+          } else if (input.presetAction === 'read_only_only') {
+            for (const tool of activeCatalog) {
+              if (tool.operationType === 'read') nextDisabledSet.delete(tool.name);
+              else nextDisabledSet.add(tool.name);
+            }
+          } else {
+            throw new BadRequestException('不支持的快捷策略。');
+          }
           updatedTools = true;
         }
 
@@ -197,7 +259,13 @@ export class McpManagementService {
     const disabledTools = Array.isArray(row.disabledTools)
       ? row.disabledTools.filter((item): item is string => typeof item === 'string' && MCP_TOOL_CATALOG_BY_NAME.has(item))
       : [];
-    return { enabled: row.enabled, agentPrompt: row.agentPrompt, disabledTools: [...new Set(disabledTools)].sort(), updatedByUserId: row.updatedByUserId, updatedAt: row.updatedAt };
+    return {
+      enabled: row.enabled,
+      agentPrompt: row.agentPrompt,
+      disabledTools: [...new Set(disabledTools)].sort(),
+      updatedByUserId: row.updatedByUserId,
+      updatedAt: row.updatedAt,
+    };
   }
 
   private async findUsername(userId: string): Promise<string | null> {
@@ -221,9 +289,15 @@ export class McpManagementService {
     const platformPermissions = new Set<string>();
     const roleNames: string[] = [];
     if (summary.rbacMode === 'enforce') {
-      for (const p of summary.permissions ?? []) { allPermissions.add(p); platformPermissions.add(p); }
+      for (const p of summary.permissions ?? []) {
+        allPermissions.add(p);
+        platformPermissions.add(p);
+      }
       for (const grant of summary.permissionGrants ?? []) {
-        for (const p of grant.permissions) { allPermissions.add(p); if (grant.scopeType === 'platform') platformPermissions.add(p); }
+        for (const p of grant.permissions) {
+          allPermissions.add(p);
+          if (grant.scopeType === 'platform') platformPermissions.add(p);
+        }
       }
       for (const role of summary.roles ?? []) if (role.name) roleNames.push(role.name);
     }

@@ -20,20 +20,38 @@ import { isOpenStackEstimatePayload, OPENSTACK_BILLING_ESTIMATE_LABEL, OPENSTACK
 import { OpenStackPricingService } from './openstack-pricing.service';
 import { isProvisionResourceCreationJob } from './provision-job-intent';
 
-type BillingWindowInput = Partial<{ startAt: string | Date; endAt: string | Date; page: number; pageSize: number }>;
+type BillingWindowInput = Partial<{
+  startAt: string | Date;
+  endAt: string | Date;
+  page: number;
+  pageSize: number;
+}>;
 type BillingGroupInput = BillingWindowInput & { userId?: string };
 type BillingLaunchGroup = {
-  id: string; kind: 'range_launch' | 'single_launch' | 'unmatched';
+  id: string;
+  kind: 'range_launch' | 'single_launch' | 'unmatched';
   title: '开启单实例' | '开启编排实例' | '未关联平台启动的费用';
-  provisionJobStatus: ProvisionJobStatus | null; sourceProvisionJobId: string | null;
-  completedAt: string | null; billingPeriodStart: string; billingPeriodEnd: string;
-  ownerUserId: string | null; ownerUsername: string | null;
+  provisionJobStatus: ProvisionJobStatus | null;
+  sourceProvisionJobId: string | null;
+  completedAt: string | null;
+  billingPeriodStart: string;
+  billingPeriodEnd: string;
+  ownerUserId: string | null;
+  ownerUsername: string | null;
   instance: { id: string; name: string; batchId: string | null } | null;
-  resourceCount: number; pretaxAmount: number; pretaxAmountExact?: string; currency: string;
+  resourceCount: number;
+  pretaxAmount: number;
+  pretaxAmountExact?: string;
+  currency: string;
   items: BillingLineItemRecord[];
 };
 type BillingLaunchGroupBuilder = Omit<BillingLaunchGroup, 'resourceCount'> & { resourceKeys: Set<string> };
-type PaginatedResult<T> = { items: T[]; page: number; pageSize: number; total: number };
+type PaginatedResult<T> = {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
 
 const toIsoDate = (value: Date) => value.toISOString().slice(0, 10);
 const sumExact = (items: Array<{ pretaxAmount: number; pretaxAmountExact?: string }>) =>
@@ -84,13 +102,23 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
   const ledgers = new Map(proof.ledgers.map((l) => [l.id, l]));
   const scope = getCurrentCloudWorkspaceScope();
   return items.flatMap((item) => {
-    if (scope && !('system' in scope) && ((item.cloudProvider ?? 'alibaba_cloud') !== scope.provider || (scope.accountUid && item.cloudAccountUid != null && item.cloudAccountUid !== scope.accountUid))) return [];
+    if (
+      scope &&
+      !('system' in scope) &&
+      ((item.cloudProvider ?? 'alibaba_cloud') !== scope.provider ||
+        (scope.accountUid && item.cloudAccountUid != null && item.cloudAccountUid !== scope.accountUid))
+    ) {
+      return [];
+    }
     const snapshotScope = item.productCode === 'snapshot' && item.cloudResourceType === 'ecs' && item.cloudAccountUid
       ? readAliyunSnapshotEcsScope(item.rawPayload, proof, toIsoDate(item.billingDate), item.cloudAccountUid)
       : null;
     if (snapshotScope && !snapshotScope.snapshotLedgerIds.some((id) => ledgers.has(id))) return [];
     const ledger = item.matchedLedgerId
-      ? ledgers.get(item.matchedLedgerId) ?? (snapshotScope?.sourceLedgerId === item.matchedLedgerId ? proof.snapshotParentProof?.ledgers.find((r) => r.id === item.matchedLedgerId) : null)
+      ? ledgers.get(item.matchedLedgerId) ??
+        (snapshotScope?.sourceLedgerId === item.matchedLedgerId
+          ? proof.snapshotParentProof?.ledgers.find((r) => r.id === item.matchedLedgerId)
+          : null)
       : null;
     if (scope && !('system' in scope) && scope.accountUid && ledger?.cloudAccountUid !== scope.accountUid) return [];
     if (
@@ -104,7 +132,10 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
       (item.cloudAccountUid && item.cloudAccountUid !== ledger.cloudAccountUid) ||
       (item.rawPayload.OwnerID != null && String(item.rawPayload.OwnerID) !== ledger.cloudAccountUid) ||
       (ledger.cloudProvider === 'alibaba_cloud' && (billRegionConflict(item.rawPayload) || (billRegionId(item.rawPayload) && billRegionId(item.rawPayload) !== ledger.regionId))) ||
-      (ledger.cloudProvider === 'alibaba_cloud' && item.productCode === 'snapshot' && item.cloudResourceType === 'ecs' && (!snapshotScope || snapshotScope.sourceLedgerId !== ledger.id || snapshotScope.sourceInstanceId !== item.cloudResourceId)) ||
+      (ledger.cloudProvider === 'alibaba_cloud' &&
+        item.productCode === 'snapshot' &&
+        item.cloudResourceType === 'ecs' &&
+        (!snapshotScope || snapshotScope.sourceLedgerId !== ledger.id || snapshotScope.sourceInstanceId !== item.cloudResourceId)) ||
       (ledger.cloudProvider === 'alibaba_cloud' && item.cloudResourceType === 'oss_bucket' && (
         item.rawPayload.__platformBillingSource !== 'DescribeSplitItemBill' || item.rawPayload.ProductCode !== 'oss' ||
         ['Refund', 'Adjustment'].includes(String(item.rawPayload.Item)) || !billRegionId(item.rawPayload) ||
@@ -188,7 +219,15 @@ export class BillingService {
       const binding = readAliyunOssDedicatedBilling(ledger);
       if (!binding) continue;
       const boundaryDays = [billingDayText(new Date(binding.effectiveStartAt)), ...(binding.effectiveEndAt ? [billingDayText(new Date(binding.effectiveEndAt))] : [])];
-      if (boundaryDays.some((d) => d >= window.startAtText && d <= window.endAtText && aliyunOssBindingOverlapsBillingDay(binding, d) && !aliyunOssBindingCoversBillingDay(binding, d))) {
+      if (
+        boundaryDays.some(
+          (d) =>
+            d >= window.startAtText &&
+            d <= window.endAtText &&
+            aliyunOssBindingOverlapsBillingDay(binding, d) &&
+            !aliyunOssBindingCoversBillingDay(binding, d),
+        )
+      ) {
         addPending('oss', `ledger:${ledger.id}`);
       }
     }
@@ -207,20 +246,49 @@ export class BillingService {
     }
     const referencedLedgerIds = new Set(lineItems.flatMap((i) => (i.matchedLedgerId ? [i.matchedLedgerId] : [])));
     for (const ledger of proof.ledgers) {
-      if (proof.unverifiedSourceLedgerIds.has(ledger.id) && (referencedLedgerIds.has(ledger.id) || (billingDayText(ledger.billingStartAt) <= window.endAtText && (!ledger.releasedAt || billingDayText(ledger.releasedAt) >= window.startAtText)))) {
+      const overlapsWindow =
+        billingDayText(ledger.billingStartAt) <= window.endAtText &&
+        (!ledger.releasedAt || billingDayText(ledger.releasedAt) >= window.startAtText);
+      if (proof.unverifiedSourceLedgerIds.has(ledger.id) && (referencedLedgerIds.has(ledger.id) || overlapsWindow)) {
         addPending('unknown', `ledger:${ledger.id}`);
       }
     }
     for (const source of [...proof.imageImports, ...proof.packedImages]) {
-      if (!source.imageId || billingDayText(source.createdAt) > window.endAtText || ('snapshotCleanupCompletedAt' in source && source.snapshotCleanupCompletedAt && billingDayText(source.snapshotCleanupCompletedAt) < window.startAtText)) continue;
-      const missingInventory = !source.backingSnapshotIds.length || source.backingSnapshotIds.some((id) => !ledgerResources.some((l) => l.cloudResourceType === 'snapshot' && l.cloudResourceId === id && l.cloudAccountUid === source.cloudAccountUid && l.regionId === source.regionId));
+      const cleanedBeforeWindow =
+        'snapshotCleanupCompletedAt' in source &&
+        source.snapshotCleanupCompletedAt &&
+        billingDayText(source.snapshotCleanupCompletedAt) < window.startAtText;
+      if (!source.imageId || billingDayText(source.createdAt) > window.endAtText || cleanedBeforeWindow) continue;
+      const missingInventory =
+        !source.backingSnapshotIds.length ||
+        source.backingSnapshotIds.some(
+          (id) =>
+            !ledgerResources.some(
+              (l) =>
+                l.cloudResourceType === 'snapshot' &&
+                l.cloudResourceId === id &&
+                l.cloudAccountUid === source.cloudAccountUid &&
+                l.regionId === source.regionId,
+            ),
+        );
       if (missingInventory) addPending(source.cloudAccountUid && source.regionId ? 'snapshot' : 'unknown', `image-source:${source.id}`);
     }
 
     const billedResourceIds = new Set(trackedLineItems.flatMap((i) => [i.matchedLedgerId, ...(snapshotIdsCoveredOnBillingDay(i, proof) ?? [])]));
     const resourcesWithoutBill = ledgerResources.filter((item) => {
-      if (['snat_entry', 'dnat_entry', 'unknown', 'snapshot_region'].includes(item.cloudResourceType) || (item.cloudProvider === 'alibaba_cloud' && item.cloudResourceType === 'image')) return false;
-      if (billingDayText(item.billingStartAt) > window.endAtText || (item.releasedAt && billingDayText(item.releasedAt) < window.startAtText) || billedResourceIds.has(item.id)) return false;
+      if (
+        ['snat_entry', 'dnat_entry', 'unknown', 'snapshot_region'].includes(item.cloudResourceType) ||
+        (item.cloudProvider === 'alibaba_cloud' && item.cloudResourceType === 'image')
+      ) {
+        return false;
+      }
+      if (
+        billingDayText(item.billingStartAt) > window.endAtText ||
+        (item.releasedAt && billingDayText(item.releasedAt) < window.startAtText) ||
+        billedResourceIds.has(item.id)
+      ) {
+        return false;
+      }
       const binding = readAliyunOssDedicatedBilling(item);
       if (!binding) return true;
       const from = Math.max(Date.parse(`${window.startAtText}T00:00:00+08:00`), Date.parse(binding.effectiveStartAt));
@@ -254,7 +322,12 @@ export class BillingService {
     const platformTotals = new Map(currencyAmounts(trackedLineItems.filter((i) => i.billingScope === 'platform')).map((a) => [a.currency, a]));
     const platformTotal = money.currency ? platformTotals.get(money.currency) : null;
     const scope = getCurrentCloudWorkspaceScope();
-    let openStackMeta: { billingSource: typeof OPENSTACK_BILLING_SOURCE; billingSourceLabel: string; pricingStatus: OpenStackPricingStatus; pricingStatusLabel: string } | null = null;
+    let openStackMeta: {
+      billingSource: typeof OPENSTACK_BILLING_SOURCE;
+      billingSourceLabel: string;
+      pricingStatus: OpenStackPricingStatus;
+      pricingStatusLabel: string;
+    } | null = null;
     if (scope && !('system' in scope) && scope.provider === 'openstack') {
       const statusResult = this.openStackPricing
         ? await this.openStackPricing.getPricingStatusForWorkspace(scope.cloudWorkspaceId)
@@ -386,7 +459,11 @@ export class BillingService {
     resolveBillingWindow(input);
     const items = (await this.readPlatformItems(input)).filter((i) => i.billingScope === 'user' && i.ownerUserId === userId);
     const user = await findVisiblePlatformUserById(this.prisma, userId);
-    const launchCount = new Set((await this.groupBillingLineItems(items)).filter((g) => g.kind !== 'unmatched' && g.provisionJobStatus === 'succeeded').map((g) => g.sourceProvisionJobId)).size;
+    const launchCount = new Set(
+      (await this.groupBillingLineItems(items))
+        .filter((g) => g.kind !== 'unmatched' && g.provisionJobStatus === 'succeeded')
+        .map((g) => g.sourceProvisionJobId),
+    ).size;
     return { userId, username: user?.username ?? userId, ...moneySummary(items), itemCount: items.length, launchCount };
   }
 
@@ -461,7 +538,10 @@ export class BillingService {
     const usernames = new Map(platformUsers.map((u) => [u.id, u.username]));
     for (const item of items) if (item.ownerUserId && !usernames.has(item.ownerUserId)) usernames.set(item.ownerUserId, item.ownerUserId);
     const users = [...usernames]
-      .map(([userId, username]) => { const rows = items.filter((i) => i.ownerUserId === userId); return { userId, username, itemCount: rows.length, ...moneySummary(rows) }; })
+      .map(([userId, username]) => {
+        const rows = items.filter((i) => i.ownerUserId === userId);
+        return { userId, username, itemCount: rows.length, ...moneySummary(rows) };
+      })
       .sort((a, b) => (a.currency ?? '').localeCompare(b.currency ?? '') || (b.pretaxAmount ?? 0) - (a.pretaxAmount ?? 0) || a.username.localeCompare(b.username));
     return toCsv([
       ['userId', 'username', 'currency', 'pretaxAmount', 'itemCount'],
@@ -475,7 +555,16 @@ export class BillingService {
     const items = await this.listUserItems(userId, input);
     return toCsv([
       ['billingDate', 'billCycle', 'productCode', 'billItem', 'cloudResourceType', 'cloudResourceId', 'pretaxAmount', 'currency'],
-      ...items.map((i) => [toIsoDate(i.billingDate), i.billCycle, i.productCode, i.billItem, i.cloudResourceType, i.cloudResourceId, i.pretaxAmountExact ?? i.pretaxAmount, i.currency]),
+      ...items.map((i) => [
+        toIsoDate(i.billingDate),
+        i.billCycle,
+        i.productCode,
+        i.billItem,
+        i.cloudResourceType,
+        i.cloudResourceId,
+        i.pretaxAmountExact ?? i.pretaxAmount,
+        i.currency,
+      ]),
     ]);
   }
 
@@ -524,7 +613,10 @@ export class BillingService {
       const ledger = item.matchedLedgerId ? ledgerById.get(item.matchedLedgerId) ?? null : null;
       const instance = ledger?.rangeInstanceId ? instanceById.get(ledger.rangeInstanceId) : null;
       const job = this.resolveLaunchProvisionJob(ledger, jobById, launchJobsByInstanceId);
-      if (!ledger || !job || !instance) { unmatchedItems.push(item); continue; }
+      if (!ledger || !job || !instance) {
+        unmatchedItems.push(item);
+        continue;
+      }
       const billingDate = toIsoDate(item.billingDate);
       const groupKey = `${job.id}:${item.currency}`;
       const existing = groups.get(groupKey);
@@ -566,10 +658,22 @@ export class BillingService {
         id: allGroups.filter((c) => c.id === g.id).length > 1 ? `${g.id}:${g.currency}` : g.id,
         resourceCount: resourceKeys.size,
       }))
-      .sort((a, b) => (a.completedAt && b.completedAt ? b.completedAt.localeCompare(a.completedAt) : a.completedAt ? -1 : b.completedAt ? 1 : b.billingPeriodEnd.localeCompare(a.billingPeriodEnd)));
+      .sort((a, b) =>
+        a.completedAt && b.completedAt
+          ? b.completedAt.localeCompare(a.completedAt)
+          : a.completedAt
+            ? -1
+            : b.completedAt
+              ? 1
+              : b.billingPeriodEnd.localeCompare(a.billingPeriodEnd),
+      );
   }
 
-  private resolveLaunchProvisionJob(ledger: BillingLedgerResourceRecord | null, jobById: Map<string, ProvisionJobRecord>, launchJobsByInstanceId: Map<string, ProvisionJobRecord[]>) {
+  private resolveLaunchProvisionJob(
+    ledger: BillingLedgerResourceRecord | null,
+    jobById: Map<string, ProvisionJobRecord>,
+    launchJobsByInstanceId: Map<string, ProvisionJobRecord[]>,
+  ) {
     if (!ledger) return null;
     const sourceJob = ledger.sourceProvisionJobId ? jobById.get(ledger.sourceProvisionJobId) : null;
     if (isLaunchProvisionJob(sourceJob)) return sourceJob;

@@ -22,15 +22,29 @@ const OPENSTACK_SWIFT_CONTAINER_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const OPENSTACK_REGION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_STATES = new Set(['idle', 'checking', 'saving', 'restoring', 'saved', 'restored', 'empty', 'existing', 'failed']);
 
-type BackupLocation = { bucket: string; regionId: string };
-export type OpenStackBackupEntry = {
-  timestamp: string; hasManifest: boolean; hasSha256Sums: boolean;
-  swiftUploaded: boolean; cinderSnapshotRecorded: boolean; createdAt: string;
+type BackupLocation = {
+  bucket: string;
+  regionId: string;
 };
+
+export type OpenStackBackupEntry = {
+  timestamp: string;
+  hasManifest: boolean;
+  hasSha256Sums: boolean;
+  swiftUploaded: boolean;
+  cinderSnapshotRecorded: boolean;
+  createdAt: string;
+};
+
 export type BackupState = {
   state: 'idle' | 'checking' | 'saving' | 'restoring' | 'saved' | 'restored' | 'empty' | 'existing' | 'failed';
-  message: string; location: BackupLocation | null; updatedAt?: string;
-  storageMode?: 'oss' | 'local' | 'swift'; backupDir?: string; swiftContainer?: string | null; backups?: OpenStackBackupEntry[];
+  message: string;
+  location: BackupLocation | null;
+  updatedAt?: string;
+  storageMode?: 'oss' | 'local' | 'swift';
+  backupDir?: string;
+  swiftContainer?: string | null;
+  backups?: OpenStackBackupEntry[];
 };
 
 function readPersistedOpenStackBackupBinding(backupDir: string): BackupLocation | null {
@@ -184,9 +198,12 @@ export class PlatformBackupService {
       let childEnv: NodeJS.ProcessEnv = { ...process.env };
       let cleanupOsEnv: (() => Promise<void>) | null = null;
       if (storageMode === 'swift') {
-        try { await execFileAsync('which', ['openstack'], { timeout: 5_000 }); }
-        catch {
-          throw new ServiceUnavailableException('当前容器环境未安装 openstack CLI，无法直接推送 Swift 备份；请在宿主机安装 python3-openstackclient 后执行 openstack-backup.sh，或将 OPENSTACK_BACKUP_TARGET 设为 local。');
+        try {
+          await execFileAsync('which', ['openstack'], { timeout: 5_000 });
+        } catch {
+          throw new ServiceUnavailableException(
+            '当前容器环境未安装 openstack CLI，无法直接推送 Swift 备份；请在宿主机安装 python3-openstackclient 后执行 openstack-backup.sh，或将 OPENSTACK_BACKUP_TARGET 设为 local。',
+          );
         }
         if (resolvedCreds?.providerConfig) {
           const tmpRoot = path.join(os.tmpdir(), 'cyber-range-os-backup-env');
@@ -248,7 +265,10 @@ export class PlatformBackupService {
       const req = http({ socketPath, path: '/operations', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
         let text = '';
         res.setEncoding('utf8');
-        res.on('data', (chunk: string) => { text += chunk; if (text.length > 8192) res.destroy(); });
+        res.on('data', (chunk: string) => {
+          text += chunk;
+          if (text.length > 8192) res.destroy();
+        });
         res.on('error', fail);
         res.on('end', () => {
           try {

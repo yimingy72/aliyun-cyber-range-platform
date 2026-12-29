@@ -149,7 +149,7 @@ export function buildSingleInstanceRootWrapperFiles(
     'main.tf': renderHclModuleMain(
       'provider "alicloud" {}',
       'range',
-      `"${moduleSource}"`,
+      JSON.stringify(moduleSource),
       ALICLOUD_SINGLE_VARS.map(([name]) => name),
     ),
     'variables.tf': renderHclVariables(ALICLOUD_SINGLE_VARS),

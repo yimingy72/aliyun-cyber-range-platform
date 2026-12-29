@@ -157,7 +157,15 @@ export class RangeInstanceNodeActionsService {
       imageImportBucket: accountContext.imageImportBucket, providerConfig: accountContext.providerConfig ?? null, status: 'ready' as const,
     };
     const artifact = await this.packedImages.begin(
-      { cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion, ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId },
+      {
+        cloudAccountContextId: accountContext.cloudAccountContextId,
+        cloudAccountUid: accountContext.accountUid,
+        regionId: accountContext.defaultRegion,
+        ownerUserId,
+        sourceRangeInstanceId: rangeInstanceId,
+        sourceHostKey: nodeId,
+        sourceInstanceId: hostInstanceId,
+      },
       accountCredentials,
       { displayName, defaultHostName, defaultPassword: defaultPassword ? encryptPlatformImageDefaultPassword(defaultPassword) : null, description },
       currentUser,
@@ -168,7 +176,17 @@ export class RangeInstanceNodeActionsService {
         ? await getPlatformImageAssetByIdQuery(this.prisma, artifact.platformImageAssetId).catch(() => null)
         : null;
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId: artifact.imageId }));
-      return { status: 'accepted', packedImageArtifactId: artifact.id, action: 'pack-image', imageId: artifact.imageId, defaultHostName, defaultPassword, description, imageReady: false, platformImageAsset };
+      return {
+        status: 'accepted',
+        packedImageArtifactId: artifact.id,
+        action: 'pack-image',
+        imageId: artifact.imageId,
+        defaultHostName,
+        defaultPassword,
+        description,
+        imageReady: false,
+        platformImageAsset,
+      };
     }
 
     let packPhase: PackedImagePhase = 'create_image';
@@ -222,7 +240,17 @@ export class RangeInstanceNodeActionsService {
       });
 
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId }));
-      return { status: 'accepted', packedImageArtifactId: artifact.id, action: 'pack-image', imageId, defaultHostName, defaultPassword, description, imageReady: snapshot.isAvailable, platformImageAsset };
+      return {
+        status: 'accepted',
+        packedImageArtifactId: artifact.id,
+        action: 'pack-image',
+        imageId,
+        defaultHostName,
+        defaultPassword,
+        description,
+        imageReady: snapshot.isAvailable,
+        platformImageAsset,
+      };
     } catch (error) {
       const diagnostic = packedImageDiagnostic(error, packPhase, [accountContext.accessKeyId, accountContext.accessKeySecret]);
       const rejected = packPhase === 'create_image' && error instanceof AliyunImageRpcError && error.action === 'CreateImage'
@@ -230,7 +258,15 @@ export class RangeInstanceNodeActionsService {
       await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, {
         errorMessage: encodePackedImageDiagnostic(diagnostic), ...(rejected ? { status: 'failed', completedAt: new Date() } : {}),
       });
-      this.logger.warn(JSON.stringify({ event: rejected ? 'packed_image_rejected' : 'packed_image_unconfirmed', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, ...diagnostic }));
+      this.logger.warn(
+        JSON.stringify({
+          event: rejected ? 'packed_image_rejected' : 'packed_image_unconfirmed',
+          packedImageArtifactId: artifact.id,
+          rangeInstanceId,
+          nodeId,
+          ...diagnostic,
+        }),
+      );
       if (rejected) throw new BadGatewayException({ message: `阿里云明确拒绝镜像打包（${diagnostic.cloudErrorCode}）；未创建新镜像，请修正原因后重试。`, packedImageArtifactId: artifact.id, submissionRejected: true, ...diagnostic });
       throw new BadGatewayException({ message: '打包结果未完整确认，请按来源记录核验；不要重复提交或删除恢复材料。', packedImageArtifactId: artifact.id, ...diagnostic });
     } finally {
@@ -269,8 +305,16 @@ export class RangeInstanceNodeActionsService {
       || source.regionId !== account.defaultRegion || source.cloudAccountContextId !== account.cloudAccountContextId) return { facts };
     const jobs = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })) as unknown as ProvisionJobRecord[];
     const inventories = await readPatrolInventories(
-      { listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]> },
-      [instance], jobs, { provider: account.provider, accountUid: source.cloudAccountUid, cloudWorkspaceId: workspaceId },
+      {
+        listProvisionJobStepLogs: (jobId) =>
+          this.prisma.provisionJobStepLog.findMany({
+            where: { jobId },
+            orderBy: { createdAt: 'asc' },
+          }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+      },
+      [instance],
+      jobs,
+      { provider: account.provider, accountUid: source.cloudAccountUid, cloudWorkspaceId: workspaceId },
     );
     const inventory = inventories.find((i) => i.context.cloudAccountContextId === source.cloudAccountContextId
       && i.context.regionId === source.regionId && i.context.zoneId === source.zoneId);
@@ -293,7 +337,11 @@ export class RangeInstanceNodeActionsService {
         for (const host of batch) {
           const server = await client.getServer(host.id, account.defaultRegion);
           if (!server) continue;
-          try { assertOpenStackOwnedServer(instance, account, server, host.key); } catch { continue; }
+          try {
+            assertOpenStackOwnedServer(instance, account, server, host.key);
+          } catch {
+            continue;
+          }
           if (server.metadata.PlatformCreateJobId && server.metadata.PlatformCreateJobId !== host.origin) continue;
           const mapped = mapOpenStackServerPowerState(server);
           const { floatingIps, fixedIps } = extractOpenStackServerIps(server);
@@ -304,19 +352,36 @@ export class RangeInstanceNodeActionsService {
           accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion,
           action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify(batch.map((h) => h.id)), PageSize: '50' },
         });
-        const details = cloudItems<{ InstanceId?: string; RegionId?: string; Status?: string; EipAddress?: { IpAddress?: string }; PublicIpAddress?: { IpAddress?: string[] }; VpcAttributes?: { PrivateIpAddress?: { IpAddress?: string[] } } }>(description, 'Instances', 'Instance');
+        type AliyunNodeDetail = {
+          InstanceId?: string;
+          RegionId?: string;
+          Status?: string;
+          EipAddress?: { IpAddress?: string };
+          PublicIpAddress?: { IpAddress?: string[] };
+          VpcAttributes?: { PrivateIpAddress?: { IpAddress?: string[] } };
+        };
+        const details = cloudItems<AliyunNodeDetail>(description, 'Instances', 'Instance');
         for (const host of batch) {
           const matches = details.filter((d) => d.InstanceId === host.id);
           const detail = matches[0];
           if (matches.length !== 1 || detail.RegionId !== account.defaultRegion) continue;
           let tags: Record<string, string>;
-          try { tags = readAliyunPowerTags(detail); } catch { continue; }
+          try {
+            tags = readAliyunPowerTags(detail);
+          } catch {
+            continue;
+          }
           if (tags.CreatedBy !== 'cyber-range-platform' || tags.RangeInstanceId !== instance.id || tags.PlatformUserId !== instance.ownerUserId
             || tags.CloudAccountContextId !== source.cloudAccountContextId || tags.CloudAccountUid !== source.cloudAccountUid
             || tags.PlatformHostKey !== host.key || tags.PlatformCreateJobId !== host.origin) continue;
           const publicIps = detail.PublicIpAddress?.IpAddress;
           const privateIps = detail.VpcAttributes?.PrivateIpAddress?.IpAddress;
-          facts.set(host.key, observation(detail.Status, [detail.EipAddress?.IpAddress, ...(Array.isArray(publicIps) ? publicIps : []), ...(Array.isArray(privateIps) ? privateIps : [])]));
+          const candidateIps = [
+            detail.EipAddress?.IpAddress,
+            ...(Array.isArray(publicIps) ? publicIps : []),
+            ...(Array.isArray(privateIps) ? privateIps : []),
+          ];
+          facts.set(host.key, observation(detail.Status, candidateIps));
         }
       }
     }
@@ -614,7 +679,11 @@ function normalizeAliyunVncUrl(value: string) {
   if (!trimmed) return '';
   let decoded = trimmed;
   if (trimmed.includes('%')) {
-    try { decoded = decodeURIComponent(trimmed); } catch { decoded = trimmed; }
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      decoded = trimmed;
+    }
   }
   return encodeURIComponent(decoded);
 }

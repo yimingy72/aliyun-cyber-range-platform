@@ -323,12 +323,20 @@ export class SingleInstanceNetworkBootstrapService {
   }
 
   async destroyDefaultProfile(profile: SingleInstanceNetworkProfileRecord, runtimeConfig: ResolvedProvisioningRuntimeConfig, onCleanupVerified?: () => Promise<void>) {
-    if (!profile.managedByPlatform || !profile.cloudAccountUid || profile.workspaceKey !== singleNetworkWorkspaceKey(profile.cloudAccountUid, profile.regionId, profile.zoneId, profile.provider, profile.cloudAccountContextId ?? undefined)) {
+    const expectedKey = profile.cloudAccountUid
+      ? singleNetworkWorkspaceKey(profile.cloudAccountUid, profile.regionId, profile.zoneId, profile.provider, profile.cloudAccountContextId ?? undefined)
+      : null;
+    if (!profile.managedByPlatform || !profile.cloudAccountUid || !expectedKey || profile.workspaceKey !== expectedKey) {
       throw new Error('Only a bound, platform-created network profile can be destroyed');
     }
     const dir = path.join(this.workspacesRootDir, profile.workspaceKey);
     const resources = await this.assertOwnedState(dir, profile.cloudAccountUid, profile.provider, profile.cloudAccountContextId ?? undefined);
-    const ignoredTypes = new Set(['alicloud_security_group_rule', 'openstack_networking_secgroup_rule_v2', 'openstack_networking_router_v2', 'openstack_networking_router_interface_v2']);
+    const ignoredTypes = new Set([
+      'alicloud_security_group_rule',
+      'openstack_networking_secgroup_rule_v2',
+      'openstack_networking_router_v2',
+      'openstack_networking_router_interface_v2',
+    ]);
     const ids = resources.filter((v) => !ignoredTypes.has(v.type)).flatMap((v) => v.instances.map((e: any) => String(e.attributes.id))).sort();
     const expected = [profile.vpcId, profile.securityGroupId, ...profile.vswitchIds].filter(Boolean).sort();
     if (ids.some((id) => !expected.includes(id))) throw new Error('Default network state does not match the requested profile');
@@ -352,14 +360,34 @@ export class SingleInstanceNetworkBootstrapService {
 
   private async assertOwnedState(dir: string, accountUid: string, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud', contextId?: string) {
     const strictState = (await readWorkspaceState(dir, true))!;
-    const state = { resources: strictState.instances.map((i) => ({ module: i.module, mode: 'managed', type: i.type, instances: [{ attributes: i.attributes as Record<string, any> }] })) };
+    const state = {
+      resources: strictState.instances.map((i) => ({
+        module: i.module,
+        mode: 'managed',
+        type: i.type,
+        instances: [{ attributes: i.attributes as Record<string, any> }],
+      })),
+    };
     const identity = provider === 'openstack' ? JSON.parse(await fs.readFile(path.join(dir, 'single-network-identity.json'), 'utf8')) : null;
-    if (identity && (identity.provider !== provider || identity.cloudAccountUid !== accountUid || identity.cloudAccountContextId !== contextId || singleNetworkWorkspaceKey(accountUid, identity.regionId, identity.zoneId, provider, contextId) !== path.basename(dir))) {
+    if (
+      identity &&
+      (identity.provider !== provider ||
+        identity.cloudAccountUid !== accountUid ||
+        identity.cloudAccountContextId !== contextId ||
+        singleNetworkWorkspaceKey(accountUid, identity.regionId, identity.zoneId, provider, contextId) !== path.basename(dir))
+    ) {
       throw new Error('Network workspace cloud identity differs from its frozen source');
     }
     const allowed = new Set(
       provider === 'openstack'
-        ? ['openstack_networking_network_v2', 'openstack_networking_subnet_v2', 'openstack_networking_router_v2', 'openstack_networking_router_interface_v2', 'openstack_networking_secgroup_v2', 'openstack_networking_secgroup_rule_v2']
+        ? [
+            'openstack_networking_network_v2',
+            'openstack_networking_subnet_v2',
+            'openstack_networking_router_v2',
+            'openstack_networking_router_interface_v2',
+            'openstack_networking_secgroup_v2',
+            'openstack_networking_secgroup_rule_v2',
+          ]
         : ['alicloud_vpc', 'alicloud_vswitch', 'alicloud_security_group', 'alicloud_security_group_rule'],
     );
     const hasOpenStackTag = (tags: unknown, k: string, v: string | undefined) => !v || (Array.isArray(tags) && tags.includes(`${k}=${v}`.replace(/,/g, '_').slice(0, 60)));
@@ -392,7 +420,11 @@ export class SingleInstanceNetworkBootstrapService {
         }
       }
     }
-    const groupIds = new Set(state.resources.filter((r) => ['alicloud_security_group', 'openstack_networking_secgroup_v2'].includes(r.type)).flatMap((r) => r.instances.map((e) => e.attributes.id)));
+    const groupIds = new Set(
+      state.resources
+        .filter((r) => ['alicloud_security_group', 'openstack_networking_secgroup_v2'].includes(r.type))
+        .flatMap((r) => r.instances.map((e) => e.attributes.id)),
+    );
     for (const resource of state.resources.filter((r) => ['alicloud_security_group_rule', 'openstack_networking_secgroup_rule_v2'].includes(r.type))) {
       if (resource.instances.some((e) => !groupIds.has(e.attributes.security_group_id))) throw new Error('Default network rule references another security group');
     }

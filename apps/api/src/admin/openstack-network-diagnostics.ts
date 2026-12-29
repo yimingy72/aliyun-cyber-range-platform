@@ -29,7 +29,11 @@ function failSanitized(phase: string, error: unknown): never {
 }
 
 async function runPhase<T>(phase: string, work: () => Promise<T>): Promise<T> {
-  try { return await work(); } catch (error) { failSanitized(phase, error); }
+  try {
+    return await work();
+  } catch (error) {
+    failSanitized(phase, error);
+  }
 }
 
 function readIdsMap(value: Record<string, string> | null | undefined, phase: string, required = false, allowComposite = false): string[] {
@@ -223,7 +227,12 @@ export async function readOpenStackRangeNetworkDiagnostics(instance: RangeInstan
       .filter((p) => p.deviceOwner?.startsWith('network:router_interface') && p.deviceId && (networkIds.has(p.networkId) || p.fixedIps.some((f) => subnetIds.includes(f.subnetId))))
       .map((p) => p.deviceId!),
   );
-  const relevantRouters = allRouters.filter((r) => persistedRouterIds.includes(r.id) || routerPortRouterIds.has(r.id) || parseOpenStackNeutronTags(r.tags).RangeInstanceId === instance.id);
+  const relevantRouters = allRouters.filter(
+    (r) =>
+      persistedRouterIds.includes(r.id) ||
+      routerPortRouterIds.has(r.id) ||
+      parseOpenStackNeutronTags(r.tags).RangeInstanceId === instance.id,
+  );
   for (const id of persistedRouterIds) {
     if (!relevantRouters.some((r) => r.id === id)) {
       checks.push({ component: 'router', status: 'error', resourceId: id, message: `持久化路由器 ${id} 在 Neutron 中不存在。` });
@@ -233,7 +242,11 @@ export async function readOpenStackRangeNetworkDiagnostics(instance: RangeInstan
   const allFloatingIps = await runPhase('listFloatingIps', () => client.listFloatingIps({ project_id: session.projectId }, frozen.regionId));
   const routerIdSet = new Set(relevantRouters.map((r) => r.id));
   const relevantFloatingIps = allFloatingIps.filter(
-    (fip) => persistedFipIds.includes(fip.id) || (fip.portId && portsById.has(fip.portId)) || (fip.routerId && routerIdSet.has(fip.routerId)) || parseOpenStackNeutronTags(fip.tags).RangeInstanceId === instance.id,
+    (fip) =>
+      persistedFipIds.includes(fip.id) ||
+      (fip.portId && portsById.has(fip.portId)) ||
+      (fip.routerId && routerIdSet.has(fip.routerId)) ||
+      parseOpenStackNeutronTags(fip.tags).RangeInstanceId === instance.id,
   );
   for (const id of persistedFipIds) {
     if (!relevantFloatingIps.some((f) => f.id === id)) {

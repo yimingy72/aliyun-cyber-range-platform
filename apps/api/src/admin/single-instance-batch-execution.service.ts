@@ -51,11 +51,17 @@ const DESTROY_ALREADY_GONE_ERROR_CODES = ['InvalidInstanceId.NotFound', 'Invalid
 const DEFAULT_DESTROY_RETRY_INTERVAL_MS = 5000;
 const DESTROY_RETRY_ATTEMPTS = 12;
 
-export type SingleInstanceExecutionItem = { instance: RangeInstanceRecord; job: ProvisionJobRecord };
+export type SingleInstanceExecutionItem = {
+  instance: RangeInstanceRecord;
+  job: ProvisionJobRecord;
+};
 class UnverifiedSingleInstanceAccountError extends ConflictException {}
 class LostSingleInstanceClaimError extends Error {}
 type AliyunRunInstancesResponse = { InstanceIdSets?: { InstanceIdSet?: string[] | string } };
-type InstanceDescribeInput = { accountContext: SystemCloudAccountContext; instanceIds: string[] };
+type InstanceDescribeInput = {
+  accountContext: SystemCloudAccountContext;
+  instanceIds: string[];
+};
 type PendingInstanceDescribe = {
   input: InstanceDescribeInput;
   resolve: (details: NormalizedInstanceDetail[]) => void;
@@ -236,7 +242,10 @@ export class SingleInstanceBatchExecutionService {
               [item],
               sourceUnverified ? error.message : current?.errorSummary ?? (error instanceof Error ? error.message : 'Native batch preparation failed'),
               false,
-              sourceUnverified || Boolean(current?.singleInstanceConfig?.nativeCreateJobId) || current?.status === 'destroy_failed' || Object.values(current?.resourceSummary?.hostIds ?? {}).length > 0,
+              sourceUnverified ||
+                Boolean(current?.singleInstanceConfig?.nativeCreateJobId) ||
+                current?.status === 'destroy_failed' ||
+                Object.values(current?.resourceSummary?.hostIds ?? {}).length > 0,
             );
           }
         }
@@ -301,7 +310,12 @@ export class SingleInstanceBatchExecutionService {
           item.job,
           {
             status: detail.status === 'Running' && detail.publicIp ? 'running' : 'creating',
-            accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp, ssh: detail.publicIp && username !== 'Administrator' ? `ssh ${username}@${detail.publicIp}` : null },
+            accessEntry: {
+              hostRole: hostKey,
+              publicIp: detail.publicIp,
+              privateIp: detail.privateIp,
+              ssh: detail.publicIp && username !== 'Administrator' ? `ssh ${username}@${detail.publicIp}` : null,
+            },
             runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, detail),
             runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, detail),
             runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, detail),
@@ -370,7 +384,9 @@ export class SingleInstanceBatchExecutionService {
       PlatformScope: item.instance.ownerUserId ? 'user' : 'platform',
       ...(item.instance.ownerUserId ? { PlatformUserId: item.instance.ownerUserId } : {}),
       ...(item.instance.singleInstanceBatchId ? { SingleInstanceBatchId: item.instance.singleInstanceBatchId } : {}),
-      ...(item.instance.singleInstanceConfig?.executionBackend === 'opentofu' ? { CloudAccountUid: account.accountUid!, CloudAccountContextId: account.cloudAccountContextId! } : {}),
+      ...(item.instance.singleInstanceConfig?.executionBackend === 'opentofu'
+        ? { CloudAccountUid: account.accountUid!, CloudAccountContextId: account.cloudAccountContextId! }
+        : {}),
     };
     const unverifiedSet = new Set(Object.values(summary.unverifiedDiskIds ?? {}));
     const knownSystemDiskIds = Object.values(summary.systemDiskIds ?? {}).filter((id) => !unverifiedSet.has(id));
@@ -381,7 +397,14 @@ export class SingleInstanceBatchExecutionService {
       const disks: AttachedDiskInventory = account.provider === 'openstack'
         ? await readOpenStackAttachedDiskInventory(account, instanceId)
         : await readAttachedDiskInventory({
-            rpc: (action, parameters) => this.performAliyunRpcRequest({ accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
+            rpc: (action, parameters) =>
+              this.performAliyunRpcRequest({
+                accessKeyId: account.accessKeyId,
+                accessKeySecret: account.accessKeySecret,
+                regionId: account.defaultRegion,
+                action,
+                parameters,
+              }),
             instanceId, knownSystemDiskIds, knownDataDiskIds, previouslyInventoried: inventoriedHostIds.has(instanceId),
             expectedTags, optionalExpectedTags: { CloudAccountUid: account.accountUid!, CloudAccountContextId: account.cloudAccountContextId! },
           });
@@ -418,10 +441,26 @@ export class SingleInstanceBatchExecutionService {
     const message = JSON.stringify({
       version: 1, cloudProvider: current.cloudProvider, cloudWorkspaceId: current.cloudWorkspaceId ?? 'legacy-unbound',
       rangeInstanceId: current.id, sourceJobId: source.id, ownerUserId: current.ownerUserId, singleInstanceBatchId: current.singleInstanceBatchId,
-      executionContext: { provider: current.cloudProvider, cloudAccountContextId: account.cloudAccountContextId, cloudAccountUid: account.accountUid, regionId: account.defaultRegion, zoneId: config?.zoneId ?? account.defaultZoneId },
-      resources: { hostIds: summary.hostIds ?? {}, systemDiskIds: summary.systemDiskIds ?? {}, dataDiskIds: summary.dataDiskIds ?? {}, diskInventoryHostIds: summary.diskInventoryHostIds ?? {}, diskOwnershipProofs: summary.diskOwnershipProofs ?? {} },
+      executionContext: {
+        provider: current.cloudProvider,
+        cloudAccountContextId: account.cloudAccountContextId,
+        cloudAccountUid: account.accountUid,
+        regionId: account.defaultRegion,
+        zoneId: config?.zoneId ?? account.defaultZoneId,
+      },
+      resources: {
+        hostIds: summary.hostIds ?? {},
+        systemDiskIds: summary.systemDiskIds ?? {},
+        dataDiskIds: summary.dataDiskIds ?? {},
+        diskInventoryHostIds: summary.diskInventoryHostIds ?? {},
+        diskOwnershipProofs: summary.diskOwnershipProofs ?? {},
+      },
     });
-    if ((await this.prisma.provisionJobStepLog.findMany({ where: { jobId: source.id }, orderBy: { createdAt: 'asc' } })).some((log) => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) return;
+    const existingStepLogs = await this.prisma.provisionJobStepLog.findMany({
+      where: { jobId: source.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (existingStepLogs.some((log) => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) return;
     const now = new Date();
     await this.prisma.provisionJobStepLog.create({
       data: { jobId: source.id, stepName: 'range_resource_inventory', status: 'succeeded', message, startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null },
@@ -448,7 +487,14 @@ export class SingleInstanceBatchExecutionService {
       return;
     }
     const remaining = await findExistingInventoryDiskIds(
-      (action, parameters) => this.performAliyunRpcRequest({ accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
+      (action, parameters) =>
+        this.performAliyunRpcRequest({
+          accessKeyId: account.accessKeyId,
+          accessKeySecret: account.accessKeySecret,
+          regionId: account.defaultRegion,
+          action,
+          parameters,
+        }),
       diskIds,
     );
     if (remaining.length) throw new Error(`ECS disks remain after instance deletion: ${remaining.join(', ')}`);
@@ -521,8 +567,14 @@ export class SingleInstanceBatchExecutionService {
       await this.assertCurrent(item);
       if (ids.length) {
         await this.deleteInstancesWithRetry({
-          accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, instanceIds: ids,
-          assertCurrent: async () => { await assertLease(); await this.assertCurrent(item); },
+          accessKeyId: account.accessKeyId,
+          accessKeySecret: account.accessKeySecret,
+          regionId: account.defaultRegion,
+          instanceIds: ids,
+          assertCurrent: async () => {
+            await assertLease();
+            await this.assertCurrent(item);
+          },
         });
       }
     }
@@ -677,7 +729,19 @@ export class SingleInstanceBatchExecutionService {
     if (!input.instanceIds.length) return Promise.resolve([]);
     const account = input.accountContext;
     if (!account.accountUid || !account.accountUidResolved || !account.cloudAccountContextId) return this.requestInstanceDetails(input);
-    const key = createHash('sha256').update(JSON.stringify([account.provider, account.cloudAccountContextId, account.accountUid, account.defaultRegion, account.defaultZoneId, account.accessKeyId, account.accessKeySecret])).digest('hex');
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          account.provider,
+          account.cloudAccountContextId,
+          account.accountUid,
+          account.defaultRegion,
+          account.defaultZoneId,
+          account.accessKeyId,
+          account.accessKeySecret,
+        ]),
+      )
+      .digest('hex');
     return new Promise((resolve, reject) => {
       let pending = this.pendingInstanceDescribes.get(key);
       if (!pending) {
@@ -920,7 +984,17 @@ export class SingleInstanceBatchExecutionService {
 
 function singleExecutionGroupKey(instance: RangeInstanceRecord) {
   const c = instance.singleInstanceConfig;
-  return JSON.stringify([instance.ownerUserId, instance.singleInstanceBatchId, c?.cloudAccountContextId, c?.cloudAccountUid, c?.regionId, c?.zoneId, c?.networkProfileId, c?.cpu, c?.memory]);
+  return JSON.stringify([
+    instance.ownerUserId,
+    instance.singleInstanceBatchId,
+    c?.cloudAccountContextId,
+    c?.cloudAccountUid,
+    c?.regionId,
+    c?.zoneId,
+    c?.networkProfileId,
+    c?.cpu,
+    c?.memory,
+  ]);
 }
 function readRuntimePassword(instance: RangeInstanceRecord) {
   const hostKey = instance.singleInstanceConfig?.hostKey;

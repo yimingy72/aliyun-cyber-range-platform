@@ -392,8 +392,22 @@ export class ImageImportsService {
       return { ...job, backingSnapshotIds: await this.tagImportedImageAndSnapshots(context, job, linkedAsset.id) };
     }
     await this.adminTx.upsertImageSnapshots({
-      provider: context.provider, accountUid: context.accountUid, regionId: context.regionId, scope: 'custom',
-      snapshots: [{ imageId: job.imageId, sourceImageName: job.displayName, osType: job.osType, platform: job.platform, architecture: job.architecture, status: 'Creating', isAvailable: false, lastSyncedAt: new Date() }],
+      provider: context.provider,
+      accountUid: context.accountUid,
+      regionId: context.regionId,
+      scope: 'custom',
+      snapshots: [
+        {
+          imageId: job.imageId,
+          sourceImageName: job.displayName,
+          osType: job.osType,
+          platform: job.platform,
+          architecture: job.architecture,
+          status: 'Creating',
+          isAvailable: false,
+          lastSyncedAt: new Date(),
+        },
+      ],
     });
     const snapshot = await this.resolveSnapshot(context, job.imageId);
     const asset = await collectPlatformImageAssetQuery(this.prisma, {
@@ -435,7 +449,12 @@ export class ImageImportsService {
         cloudProvider: input.cloudProvider, regionId: input.regionId,
         cloudResourceId: resource.cloudResourceId, cloudResourceType: resource.cloudResourceType,
       });
-      if (existing && (existing.cloudAccountUid !== input.accountUid || (existing.tagsSnapshot.PlatformImageImportJobId && existing.tagsSnapshot.PlatformImageImportJobId !== input.imageImportJobId))) {
+      if (
+        existing &&
+        (existing.cloudAccountUid !== input.accountUid ||
+          (existing.tagsSnapshot.PlatformImageImportJobId &&
+            existing.tagsSnapshot.PlatformImageImportJobId !== input.imageImportJobId))
+      ) {
         throw new ConflictException('镜像台账云账号或导入来源不一致，拒绝覆盖。');
       }
       if (existing) {

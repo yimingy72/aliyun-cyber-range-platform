@@ -193,7 +193,9 @@ export class CloudAccountContextsService {
 
   testOpenStackConnection(input: OpenStackConnectionTestDto) { return testOpenStackConnectionOp(input); }
   testSavedOpenStackConnection(contextId: string) { return testSavedOpenStackConnectionOp(this.openStackHost, contextId); }
-  testOpenStackRegistryConnection(input: OpenStackRegistryTestDto, options?: { fetchImpl?: typeof fetch }) { return testOpenStackRegistryConnectionOp(this.prisma, input, options); }
+  testOpenStackRegistryConnection(input: OpenStackRegistryTestDto, options?: { fetchImpl?: typeof fetch }) {
+    return testOpenStackRegistryConnectionOp(this.prisma, input, options);
+  }
   discoverOpenStackResources(input: OpenStackDiscoverDto): Promise<OpenStackDiscoveryPayload> { return discoverOpenStackResourcesOp(this.openStackHost, input); }
   listOpenStackRegions(contextId: string) { return listOpenStackRegionsOp(this.openStackHost, contextId); }
   listOpenStackAvailabilityZones(contextId: string, regionId?: string) { return listOpenStackAvailabilityZonesOp(this.openStackHost, contextId, regionId); }
@@ -224,7 +226,11 @@ export class CloudAccountContextsService {
       return this.commitVerifiedBinding(
         {
           ...values,
-          accessKeySecret: encryptCloudCredential(values.accessKeySecret, { provider: 'alibaba_cloud', accountUid, regionId: values.regionId, accessKeyId: values.accessKeyId }, encryptionKey),
+          accessKeySecret: encryptCloudCredential(
+            values.accessKeySecret,
+            { provider: 'alibaba_cloud', accountUid, regionId: values.regionId, accessKeyId: values.accessKeyId },
+            encryptionKey,
+          ),
           provider: 'alibaba_cloud', accountUid, cloudWorkspaceId: space.id,
           displayName: `阿里云 ${accountUid} · ${values.regionId}`, imageImportBucket, status: 'ready', isActive: false, ...bucketVerification,
         },
@@ -339,7 +345,13 @@ export class CloudAccountContextsService {
         const context = await tx.cloudAccountContext.upsert({ where: { provider_accountUid_regionId: key }, create: data, update });
         if (input.regionId === undefined) {
           const regions = await tx.cloudAccountContext.findMany({
-            where: { cloudWorkspaceId: workspace.id, provider: data.provider, accountUid: data.accountUid, id: { not: context.id }, ...(workspace.archivedAt ? {} : { status: 'ready' }) },
+            where: {
+              cloudWorkspaceId: workspace.id,
+              provider: data.provider,
+              accountUid: data.accountUid,
+              id: { not: context.id },
+              ...(workspace.archivedAt ? {} : { status: 'ready' }),
+            },
             select: { id: true, regionId: true },
           });
           const encryptionKey = readCloudCredentialEncryptionKey();
@@ -409,7 +421,15 @@ export class CloudAccountContextsService {
     });
     return this.commitCloudConfig({
       existing,
-      data: { displayName: `阿里云 ${accountUid} · ${normalized.regionId}`, provider: 'alibaba_cloud', accountUid, ...normalized, imageImportBucket, status: 'ready', ...bucketVerification },
+      data: {
+        displayName: `阿里云 ${accountUid} · ${normalized.regionId}`,
+        provider: 'alibaba_cloud',
+        accountUid,
+        ...normalized,
+        imageImportBucket,
+        status: 'ready',
+        ...bucketVerification,
+      },
     });
   }
 
@@ -532,7 +552,13 @@ export class CloudAccountContextsService {
           throw new ConflictException('云配置、实例或资源任务已变化，请刷新后重新校验并保存。');
         }
         if (switching && current.activeJobCount > 0) this.throwActiveResourcesConflict();
-        if (switching && current.activeContexts[0] && (await tx.billingLedgerResource.count({ where: { cloudAccountUid: current.activeContexts[0].accountUid, releasedAt: null } })) > 0) {
+        if (
+          switching &&
+          current.activeContexts[0] &&
+          (await tx.billingLedgerResource.count({
+            where: { cloudAccountUid: current.activeContexts[0].accountUid, releasedAt: null },
+          })) > 0
+        ) {
           throw new ConflictException('当前阿里云账号仍有未释放的计费资源，暂不能切换账号。');
         }
         await this.assertImageImportBucketCanChange(existing, input.data.imageImportBucket, tx);
@@ -548,7 +574,14 @@ export class CloudAccountContextsService {
         for (const proof of proofs) {
           const verifiedAt = new Date();
           await tx.provisionJobStepLog.create({
-            data: { jobId: proof.provisionJobId, stepName: FAILED_CREATE_SWITCH_PROOF_STEP, status: 'succeeded', message: JSON.stringify(proof), startedAt: verifiedAt, finishedAt: verifiedAt },
+            data: {
+              jobId: proof.provisionJobId,
+              stepName: FAILED_CREATE_SWITCH_PROOF_STEP,
+              status: 'succeeded',
+              message: JSON.stringify(proof),
+              startedAt: verifiedAt,
+              finishedAt: verifiedAt,
+            },
           });
         }
         return this.toView(activeContext);
@@ -604,7 +637,13 @@ export class CloudAccountContextsService {
       const payload = JSON.parse((await response.text()).slice(0, 8_192)) as { Code?: unknown; RequestId?: unknown };
       const carriesCredentials = (v: string) => [accessKeyId, accessKeySecret].some((s) => s && v.includes(s));
       if (typeof payload.Code === 'string' && ALICLOUD_STS_SAFE_CODES.has(payload.Code) && !carriesCredentials(payload.Code)) code = payload.Code;
-      if (typeof payload.RequestId === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(payload.RequestId) && !carriesCredentials(payload.RequestId)) requestId = payload.RequestId;
+      if (
+        typeof payload.RequestId === 'string' &&
+        /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(payload.RequestId) &&
+        !carriesCredentials(payload.RequestId)
+      ) {
+        requestId = payload.RequestId;
+      }
     } catch { /* Opaque proxy responses fall back to generic guidance. */ }
     const detail = `HTTP ${response.status}${code ? `，${code}` : ''}${requestId ? `；请求 ID ${requestId}` : ''}`;
     return new BadRequestException(`阿里云账号身份校验失败（${detail}）：${(code && ALICLOUD_STS_FAILURE_HINTS[code]) ?? '请检查凭据、权限和网络后重试。'}`);
@@ -643,7 +682,11 @@ export class CloudAccountContextsService {
     if (bucket && !/^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/.test(bucket)) throw new BadRequestException('自定义 OSS 存储桶名格式无效。');
   }
 
-  private async assertImageImportBucketCanChange(existing: { id: string; imageImportBucket: string } | null, imageImportBucket: string, db: Prisma.TransactionClient | PrismaService = this.prisma) {
+  private async assertImageImportBucketCanChange(
+    existing: { id: string; imageImportBucket: string } | null,
+    imageImportBucket: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
     if (!existing || existing.imageImportBucket === imageImportBucket) return;
     if ((await db.imageImportJob.count({ where: { cloudAccountContextId: existing.id, temporaryObjectDeletedAt: null } })) > 0) {
       throw new ConflictException('当前账号仍有待完成或待清理的镜像导入任务，暂不能更换或清空镜像导入 Bucket。');

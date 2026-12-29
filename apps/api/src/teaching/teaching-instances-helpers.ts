@@ -17,7 +17,10 @@ import { hasTeachingCreator, rebuildOrigin } from './teaching-instance-origin';
 
 export type Tx = Prisma.TransactionClient;
 export type ScopedActor = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager'>;
-export type ScopedRequest = { adminUser: ScopedActor; headers: Request['headers'] };
+export type ScopedRequest = {
+  adminUser: ScopedActor;
+  headers: Request['headers'];
+};
 export type ClassInstanceAction = 'release' | 'reboot' | 'power' | 'topology_read' | WorkspaceTiming;
 export type Query = {
   view?: string;
@@ -91,9 +94,21 @@ export const rebootTool = 'teaching_single_instance_reboot';
 export const privateRebootTool = 'workspace_single_instance_reboot';
 export const powerTool = 'teaching_single_instance_power';
 
-export type PowerReceipt = { requestId: string; jobId: string; action: PowerAction; status: ProvisionJobRecord['status'] };
-export type WorkspacePowerAvailability = { version: string; action: PowerAction | null; operation: PowerReceipt | null };
+export type PowerReceipt = {
+  requestId: string;
+  jobId: string;
+  action: PowerAction;
+  status: ProvisionJobRecord['status'];
+};
+
+export type WorkspacePowerAvailability = {
+  version: string;
+  action: PowerAction | null;
+  operation: PowerReceipt | null;
+};
+
 export type WorkspaceListAction = 'reboot' | 'power' | 'power_verify' | 'lifecycle_verify' | 'release';
+
 export type WorkspaceSingleActions = {
   workspaceReboot?: RebootAvailability & { version: string };
   workspacePower?: WorkspacePowerAvailability;
@@ -101,8 +116,18 @@ export type WorkspaceSingleActions = {
   workspacePowerReview?: { version: string; jobId: string };
   workspaceRelease?: WorkspaceReleaseAvailability;
 };
-export type WorkspaceReleaseReceipt = { requestId: string; jobId: string; status: LearnerReleaseStatus };
-export type WorkspaceReleaseAvailability = { version: string; canRelease: boolean; operation: WorkspaceReleaseReceipt | null };
+
+export type WorkspaceReleaseReceipt = {
+  requestId: string;
+  jobId: string;
+  status: LearnerReleaseStatus;
+};
+
+export type WorkspaceReleaseAvailability = {
+  version: string;
+  canRelease: boolean;
+  operation: WorkspaceReleaseReceipt | null;
+};
 
 export const workspaceSinglePermissions = {
   ...WORKSPACE_SINGLE_TIMING_PERMISSIONS,
@@ -137,8 +162,14 @@ export const instanceStatusFilters = {
 } as const satisfies Record<string, Prisma.RangeInstanceWhereInput>;
 
 export type RebootStatus = 'accepted' | 'rejected' | 'needs_review';
-export type RebootReceipt = { requestId: string; status: RebootStatus };
-export type RebootAvailability = { canReboot: boolean; rebootOperation: RebootReceipt | null };
+export type RebootReceipt = {
+  requestId: string;
+  status: RebootStatus;
+};
+export type RebootAvailability = {
+  canReboot: boolean;
+  rebootOperation: RebootReceipt | null;
+};
 export const accountSelect = { id: true, accountUid: true, cloudWorkspaceId: true, provider: true, regionId: true, updatedAt: true } as const;
 export type FrozenAccount = Prisma.CloudAccountContextGetPayload<{ select: typeof accountSelect }>;
 export const operationSelect = { id: true, operationId: true, idempotencyKey: true, argumentsHash: true, status: true, result: true } as const;
@@ -310,7 +341,12 @@ export function teachingInstanceMode(mode: string): RangeInstanceMode {
 export function instanceDirectoryFilters(query: Query): Prisma.RangeInstanceWhereInput {
   if (query.view !== undefined && !['current', 'history'].includes(query.view)) throw new BadRequestException('实例视图无效。');
   if (query.search !== undefined && (typeof query.search !== 'string' || query.search.length > 120)) throw new BadRequestException('搜索内容过长。');
-  if (query.status !== undefined && (typeof query.status !== 'string' || !Object.hasOwn(instanceStatusFilters, query.status))) throw new BadRequestException('实例状态筛选无效。');
+  if (
+    query.status !== undefined
+    && (typeof query.status !== 'string' || !Object.hasOwn(instanceStatusFilters, query.status))
+  ) {
+    throw new BadRequestException('实例状态筛选无效。');
+  }
   const status = query.status === undefined ? {} : instanceStatusFilters[query.status as keyof typeof instanceStatusFilters];
   for (const id of [query.classId, query.taskId, query.learnerId]) {
     if (id !== undefined && (typeof id !== 'string' || !id || id.length > 192)) throw new BadRequestException('筛选条件无效。');

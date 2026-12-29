@@ -87,7 +87,19 @@ export async function repairBillingLedgerOriginTx(
     });
     if (updated.count !== 1) return false;
     const now = new Date();
-    await tx.provisionJobStepLog.create({ data: { cloudWorkspaceId, jobId: input.sourceProvisionJobId, stepName: 'platform_billing_origin_repair', status: 'succeeded', message: input.auditMessage, startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
+    await tx.provisionJobStepLog.create({
+      data: {
+        cloudWorkspaceId,
+        jobId: input.sourceProvisionJobId,
+        stepName: 'platform_billing_origin_repair',
+        status: 'succeeded',
+        message: input.auditMessage,
+        startedAt: now,
+        finishedAt: now,
+        stdoutExcerpt: null,
+        stderrExcerpt: null,
+      },
+    });
     return true;
   });
 }
@@ -132,16 +144,44 @@ export async function replaceBillingDayTx(
     const offset = input.replacementSyncBatchId?.indexOf(':billing-sync:') ?? -1;
     const prefix = offset >= 0 ? input.replacementSyncBatchId!.slice(0, offset) : null;
     const where = {
-      cloudWorkspaceId, cloudProvider, cloudAccountUid: input.cloudAccountUid, billingDate,
-      ...(input.replacementSyncBatchId ? { OR: [{ syncBatchId: input.replacementSyncBatchId }, ...(prefix ? [{ financialGroupKey: { not: null }, syncBatchId: { startsWith: `${prefix}:` } }] : [])] } : {}),
+      cloudWorkspaceId,
+      cloudProvider,
+      cloudAccountUid: input.cloudAccountUid,
+      billingDate,
+      ...(input.replacementSyncBatchId
+        ? {
+            OR: [
+              { syncBatchId: input.replacementSyncBatchId },
+              ...(prefix ? [{ financialGroupKey: { not: null }, syncBatchId: { startsWith: `${prefix}:` } }] : []),
+            ],
+          }
+        : {}),
     };
     await tx.billingLineItem.deleteMany({ where });
     await tx.billingAnomaly.deleteMany({ where });
     if (input.lineItems.length) {
-      await tx.billingLineItem.createMany({ data: input.lineItems.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
+      await tx.billingLineItem.createMany({
+        data: input.lineItems.map(({ pretaxAmountExact, ...item }) => ({
+          ...item,
+          cloudWorkspaceId,
+          cloudProvider,
+          billingDate,
+          pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+          rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+        })),
+      });
     }
     if (input.anomalies.length) {
-      await tx.billingAnomaly.createMany({ data: input.anomalies.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
+      await tx.billingAnomaly.createMany({
+        data: input.anomalies.map(({ pretaxAmountExact, ...item }) => ({
+          ...item,
+          cloudWorkspaceId,
+          cloudProvider,
+          billingDate,
+          pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+          rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+        })),
+      });
     }
   }, { timeout: 30_000 });
 }

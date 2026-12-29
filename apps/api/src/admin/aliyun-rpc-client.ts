@@ -45,9 +45,15 @@ export function signAliyunRpcQuery(parameters: Record<string, string>, accessKey
 }
 
 export type BuildAliyunSignedQueryInput = {
-  action: string; accessKeyId: string; accessKeySecret: string; version?: string;
-  service?: AliyunRpcService; regionId?: string; parameters?: Record<string, string>;
-  method?: 'GET' | 'POST'; timestamp?: Date;
+  action: string;
+  accessKeyId: string;
+  accessKeySecret: string;
+  version?: string;
+  service?: AliyunRpcService;
+  regionId?: string;
+  parameters?: Record<string, string>;
+  method?: 'GET' | 'POST';
+  timestamp?: Date;
 };
 
 export function buildAliyunSignedRpcQuery(input: BuildAliyunSignedQueryInput): string {
@@ -91,11 +97,23 @@ export class AliyunRpcRequestError extends Error {
 }
 
 export type AliyunRpcRequestInput = {
-  accessKeyId: string; accessKeySecret: string; action: string; service?: AliyunRpcService;
-  endpoint?: string; version?: string; regionId?: string; omitRegionIdParam?: boolean;
-  parameters?: Record<string, string>; method?: 'GET' | 'POST'; timeoutMs?: number;
-  redirect?: RequestRedirect; fetchImpl?: typeof fetch; timestamp?: Date; retryOnThrottle?: boolean;
-  extraSecrets?: ReadonlyArray<string | undefined | null>; errorStyle?: 'standard' | 'native';
+  accessKeyId: string;
+  accessKeySecret: string;
+  action: string;
+  service?: AliyunRpcService;
+  endpoint?: string;
+  version?: string;
+  regionId?: string;
+  omitRegionIdParam?: boolean;
+  parameters?: Record<string, string>;
+  method?: 'GET' | 'POST';
+  timeoutMs?: number;
+  redirect?: RequestRedirect;
+  fetchImpl?: typeof fetch;
+  timestamp?: Date;
+  retryOnThrottle?: boolean;
+  extraSecrets?: ReadonlyArray<string | undefined | null>;
+  errorStyle?: 'standard' | 'native';
 };
 
 export async function performAliyunRpcRequest<ResponsePayload = Record<string, unknown>>(input: AliyunRpcRequestInput): Promise<ResponsePayload> {

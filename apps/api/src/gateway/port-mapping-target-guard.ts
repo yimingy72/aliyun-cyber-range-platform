@@ -24,7 +24,11 @@ const INTERNAL_SERVICE_ENV_KEYS = [
   'PLATFORM_API_BASE_URL', 'API_INTERNAL_URL', 'OPENSTACK_REGISTRY_URL', 'OPENSTACK_PRIVATE_REGISTRY_URL',
 ] as const;
 
-export type Ipv4CidrEntry = { cidr: string; network: number; mask: number };
+export type Ipv4CidrEntry = {
+  cidr: string;
+  network: number;
+  mask: number;
+};
 
 export type ForwardTargetGuardOptions = {
   blockedControlPlaneIps?: ReadonlySet<string>;

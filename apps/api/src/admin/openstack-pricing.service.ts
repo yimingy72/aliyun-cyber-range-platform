@@ -17,11 +17,20 @@ import {
 } from './openstack-billing-estimator';
 
 export type CreateOpenStackPricingVersionInput = {
-  effectiveAt?: string; note?: string; currency?: string; flavorPricesJson?: Record<string, string | number>;
-  defaultVcpuHourlyPrice?: string | number; defaultMemoryGbHourlyPrice?: string | number;
-  cinderGbHourlyPrice?: string | number; floatingIpHourlyPrice?: string | number; swiftGbMonthlyPrice?: string | number;
-  containerPricingMode?: OpenStackContainerPricingMode; containerCpuHourlyPrice?: string | number;
-  containerMemoryGbHourlyPrice?: string | number; containerHostHourlyPrice?: string | number; chargeComputeWhenStopped?: boolean;
+  effectiveAt?: string;
+  note?: string;
+  currency?: string;
+  flavorPricesJson?: Record<string, string | number>;
+  defaultVcpuHourlyPrice?: string | number;
+  defaultMemoryGbHourlyPrice?: string | number;
+  cinderGbHourlyPrice?: string | number;
+  floatingIpHourlyPrice?: string | number;
+  swiftGbMonthlyPrice?: string | number;
+  containerPricingMode?: OpenStackContainerPricingMode;
+  containerCpuHourlyPrice?: string | number;
+  containerMemoryGbHourlyPrice?: string | number;
+  containerHostHourlyPrice?: string | number;
+  chargeComputeWhenStopped?: boolean;
 };
 
 export type OpenStackPricingListResponse = {

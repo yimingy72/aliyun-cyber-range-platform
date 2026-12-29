@@ -232,7 +232,8 @@ export class OpenStackContainerImagesService {
           );
         }
         if (!hasOtherDigestRef) {
-          deletedFromRegistry = await new ContainerRegistryClient({ ...registry, url: lockedRegistryUrl }, { fetchImpl: options.fetchImpl }).deleteManifest(existing.repository, validDigest);
+          const client = new ContainerRegistryClient({ ...registry, url: lockedRegistryUrl }, { fetchImpl: options.fetchImpl });
+          deletedFromRegistry = await client.deleteManifest(existing.repository, validDigest);
         }
       }
     }

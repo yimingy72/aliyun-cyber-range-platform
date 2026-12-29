@@ -594,7 +594,13 @@ export class RangeTemplatesService {
         || (typeof node.id === 'string' && node.id) || 'ECS';
       if (!platformImageAssetId) throw new BadRequestException(`${label} 请选择镜像`);
       const asset = assets.get(platformImageAssetId);
-      if (!asset || !asset.enabled || (workspace && !('system' in workspace) && (asset.provider !== workspace.provider || (asset.accountUid && asset.accountUid !== workspace.accountUid)))) {
+      if (
+        !asset ||
+        !asset.enabled ||
+        (workspace &&
+          !('system' in workspace) &&
+          (asset.provider !== workspace.provider || (asset.accountUid && asset.accountUid !== workspace.accountUid)))
+      ) {
         throw new BadRequestException(`${label} 选择的镜像不可用`);
       }
       if (currentUser && asset.visibility !== 'platform' && asset.ownerUserId !== currentUser.id) throw new ForbiddenException(`${label} 无权使用所选镜像`);

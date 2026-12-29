@@ -93,7 +93,13 @@ function tierFits(tier: ContainerHostFlavorTier, cpu: number, memoryMb: number, 
   return tier.vcpus + 1e-9 >= cpu + reserve.cpu && tier.memoryMb + 1e-9 >= memoryMb + reserve.memoryMb && tier.diskGb + 1e-9 >= diskGb + reserve.diskGb;
 }
 
-function selectSmallestFittingTier(sortedTiers: ContainerHostFlavorTier[], cpu: number, memoryMb: number, diskGb: number, reserve: ContainerHostSystemReserve): ContainerHostFlavorTier | null {
+function selectSmallestFittingTier(
+  sortedTiers: ContainerHostFlavorTier[],
+  cpu: number,
+  memoryMb: number,
+  diskGb: number,
+  reserve: ContainerHostSystemReserve,
+): ContainerHostFlavorTier | null {
   return sortedTiers.find((tier) => tierFits(tier, cpu, memoryMb, diskGb, reserve)) ?? null;
 }
 
@@ -148,13 +154,24 @@ export function planRangeContainerHostPlacement(input: RangeContainerPlacementIn
   const maxUsableDiskGb = Math.max(0, Math.floor(Math.max(...sortedTiers.map((t) => t.diskGb)) - reserve.diskGb));
 
   if (input.nodes.length === 0) {
-    return { rangeInstanceId: input.rangeInstanceId, splitRequired: false, splitReasons: [], systemReserve: reserve, maxRangeNicsPerHost, hostSlots: [], openTofuContainerHostPorts: [] };
+    return {
+      rangeInstanceId: input.rangeInstanceId,
+      splitRequired: false,
+      splitReasons: [],
+      systemReserve: reserve,
+      maxRangeNicsPerHost,
+      hostSlots: [],
+      openTofuContainerHostPorts: [],
+    };
   }
 
   for (const node of input.nodes) {
     const trimmedIp = typeof node.fixedIp === 'string' ? node.fixedIp.trim() : '';
     if (!trimmedIp || !isIPv4(trimmedIp)) {
-      throw new ContainerHostPlacementError('INVALID_CONTAINER_FIXED_IP', `容器节点「${node.nodeKey}」缺少合法的固定 IPv4 地址（当前值：${trimmedIp || '空'}），无法规划 Neutron allowed_address_pairs，已拦截调度。`);
+      throw new ContainerHostPlacementError(
+        'INVALID_CONTAINER_FIXED_IP',
+        `容器节点「${node.nodeKey}」缺少合法的固定 IPv4 地址（当前值：${trimmedIp || '空'}），无法规划 Neutron allowed_address_pairs，已拦截调度。`,
+      );
     }
     const [cpu, mem, disk] = [nodeCpu(node), nodeMemoryMb(node), nodeDiskGb(node)];
     if (!sortedTiers.some((tier) => tierFits(tier, cpu, mem, disk, reserve))) {
@@ -181,7 +198,13 @@ export function planRangeContainerHostPlacement(input: RangeContainerPlacementIn
     ...(allZones.size > maxRangeNicsPerHost ? ['max_range_nics' as const] : []),
   ];
 
-  interface MutableBin { nodes: OpenStackContainerNodeSpec[]; zones: Set<string>; cpu: number; memoryMb: number; diskGb: number }
+  interface MutableBin {
+    nodes: OpenStackContainerNodeSpec[];
+    zones: Set<string>;
+    cpu: number;
+    memoryMb: number;
+    diskGb: number;
+  }
   const bins: MutableBin[] = [];
 
   if (splitReasons.length === 0 && singleHostTier) {
@@ -246,11 +269,27 @@ export function planRangeContainerHostPlacement(input: RangeContainerPlacementIn
       });
     }
     hostSlots.push({
-      hostSlotKey, flavorTier: chosenTier, nodes: bin.nodes, zoneKeys: sortedZoneKeys, zonePorts,
-      totalContainerCpu: Number(bin.cpu.toFixed(4)), totalContainerMemoryMb: Math.round(bin.memoryMb), totalContainerDiskGb: Number(bin.diskGb.toFixed(4)),
-      requiredHostCpu: Number((bin.cpu + reserve.cpu).toFixed(4)), requiredHostMemoryMb: Math.round(bin.memoryMb + reserve.memoryMb), requiredHostDiskGb: Number((bin.diskGb + reserve.diskGb).toFixed(4)),
+      hostSlotKey,
+      flavorTier: chosenTier,
+      nodes: bin.nodes,
+      zoneKeys: sortedZoneKeys,
+      zonePorts,
+      totalContainerCpu: Number(bin.cpu.toFixed(4)),
+      totalContainerMemoryMb: Math.round(bin.memoryMb),
+      totalContainerDiskGb: Number(bin.diskGb.toFixed(4)),
+      requiredHostCpu: Number((bin.cpu + reserve.cpu).toFixed(4)),
+      requiredHostMemoryMb: Math.round(bin.memoryMb + reserve.memoryMb),
+      requiredHostDiskGb: Number((bin.diskGb + reserve.diskGb).toFixed(4)),
     });
   }
 
-  return { rangeInstanceId: input.rangeInstanceId, splitRequired: hostSlots.length > 1, splitReasons, systemReserve: reserve, maxRangeNicsPerHost, hostSlots, openTofuContainerHostPorts };
+  return {
+    rangeInstanceId: input.rangeInstanceId,
+    splitRequired: hostSlots.length > 1,
+    splitReasons,
+    systemReserve: reserve,
+    maxRangeNicsPerHost,
+    hostSlots,
+    openTofuContainerHostPorts,
+  };
 }

@@ -3,7 +3,12 @@ import { createHash } from 'node:crypto';
 const OPENSTACK_USER_DATA_MAX_BASE64_BYTES = 65_535;
 const SAFE_USERNAME_PATTERN = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
 
-export type OpenStackBootstrapScriptPart = { key?: string; name?: string; type: 'cloud-init' | 'shell' | 'powershell'; content: string };
+export type OpenStackBootstrapScriptPart = {
+  key?: string;
+  name?: string;
+  type: 'cloud-init' | 'shell' | 'powershell';
+  content: string;
+};
 
 export type BuildOpenStackUserDataInput = {
   username?: string;
@@ -14,7 +19,11 @@ export type BuildOpenStackUserDataInput = {
   customUserData?: string | string[] | null;
 };
 
-type MimePart = { contentType: string; filename: string; body: string };
+type MimePart = {
+  contentType: string;
+  filename: string;
+  body: string;
+};
 
 function assertValidCredentials(username: string, password: string): void {
   if (!SAFE_USERNAME_PATTERN.test(username)) throw new Error(`OpenStack 实例登录用户名不合法：${username}`);
@@ -28,6 +37,17 @@ function escapePowerShellSingleQuoted(value: string): string {
   return value.replace(/['\u2018-\u201b]/g, '$&$&');
 }
 
+const LINUX_META_GUARD_IPTABLES_CMD = [
+  'iptables -C OUTPUT -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null',
+  'iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null',
+].join(' || ');
+
+const LINUX_META_GUARD_NFT_CMD = [
+  'nft add table inet cr_meta_guard 2>/dev/null',
+  'nft add chain inet cr_meta_guard output "{ type filter hook output priority 0; policy accept; }" 2>/dev/null',
+  'nft add rule inet cr_meta_guard output ip daddr 169.254.169.254 meta skuid != 0 drop 2>/dev/null',
+].join(' && ');
+
 const LINUX_META_GUARD_WRITE_FILES = `write_files:
   - path: /usr/local/sbin/cyber-range-meta-guard.sh
     permissions: "0755"
@@ -35,12 +55,12 @@ const LINUX_META_GUARD_WRITE_FILES = `write_files:
       #!/bin/sh
       META_GUARDED=0
       if command -v iptables >/dev/null 2>&1; then
-        if iptables -C OUTPUT -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I OUTPUT 1 -m owner ! --uid-owner 0 -d 169.254.169.254 -j DROP 2>/dev/null; then
+        if ${LINUX_META_GUARD_IPTABLES_CMD}; then
           META_GUARDED=1
         fi
       fi
       if command -v nft >/dev/null 2>&1; then
-        if nft add table inet cr_meta_guard 2>/dev/null && nft add chain inet cr_meta_guard output "{ type filter hook output priority 0; policy accept; }" 2>/dev/null && nft add rule inet cr_meta_guard output ip daddr 169.254.169.254 meta skuid != 0 drop 2>/dev/null; then
+        if ${LINUX_META_GUARD_NFT_CMD}; then
           META_GUARDED=1
         fi
       fi
@@ -70,7 +90,10 @@ function buildLinuxCredentialCloudConfig(input: { username: string; password: st
     'printf "PasswordAuthentication yes\\n' + (isRoot ? 'PermitRootLogin yes\\n' : '') + '" > /etc/ssh/sshd_config.d/00-cyber-range-auth.conf',
     'if [ -f /etc/ssh/sshd_config ]; then sed -i -E "s/^[#[:space:]]*PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config' +
       (isRoot ? '; sed -i -E "s/^[#[:space:]]*PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config' : '') + '; fi',
-    '(systemctl try-reload-or-restart sshd || systemctl try-reload-or-restart ssh || systemctl reload sshd || systemctl reload ssh || service sshd reload || service ssh reload || true)',
+    '('
+      + 'systemctl try-reload-or-restart sshd || systemctl try-reload-or-restart ssh || '
+      + 'systemctl reload sshd || systemctl reload ssh || service sshd reload || service ssh reload || true'
+      + ')',
   ].join(' && ');
   const metaGuardCmd = [
     '/usr/local/sbin/cyber-range-meta-guard.sh',
@@ -82,7 +105,16 @@ function buildLinuxCredentialCloudConfig(input: { username: string; password: st
     '#cloud-config', 'merge_how:', '  - name: list', '    settings: [append]', '  - name: dict', '    settings: [no_replace, recurse_list]', 'ssh_pwauth: true',
     ...(isRoot ? ['disable_root: false'] : []),
     ...(trimmedHostName && /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(trimmedHostName) ? [`hostname: ${JSON.stringify(trimmedHostName)}`, 'manage_etc_hosts: true'] : []),
-    ...(!isRoot ? ['users:', '  - default', `  - name: ${JSON.stringify(input.username)}`, '    sudo: ALL=(ALL) NOPASSWD:ALL', '    shell: /bin/bash', '    lock_passwd: false'] : []),
+    ...(!isRoot
+      ? [
+          'users:',
+          '  - default',
+          `  - name: ${JSON.stringify(input.username)}`,
+          '    sudo: ALL=(ALL) NOPASSWD:ALL',
+          '    shell: /bin/bash',
+          '    lock_passwd: false',
+        ]
+      : []),
     'chpasswd:', '  expire: false', '  list:', `    - ${JSON.stringify(`${input.username}:${input.password}`)}`,
     LINUX_META_GUARD_WRITE_FILES,
     'runcmd:',
@@ -192,7 +224,15 @@ function buildDeterministicMultipart(parts: MimePart[]): string {
 
   const chunks: string[] = [`Content-Type: multipart/mixed; boundary="${boundary}"`, 'MIME-Version: 1.0', ''];
   for (const part of safeParts) {
-    chunks.push(`--${boundary}`, `Content-Type: ${part.contentType}; charset="utf-8"`, 'MIME-Version: 1.0', 'Content-Transfer-Encoding: 7bit', `Content-Disposition: attachment; filename="${part.filename}"`, '', part.body.replace(/\n$/, ''));
+    chunks.push(
+      `--${boundary}`,
+      `Content-Type: ${part.contentType}; charset="utf-8"`,
+      'MIME-Version: 1.0',
+      'Content-Transfer-Encoding: 7bit',
+      `Content-Disposition: attachment; filename="${part.filename}"`,
+      '',
+      part.body.replace(/\n$/, ''),
+    );
   }
   chunks.push(`--${boundary}--`, '');
   return chunks.join('\n');
@@ -228,7 +268,10 @@ export function buildOpenStackUserData(input: BuildOpenStackUserDataInput): stri
   const parts: MimePart[] = [{ contentType: 'text/cloud-config', filename: '00-cyber-range-credentials.yaml', body: credentialCloudConfig }];
   const pushLinuxPart = (part: { type?: string; content: string }, baseName: string) => {
     const existingMultipart = extractExistingMultipartParts(part.content);
-    if (existingMultipart) { parts.push(...existingMultipart); return; }
+    if (existingMultipart) {
+      parts.push(...existingMultipart);
+      return;
+    }
     const contentType = detectLinuxPartContentType(part);
     parts.push({ contentType, filename: `${baseName}.${contentType === 'text/cloud-config' ? 'yaml' : 'sh'}`, body: normalizeLinuxPartBody(contentType, part.content) });
   };

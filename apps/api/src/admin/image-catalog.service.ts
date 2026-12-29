@@ -425,7 +425,14 @@ export class ImageCatalogService {
       ? (await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } }) as CloudImageSnapshotRecord | null)
       : null;
     const account = await this.selectedContext();
-    if (!snapshot || snapshot.scope !== 'custom' || snapshot.imageId !== asset.imageId || !account.accountUidResolved || !account.accountUid || !isCloudImageRecordInScope(snapshot, account)) {
+    if (
+      !snapshot ||
+      snapshot.scope !== 'custom' ||
+      snapshot.imageId !== asset.imageId ||
+      !account.accountUidResolved ||
+      !account.accountUid ||
+      !isCloudImageRecordInScope(snapshot, account)
+    ) {
       throw new ConflictException('无法核对该镜像的云账号或来源，未执行云端删除。');
     }
     await this.assertPlatformAssetNotImporting(asset);
@@ -654,7 +661,11 @@ export class ImageCatalogService {
   private async getScopedPlatformAssetOrThrow(id: string, currentUser: SessionUserProfile): Promise<PlatformImageAssetRecord> {
     const asset = await getPlatformImageAssetByIdQuery(this.prisma, id);
     const accountContext = await this.selectedContext();
-    if (!asset || !isCloudImageRecordInScope(asset, accountContext) || (asset.ownerUserId !== currentUser.id && (currentUser.role !== 'admin' || asset.visibility !== 'platform'))) {
+    if (
+      !asset ||
+      !isCloudImageRecordInScope(asset, accountContext) ||
+      (asset.ownerUserId !== currentUser.id && (currentUser.role !== 'admin' || asset.visibility !== 'platform'))
+    ) {
       throw new NotFoundException('Platform image asset not found');
     }
     return asset;
@@ -717,7 +728,11 @@ export class ImageCatalogService {
     if (pending) return pending;
     const work = this.syncRegions(accountContext, scope, imageOwnerAlias);
     this.pendingSyncs.set(key, work);
-    try { return await work; } finally { this.pendingSyncs.delete(key); }
+    try {
+      return await work;
+    } finally {
+      this.pendingSyncs.delete(key);
+    }
   }
 
   private async syncRegions(account: Awaited<ReturnType<ImageCatalogService['selectedContext']>>, scope: CloudImageScope, imageOwnerAlias: 'system' | 'self') {

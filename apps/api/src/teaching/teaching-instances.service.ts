@@ -435,7 +435,9 @@ export class TeachingInstancesService {
         const isContainer = Boolean(lease) || config.kind === 'container' || config.runtimeKind === 'container';
         const isRunning = state === 'running';
         const openStackBase = openStackTargetAccessMode === 'platform_port_mapping' ? { ...base, entries: [] } : base;
-        const rawMappings = isContainer ? ((lease ? openStackSingleMappings.get(lease.id) : undefined) ?? openStackSingleMappings.get(row.id) ?? []) : (openStackSingleMappings.get(row.id) ?? []);
+        const rawMappings = isContainer
+          ? (lease ? openStackSingleMappings.get(lease.id) : undefined) ?? openStackSingleMappings.get(row.id) ?? []
+          : openStackSingleMappings.get(row.id) ?? [];
         const external = isContainer ? resolveContainerNodeHttpProxy(lease) : undefined;
         const httpProxyEnabled = Boolean(isContainer && external?.mode === 'http_proxy' && external.upstreamUrl);
         return {

@@ -97,7 +97,12 @@ export class ProvisioningWorkerService {
       singleInstanceBatchExecutionService ?? new SingleInstanceBatchExecutionService(this.prisma, this.systemConfigService, this.portMappings, this.adminTx);
     this.singleInstanceOpenTofuExecutionService =
       singleInstanceOpenTofuExecutionService ??
-      new SingleInstanceOpenTofuExecutionService(this.prisma, this.systemConfigService, this.singleInstanceBatchExecutionService, { portMappings: this.portMappings, adminTx: this.adminTx });
+      new SingleInstanceOpenTofuExecutionService(
+        this.prisma,
+        this.systemConfigService,
+        this.singleInstanceBatchExecutionService,
+        { portMappings: this.portMappings, adminTx: this.adminTx },
+      );
     this.platformResourceReconciliationService =
       platformResourceReconciliationService ?? new PlatformResourceReconciliationService(this.prisma, new AliyunEcsResourceClient(this.systemConfigService));
   }
@@ -392,9 +397,18 @@ export class ProvisioningWorkerService {
     }
     const reportStep = this.createStepReporter(job.id);
     const controlCtx = this.createControlContext();
-    if (job.jobType === 'change_expiry') { await runChangeExpiryJob(controlCtx, job, instance, signal); return; }
-    if (isPowerJob(job)) { await runPowerJob(controlCtx, job, instance, signal); return; }
-    if (job.jobType === 'reset') { await runNodeResetJob(controlCtx, job, instance, signal); return; }
+    if (job.jobType === 'change_expiry') {
+      await runChangeExpiryJob(controlCtx, job, instance, signal);
+      return;
+    }
+    if (isPowerJob(job)) {
+      await runPowerJob(controlCtx, job, instance, signal);
+      return;
+    }
+    if (job.jobType === 'reset') {
+      await runNodeResetJob(controlCtx, job, instance, signal);
+      return;
+    }
 
     const failedState: {
       applyStarted: boolean;
@@ -444,8 +458,14 @@ export class ProvisioningWorkerService {
         await executeRangeCreateJob({
           ctx: rangeCtx, job, instance, rangeContext, reportStep, signal,
           failJob: (j, inst, msg) => this.failJob(j, inst, msg),
-          onCleanupTarget: (cleanupInput, cleanupContext) => { failedState.cleanupInput = cleanupInput; failedState.cleanupContext = cleanupContext; },
-          onApplyStart: async () => { await this.recordRangeApplyStart(instance, job, rangeContext, signal); failedState.applyStarted = true; },
+          onCleanupTarget: (cleanupInput, cleanupContext) => {
+            failedState.cleanupInput = cleanupInput;
+            failedState.cleanupContext = cleanupContext;
+          },
+          onApplyStart: async () => {
+            await this.recordRangeApplyStart(instance, job, rangeContext, signal);
+            failedState.applyStarted = true;
+          },
           onSucceeded: () => this.completeRangeProvisionJob(job, instance),
         });
       }
@@ -484,8 +504,13 @@ export class ProvisioningWorkerService {
         createFailureMessage,
         retainAppliedWorkspace ? 'The already-applied workspace was preserved; recovery is required without automatic cleanup' : cleanupFailureMessage,
       );
-      const needsRecovery = retainAppliedWorkspace || cleanupFailureMessage ||
-        (job.jobType === 'update' ? failedState.applyStarted : !failedState.cleanupInput && (current?.resourceSummary?.creationAttempted || current?.resourceSummary?.mode === 'opentofu'));
+      const needsRecovery =
+        retainAppliedWorkspace ||
+        cleanupFailureMessage ||
+        (job.jobType === 'update'
+          ? failedState.applyStarted
+          : !failedState.cleanupInput &&
+            (current?.resourceSummary?.creationAttempted || current?.resourceSummary?.mode === 'opentofu'));
       await this.failJob(job, instance, message, needsRecovery ? 'destroy_failed' : undefined);
     }
   }
@@ -513,7 +538,13 @@ export class ProvisioningWorkerService {
   }
 
   // Thin delegating hooks retained for direct unit-test spies/invocations.
-  private persistRangeCreationReceipt(job: ProvisionJobRecord, instance: RangeInstanceRecord, context: SystemCloudAccountContext, event: RangeResourceCreatedEvent, signal?: AbortSignal) {
+  private persistRangeCreationReceipt(
+    job: ProvisionJobRecord,
+    instance: RangeInstanceRecord,
+    context: SystemCloudAccountContext,
+    event: RangeResourceCreatedEvent,
+    signal?: AbortSignal,
+  ) {
     return persistRangeCreationReceipt(this.createRangeContext(), job, instance, context, event, signal);
   }
   private resolveRangeAccountContext(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
@@ -588,8 +619,9 @@ export class ProvisioningWorkerService {
         if ((allowed && (!job.cloudWorkspaceId || !allowed.has(job.cloudWorkspaceId))) || this.failedTaskRetryAfter.has(job.id)) continue;
         const instance = instancesById.get(job.rangeInstanceId);
         if (!instance || instance.cloudWorkspaceId !== job.cloudWorkspaceId) continue;
+        const resolvedProvider = (job.cloudWorkspaceId ? spaceProviderById?.get(job.cloudWorkspaceId) : undefined) ?? instance.cloudProvider;
         const slotScope = {
-          cloudProvider: ((job.cloudWorkspaceId ? spaceProviderById?.get(job.cloudWorkspaceId) : undefined) ?? instance.cloudProvider) as RangeInstanceRecord['cloudProvider'] | undefined,
+          cloudProvider: resolvedProvider as RangeInstanceRecord['cloudProvider'] | undefined,
           cloudWorkspaceId: instance.cloudWorkspaceId,
         };
         if (instance.instanceMode === 'single') {
@@ -628,7 +660,10 @@ export class ProvisioningWorkerService {
       this.logger.error(`Provisioning task ${jobId} failed; its job state remains available for recovery.`);
     });
     this.activeTasks.add(tracked);
-    void tracked.then(() => { this.activeTasks.delete(tracked); this.queueWakeup?.signal(); });
+    void tracked.then(() => {
+      this.activeTasks.delete(tracked);
+      this.queueWakeup?.signal();
+    });
   }
 
   private clearExpiredTaskFailures() {
@@ -680,7 +715,10 @@ export class ProvisioningWorkerService {
     ) return false;
     this.activeSingleBatchIds.add(batchLockId);
     this.trackTask(
-      this.process(job.id).finally(() => { this.activeSingleBatchIds.delete(batchLockId); this.releaseOpenStackWorkspaceSlot(instance); }),
+      this.process(job.id).finally(() => {
+        this.activeSingleBatchIds.delete(batchLockId);
+        this.releaseOpenStackWorkspaceSlot(instance);
+      }),
       job.id,
     );
     return true;

@@ -21,12 +21,26 @@ export class HostBootstrapTokenError extends Error {
   }
 }
 
-export interface HostBootstrapTokenConfig { tokenSecret: string; defaultTtlSeconds?: number }
-export interface IssueHostBootstrapTokenInput {
-  poolId: string; hostKey: string; hostRole: 'warm' | 'shared_single' | 'dedicated';
-  serverCertPem: string; serverKeyPem: string; expectedManagementIp?: string; ttlSeconds?: number;
+export interface HostBootstrapTokenConfig {
+  tokenSecret: string;
+  defaultTtlSeconds?: number;
 }
-export interface ConsumeHostBootstrapTokenContext { poolId: string; hostKey: string; sourceIp: string }
+
+export interface IssueHostBootstrapTokenInput {
+  poolId: string;
+  hostKey: string;
+  hostRole: 'warm' | 'shared_single' | 'dedicated';
+  serverCertPem: string;
+  serverKeyPem: string;
+  expectedManagementIp?: string;
+  ttlSeconds?: number;
+}
+
+export interface ConsumeHostBootstrapTokenContext {
+  poolId: string;
+  hostKey: string;
+  sourceIp: string;
+}
 export interface BootstrapTokenStore {
   putPending(jtiHash: string, bundle: HostTlsBundle, expMs: number): void;
   takePendingOnce(jtiHash: string, expMs: number): HostTlsBundle | null;
@@ -63,8 +77,18 @@ export class InMemoryBootstrapTokenStore implements BootstrapTokenStore {
   pruneExpired(nowMs: number): { purgedBundles: number; purgedConsumed: number } {
     let purgedBundles = 0;
     let purgedConsumed = 0;
-    for (const [key, entry] of this.pending.entries()) if (entry.expMs <= nowMs) { this.pending.delete(key); purgedBundles += 1; }
-    for (const [key, expMs] of this.consumed.entries()) if (expMs <= nowMs) { this.consumed.delete(key); purgedConsumed += 1; }
+    for (const [key, entry] of this.pending.entries()) {
+      if (entry.expMs <= nowMs) {
+        this.pending.delete(key);
+        purgedBundles += 1;
+      }
+    }
+    for (const [key, expMs] of this.consumed.entries()) {
+      if (expMs <= nowMs) {
+        this.consumed.delete(key);
+        purgedConsumed += 1;
+      }
+    }
     return { purgedBundles, purgedConsumed };
   }
   getPendingCount(): number { return this.pending.size; }
@@ -74,7 +98,10 @@ const hashJti = (jti: string) => createHash('sha256').update(jti).digest('hex');
 
 export function assertNoPrivateKeyInCloudInit(userData: string): void {
   if (PRIVATE_KEY_MARKER.test(userData)) {
-    throw new HostBootstrapTokenError('PRIVATE_KEY_IN_USER_DATA_FORBIDDEN', 'Security Redline #4 violation: Docker TLS or CA private key must never be embedded into cloud-init user_data.');
+    throw new HostBootstrapTokenError(
+      'PRIVATE_KEY_IN_USER_DATA_FORBIDDEN',
+      'Security Redline #4 violation: Docker TLS or CA private key must never be embedded into cloud-init user_data.',
+    );
   }
   const b64BlockRegex = /encoding:\s*(?:b64|base64)[\s\S]*?content:\s*["']?([A-Za-z0-9+/=\s]+?)["']?(?:\r?\n\s*(?:-|\w+:)|\s*$)/gi;
   for (const match of userData.matchAll(b64BlockRegex)) {

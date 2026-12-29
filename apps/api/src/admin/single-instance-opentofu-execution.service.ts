@@ -360,7 +360,13 @@ export class SingleInstanceOpenTofuExecutionService {
     const sourceJobId = config.opentofuCreateJobId ?? item.job.id;
     const isOpenStack = identity.provider === 'openstack';
     const creationIntent = isOpenStack ? buildOpenStackSingleCreationIntent(item.instance, sourceJobId) : undefined;
-    return { password, hostKey: config.hostKey, sourceJobId, ...(config.cloudReleaseDeadline ? { cloudReleaseDeadline: structuredClone(config.cloudReleaseDeadline) } : {}), definition: { instance_name: resolveAliyunInstanceName(item.instance.name),
+    return {
+      password,
+      hostKey: config.hostKey,
+      sourceJobId,
+      ...(config.cloudReleaseDeadline ? { cloudReleaseDeadline: structuredClone(config.cloudReleaseDeadline) } : {}),
+      definition: {
+        instance_name: resolveAliyunInstanceName(item.instance.name),
       host_name: config.hostName ?? '', instance_type: config.resolvedInstanceType, image_id: config.imageId, vswitch_id: config.assignedVswitchId!,
       system_disk_category: isOpenStack ? '' : this.env.OPENTOFU_SYSTEM_DISK_CATEGORY ?? 'cloud_essd', system_disk_size: config.systemDiskSize,
       ...(isOpenStack && config.bootFromVolume !== undefined ? { boot_from_volume: config.bootFromVolume } : {}),

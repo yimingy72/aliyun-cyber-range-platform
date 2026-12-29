@@ -18,7 +18,11 @@ import { CONTAINER_PROXY_COOKIE_NAME, ContainerProxyAuthService, normalizeBareCo
 import { HostBootstrapTokenError, HostBootstrapTokenService } from './host-bootstrap-token.service';
 import { VNC_PROXY_COOKIE_NAME, VncProxyAuthService, parseAndValidateVncUpstream } from './vnc-proxy-auth.service';
 
-export type ExchangeHostBootstrapTlsDto = { token: string; poolId: string; hostKey: string };
+export type ExchangeHostBootstrapTlsDto = {
+  token: string;
+  poolId: string;
+  hostKey: string;
+};
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_FAILURES = 10;
@@ -92,7 +96,13 @@ export async function assertLiveInstanceAndAttemptAccess(
   if (row.expiresAt && row.expiresAt.getTime() <= now) throw new ForbiddenException('环境已超过使用期限。');
   if (row.teachingAttemptId && !isAdmin) {
     const attempt = row.teachingAttempt;
-    if (!attempt || attempt.state !== 'in_progress' || attempt.environmentCloseRequestedAt !== null || attempt.participant?.revokedAt !== null || attempt.participant?.task?.class?.deletedAt) {
+    if (
+      !attempt ||
+      attempt.state !== 'in_progress' ||
+      attempt.environmentCloseRequestedAt !== null ||
+      attempt.participant?.revokedAt !== null ||
+      attempt.participant?.task?.class?.deletedAt
+    ) {
       throw new ForbiddenException('当前作答已结束或无有效访问资格。');
     }
     const deadline = Math.min(
@@ -105,8 +115,18 @@ export async function assertLiveInstanceAndAttemptAccess(
   return { instanceMode: row.instanceMode ?? null, teachingAttemptId: row.teachingAttemptId ?? null };
 }
 
-type LeaseExternal = { mode?: string; upstreamUrl?: string; nodeKey?: string };
-type LeaseCandidate = { instanceId?: string; status?: string; leaseKind?: string; externalAccess?: Record<string, unknown>; deploymentDetails?: Record<string, unknown> };
+type LeaseExternal = {
+  mode?: string;
+  upstreamUrl?: string;
+  nodeKey?: string;
+};
+type LeaseCandidate = {
+  instanceId?: string;
+  status?: string;
+  leaseKind?: string;
+  externalAccess?: Record<string, unknown>;
+  deploymentDetails?: Record<string, unknown>;
+};
 
 function getNodeExternalMap(details: Record<string, unknown>): Record<string, LeaseExternal> | undefined {
   return details.nodeExternalAccess && typeof details.nodeExternalAccess === 'object' && !Array.isArray(details.nodeExternalAccess)
@@ -269,7 +289,9 @@ export class ContainerHostBootstrapController {
         const bearer = /^Bearer\s+([^\s,]+)$/i.exec(authorizationHeader)?.[1];
         if (bearer && this.oidcJwtVerifier && this.oidcPrincipalResolver) {
           const claims = await this.oidcJwtVerifier.verifyAccessToken(bearer);
-          if (usesKeycloakRoles() && (claims.authorizedParty !== (process.env.OIDC_UNIFIED_CLIENT_ID?.trim() || 'cyber-range') || (claims as { scopes?: string[] }).scopes?.includes('mcp-access'))) {
+          const expectedClientId = process.env.OIDC_UNIFIED_CLIENT_ID?.trim() || 'cyber-range';
+          const claimScopes = (claims as { scopes?: string[] }).scopes;
+          if (usesKeycloakRoles() && (claims.authorizedParty !== expectedClientId || claimScopes?.includes('mcp-access'))) {
             throw new UnauthorizedException('Invalid web client');
           }
           const principal = await this.oidcPrincipalResolver.resolve({ issuer: claims.issuer, subject: claims.subject }, bearer);
@@ -297,11 +319,18 @@ export class ContainerHostBootstrapController {
       const selectLease = <T extends LeaseCandidate & { instanceId: string; status: string }>(candidates: T[]): T | null => {
         const active = candidates.filter((c) => c.instanceId === instanceId && c.status !== 'released');
         if (!active.length) return null;
+        const hasHttpProxy = (candidate: T, nodeKey?: string) => {
+          const ext = resolveLeaseExternalHttpProxy(candidate, nodeKey);
+          return ext?.mode === 'http_proxy' && Boolean(ext.upstreamUrl);
+        };
         if (effectiveNodeKey) {
-          return active.find((c) => { const ext = resolveLeaseExternalHttpProxy(c, effectiveNodeKey); return ext?.mode === 'http_proxy' && Boolean(ext.upstreamUrl); })
-            ?? active.find((c) => leaseMatchesNodeKey(c, effectiveNodeKey)) ?? active[0]!;
+          return (
+            active.find((c) => hasHttpProxy(c, effectiveNodeKey)) ??
+            active.find((c) => leaseMatchesNodeKey(c, effectiveNodeKey)) ??
+            active[0]!
+          );
         }
-        return active.find((c) => { const ext = resolveLeaseExternalHttpProxy(c); return ext?.mode === 'http_proxy' && Boolean(ext.upstreamUrl); }) ?? active[0]!;
+        return active.find((c) => hasHttpProxy(c)) ?? active[0]!;
       };
 
       let lease = null;

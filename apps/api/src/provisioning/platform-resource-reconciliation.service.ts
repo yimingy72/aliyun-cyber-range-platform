@@ -47,13 +47,20 @@ export type AliyunEcsCredentials = {
   providerConfig?: OpenStackProviderConfig | null;
 };
 
-export type AliyunEcsInstanceResource = { instanceId: string; diskIds: string[]; tags: Record<string, string> };
+export type AliyunEcsInstanceResource = {
+  instanceId: string;
+  diskIds: string[];
+  tags: Record<string, string>;
+};
 
 type AliyunInstance = {
   InstanceId?: string;
   Tags?: { Tag?: Array<{ TagKey?: string; TagValue?: string }> | { TagKey?: string; TagValue?: string } };
 };
-type AliyunDescribeInstancesResponse = { TotalCount?: number | string; Instances?: { Instance?: AliyunInstance[] | AliyunInstance } };
+type AliyunDescribeInstancesResponse = {
+  TotalCount?: number | string;
+  Instances?: { Instance?: AliyunInstance[] | AliyunInstance };
+};
 
 @Injectable()
 export class AliyunEcsResourceClient {
@@ -99,7 +106,13 @@ export class AliyunEcsResourceClient {
     if (disks.length !== ids.length) return false;
     return disks.every((disk) => {
       const rows = disk.Tags?.Tag ?? [];
-      if (!Array.isArray(rows) || rows.some((t) => !t || typeof t.TagKey !== 'string' || typeof t.TagValue !== 'string') || new Set(rows.map((t) => t.TagKey)).size !== rows.length) return false;
+      if (
+        !Array.isArray(rows) ||
+        rows.some((t) => !t || typeof t.TagKey !== 'string' || typeof t.TagValue !== 'string') ||
+        new Set(rows.map((t) => t.TagKey)).size !== rows.length
+      ) {
+        return false;
+      }
       const tags = Object.fromEntries(rows.map((t) => [t.TagKey, t.TagValue]));
       return disk.InstanceId === cloudInstanceId && ['system', 'data'].includes(disk.Type) &&
         !(instance.ownerUserId === null && tags.PlatformUserId) &&
@@ -177,13 +190,24 @@ export class PlatformResourceReconciliationService {
       const rangeInstanceId = readTag(cloudInstance.tags, 'RangeInstanceId');
       if (!rangeInstanceId) {
         drifts += 1;
-        await this.recordDrift({ cloudInstance, reason: 'Platform-managed ECS has no RangeInstanceId tag and cannot be matched to a platform record.', regionId: credentials.regionId, observedAt: now });
+        await this.recordDrift({
+          cloudInstance,
+          reason: 'Platform-managed ECS has no RangeInstanceId tag and cannot be matched to a platform record.',
+          regionId: credentials.regionId,
+          observedAt: now,
+        });
         continue;
       }
       const platformInstance = platformInstancesById.get(rangeInstanceId);
       if (!platformInstance) {
         drifts += 1;
-        await this.recordDrift({ cloudInstance, rangeInstanceId, reason: 'Platform-managed ECS references a RangeInstanceId that does not exist in the platform database.', regionId: credentials.regionId, observedAt: now });
+        await this.recordDrift({
+          cloudInstance,
+          rangeInstanceId,
+          reason: 'Platform-managed ECS references a RangeInstanceId that does not exist in the platform database.',
+          regionId: credentials.regionId,
+          observedAt: now,
+        });
         continue;
       }
       if (platformInstance.instanceMode === 'single' && platformInstance.singleInstanceConfig?.executionBackend === 'opentofu') {
@@ -209,12 +233,26 @@ export class PlatformResourceReconciliationService {
         tags.CreatedBy === 'cyber-range-platform' && tags.PlatformManaged === 'true' && tags.RangeInstanceId === current.id &&
         (tags.PlatformUserId ?? null) === current.ownerUserId && tags.PlatformScope === (current.ownerUserId ? 'user' : 'platform') &&
         tags.PlatformResourceType === 'ecs' && (current.instanceMode !== 'single' || tags.SingleInstanceBatchId === current.singleInstanceBatchId);
-      const idsMatch = hostKey && current.resourceSummary?.hostIds?.[hostKey] === cloudInstance.instanceId && owned && (await this.verifySavedDisks(credentials, current, cloudInstance.instanceId));
+      const idsMatch =
+        hostKey &&
+        current.resourceSummary?.hostIds?.[hostKey] === cloudInstance.instanceId &&
+        owned &&
+        (await this.verifySavedDisks(credentials, current, cloudInstance.instanceId));
       const ledgers = owned && idsMatch
-        ? ((await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: current.id }, orderBy: { createdAt: 'desc' } })) as unknown as BillingLedgerResourceRecord[])
+        ? ((await this.prisma.billingLedgerResource.findMany({
+            where: { rangeInstanceId: current.id },
+            orderBy: { createdAt: 'desc' },
+          })) as unknown as BillingLedgerResourceRecord[])
         : [];
       const tracked = [cloudInstance.instanceId, ...recordedHostDiskIds(current, cloudInstance.instanceId)].every((id) =>
-        ledgers.some((l) => l.cloudResourceId === id && l.cloudAccountUid === boundUid && l.regionId === credentials.regionId && l.ownerUserId === current.ownerUserId && !l.releasedAt),
+        ledgers.some(
+          (l) =>
+            l.cloudResourceId === id &&
+            l.cloudAccountUid === boundUid &&
+            l.regionId === credentials.regionId &&
+            l.ownerUserId === current.ownerUserId &&
+            !l.releasedAt,
+        ),
       );
       if (!owned || !idsMatch || !tracked || current.status !== 'running' || lastJob.status !== 'succeeded') {
         drifts += 1;
@@ -436,5 +474,8 @@ function normalizeTags(value: Array<{ TagKey?: string; TagValue?: string }> | { 
   }));
 }
 
-const normalizeNumber = (value: number | string | undefined) => { const n = Number(value); return Number.isFinite(n) && n > 0 ? n : 0; };
+const normalizeNumber = (value: number | string | undefined) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
 const readTag = (tags: Record<string, string>, key: string) => tags[key]?.trim() || null;

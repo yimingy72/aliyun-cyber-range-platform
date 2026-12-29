@@ -390,7 +390,9 @@ export async function syncOpenStackRangePortMappings(
     })
     .catch((err) => {
       const verb = params.phase === 'update' ? 're-sync' : 'sync';
-      ctx.logger.warn(`Failed to ${verb} OpenStack platform port mappings${params.phase === 'update' ? ' after update' : ''} for range ${params.instance.id}: ${err instanceof Error ? err.message : String(err)}`);
+      const suffix = params.phase === 'update' ? ' after update' : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      ctx.logger.warn(`Failed to ${verb} OpenStack platform port mappings${suffix} for range ${params.instance.id}: ${msg}`);
     });
 }
 
@@ -430,7 +432,12 @@ export async function processRangeDestroyJob(
   await ctx.updateRangeForClaim(job, {
     status: 'destroyed', accessEntry: null, errorSummary: null,
     resourceSummary: evidence.resourceSummary?.executionContext
-      ? { mode: 'opentofu', creationAttempted: false, cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines, executionContext: evidence.resourceSummary.executionContext }
+      ? {
+          mode: 'opentofu',
+          creationAttempted: false,
+          cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
+          executionContext: evidence.resourceSummary.executionContext,
+        }
       : null,
   });
   if (!(await ctx.adminTx.updateRangeProvisionJob(job.id, job.startedAt!, { status: 'succeeded', finishedAt: new Date(), errorSummary: null }))) return;
@@ -488,7 +495,11 @@ export async function processRangeInstanceUpdateJob(
     onApplyStart: async () => {
       await checkTeaching();
       const current = (await ctx.prisma.rangeInstance.findUnique({ where: { id: input.instance.id } })) as unknown as RangeInstanceRecord | null;
-      if (!current || (current.expiresAt && current.expiresAt <= new Date()) || (approval && rangeChangeDigest(approval) !== rangeChangeDigest(buildRangeChangeApproval(current, topologySnapshot)))) {
+      if (
+        !current ||
+        (current.expiresAt && current.expiresAt <= new Date()) ||
+        (approval && rangeChangeDigest(approval) !== rangeChangeDigest(buildRangeChangeApproval(current, topologySnapshot)))
+      ) {
         throw new Error('Runtime topology identity or expiry changed before cloud apply');
       }
       await recordRangeApplyStart(ctx, input.instance, input.job, input.accountContext, input.signal);
@@ -602,7 +613,12 @@ export async function cleanupFailedRangeCreate(
     await ctx.updateRangeForClaim(input.job, {
       accessEntry: null,
       resourceSummary: evidence.resourceSummary?.executionContext
-        ? { mode: 'opentofu', creationAttempted: false, executionContext: evidence.resourceSummary.executionContext, cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines }
+        ? {
+            mode: 'opentofu',
+            creationAttempted: false,
+            executionContext: evidence.resourceSummary.executionContext,
+            cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
+          }
         : null,
     });
     return null;

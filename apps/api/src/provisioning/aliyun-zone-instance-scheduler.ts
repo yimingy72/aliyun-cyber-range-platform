@@ -11,11 +11,25 @@ type HostRequest = {
   exactResources?: boolean;
 };
 
-type InstanceTypeMetadata = { instanceTypeId: string; architecture: string; cpu: number; memoryGiB: number; eniQuantity: number };
-type AttemptedZone = { zoneId: string; canCreateAllHosts: boolean; estimatedTotalPrice: number | null; reason?: string };
+type InstanceTypeMetadata = {
+  instanceTypeId: string;
+  architecture: string;
+  cpu: number;
+  memoryGiB: number;
+  eniQuantity: number;
+};
+type AttemptedZone = {
+  zoneId: string;
+  canCreateAllHosts: boolean;
+  estimatedTotalPrice: number | null;
+  reason?: string;
+};
 type ZoneEvaluation = AttemptedZone & { hostInstanceTypes: Record<string, string> };
 type MaybeArray<T> = T | T[];
-type AliyunAccount = { accessKeyId: string; accessKeySecret: string };
+type AliyunAccount = {
+  accessKeyId: string;
+  accessKeySecret: string;
+};
 
 const ALICLOUD_PAGE_SIZE = 100;
 const PRICE_READ_CONCURRENCY = 3;
@@ -222,8 +236,14 @@ function resolveSaleableHostInstanceTypeCandidates(input: {
 async function describeAvailableInstanceTypeIds(input: {
   regionId: string; zoneId: string; systemDiskCategory?: string; account: AliyunAccount;
 }): Promise<string[]> {
-  type SupportedResource = { Status?: string; Value?: string };
-  type AvailableResource = { Type?: string; SupportedResources?: { SupportedResource?: MaybeArray<SupportedResource> } };
+  type SupportedResource = {
+    Status?: string;
+    Value?: string;
+  };
+  type AvailableResource = {
+    Type?: string;
+    SupportedResources?: { SupportedResource?: MaybeArray<SupportedResource> };
+  };
   type AvailableZone = { AvailableResources?: { AvailableResource?: MaybeArray<AvailableResource> } };
   const payload = await readAliyunCapacity({
     accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
@@ -250,13 +270,23 @@ async function describeAvailableInstanceTypeIds(input: {
 }
 
 async function describeZones(input: { regionId: string; account: AliyunAccount }): Promise<string[]> {
-  type ZoneItem = { ZoneId?: string; Status?: string; AvailableResourceCreation?: string };
+  type ZoneItem = {
+    ZoneId?: string;
+    Status?: string;
+    AvailableResourceCreation?: string;
+  };
   const payload = await readAliyunCapacity({
     accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
     regionId: input.regionId, action: 'DescribeZones', parameters: { Verbose: 'true' },
   });
   return normalizeArray((payload as { Zones?: { Zone?: MaybeArray<ZoneItem> } })?.Zones?.Zone)
-    .filter((z) => typeof z.ZoneId === 'string' && z.ZoneId.trim().length > 0 && (z.Status ?? 'Available') === 'Available' && (z.AvailableResourceCreation ?? 'Supported') !== 'Unsupported')
+    .filter(
+      (z) =>
+        typeof z.ZoneId === 'string' &&
+        z.ZoneId.trim().length > 0 &&
+        (z.Status ?? 'Available') === 'Available' &&
+        (z.AvailableResourceCreation ?? 'Supported') !== 'Unsupported',
+    )
     .map((z) => z.ZoneId!.trim());
 }
 
@@ -268,7 +298,15 @@ async function describeInstanceTypes(input: { regionId: string; account: AliyunA
   return items.flatMap((item) => {
     const instanceTypeId = item.InstanceTypeId?.trim();
     return instanceTypeId
-      ? [{ instanceTypeId, architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '', cpu: toNumber(item.CpuCoreCount), memoryGiB: toNumber(item.MemorySize), eniQuantity: toNumber(item.EniQuantity) }]
+      ? [
+          {
+            instanceTypeId,
+            architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
+            cpu: toNumber(item.CpuCoreCount),
+            memoryGiB: toNumber(item.MemorySize),
+            eniQuantity: toNumber(item.EniQuantity),
+          },
+        ]
       : [];
   });
 }

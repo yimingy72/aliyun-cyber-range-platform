@@ -17,24 +17,58 @@ export type OpenStackContainerPricingMode = 'host_share' | 'quota';
 export type OpenStackComputeRuntimeState = 'running' | 'stopped' | 'shelved';
 
 export type OpenStackPricingVersionRecord = {
-  id: string; cloudWorkspaceId: string; version: number; effectiveAt: Date; createdByUserId: string | null;
-  note: string | null; currency: string; flavorPricesJson: Record<string, string>;
-  defaultVcpuHourlyPrice: string; defaultMemoryGbHourlyPrice: string; cinderGbHourlyPrice: string;
-  floatingIpHourlyPrice: string; swiftGbMonthlyPrice: string; containerPricingMode: OpenStackContainerPricingMode;
-  containerCpuHourlyPrice: string; containerMemoryGbHourlyPrice: string; containerHostHourlyPrice: string;
-  chargeComputeWhenStopped: boolean; createdAt: Date; updatedAt: Date;
+  id: string;
+  cloudWorkspaceId: string;
+  version: number;
+  effectiveAt: Date;
+  createdByUserId: string | null;
+  note: string | null;
+  currency: string;
+  flavorPricesJson: Record<string, string>;
+  defaultVcpuHourlyPrice: string;
+  defaultMemoryGbHourlyPrice: string;
+  cinderGbHourlyPrice: string;
+  floatingIpHourlyPrice: string;
+  swiftGbMonthlyPrice: string;
+  containerPricingMode: OpenStackContainerPricingMode;
+  containerCpuHourlyPrice: string;
+  containerMemoryGbHourlyPrice: string;
+  containerHostHourlyPrice: string;
+  chargeComputeWhenStopped: boolean;
+  createdAt: Date;
+  updatedAt: Date;
 };
 
-export type OpenStackResourceStateInterval = { startAt: Date; endAt: Date; state: OpenStackComputeRuntimeState };
-export type OpenStackLedgerEstimateMetadata = {
-  flavorName?: string | null; flavorId?: string | null; vcpus?: number | null; memoryGb?: number | null;
-  diskSizeGb?: number | null; swiftSizeGb?: number | null; containerCpuLimit?: number | null;
-  containerMemoryGb?: number | null; containerHostShareCount?: number | null; stateIntervals?: OpenStackResourceStateInterval[];
+export type OpenStackResourceStateInterval = {
+  startAt: Date;
+  endAt: Date;
+  state: OpenStackComputeRuntimeState;
 };
-export type OpenStackPricingSegment = { startAt: Date; endAt: Date; version: OpenStackPricingVersionRecord | null };
+
+export type OpenStackLedgerEstimateMetadata = {
+  flavorName?: string | null;
+  flavorId?: string | null;
+  vcpus?: number | null;
+  memoryGb?: number | null;
+  diskSizeGb?: number | null;
+  swiftSizeGb?: number | null;
+  containerCpuLimit?: number | null;
+  containerMemoryGb?: number | null;
+  containerHostShareCount?: number | null;
+  stateIntervals?: OpenStackResourceStateInterval[];
+};
+
+export type OpenStackPricingSegment = {
+  startAt: Date;
+  endAt: Date;
+  version: OpenStackPricingVersionRecord | null;
+};
+
 export type OpenStackDayEstimateResult = {
-  lineItems: CreateBillingLineItemInput[]; pricingStatus: OpenStackPricingStatus;
-  billingSource: OpenStackBillingSource; unconfiguredSegments: number;
+  lineItems: CreateBillingLineItemInput[];
+  pricingStatus: OpenStackPricingStatus;
+  billingSource: OpenStackBillingSource;
+  unconfiguredSegments: number;
 };
 
 const HOUR_MS = 3_600_000;
@@ -242,7 +276,11 @@ export function extractOpenStackLedgerMetadata(
     flavorName: pickStr(tags.FlavorName, tags.flavorName, singleCfg.instanceType, singleCfg.flavorName),
     flavorId: pickStr(tags.FlavorId, tags.flavorId, singleCfg.flavorId),
     vcpus, memoryGb,
-    diskSizeGb: toPositiveNumber(tags.DiskSizeGb) ?? toPositiveNumber(tags.diskSizeGb) ?? toPositiveNumber(singleCfg.systemDiskSize) ?? (ledger.cloudResourceType === 'disk' ? 40 : null),
+    diskSizeGb:
+      toPositiveNumber(tags.DiskSizeGb) ??
+      toPositiveNumber(tags.diskSizeGb) ??
+      toPositiveNumber(singleCfg.systemDiskSize) ??
+      (ledger.cloudResourceType === 'disk' ? 40 : null),
     swiftSizeGb: toPositiveNumber(tags.SwiftSizeGb) ?? toPositiveNumber(tags.swiftSizeGb) ?? toPositiveNumber(tags.SizeGb) ?? null,
     containerCpuLimit: toPositiveNumber(tags.ContainerCpuLimit) ?? toPositiveNumber(tags.cpuLimit) ?? vcpus,
     containerMemoryGb: toPositiveNumber(tags.ContainerMemoryGb) ?? (memLimitMb ? memLimitMb / 1024 : null) ?? memoryGb,
@@ -313,7 +351,10 @@ export function estimateOpenStackLedgerDay(input: {
   let unconfiguredSegments = 0;
 
   pricingSegments.forEach((segment, segmentIndex) => {
-    if (!segment.version) { unconfiguredSegments += 1; return; }
+    if (!segment.version) {
+      unconfiguredSegments += 1;
+      return;
+    }
     const version = segment.version;
     const stateSlices = input.ledger.cloudResourceType === 'ecs' || input.ledger.cloudResourceType === 'container_instance'
       ? intersectStateIntervals(segment.startAt, segment.endAt, metadata.stateIntervals)

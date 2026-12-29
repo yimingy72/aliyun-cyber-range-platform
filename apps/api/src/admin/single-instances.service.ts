@@ -145,7 +145,13 @@ export class SingleInstancesService {
 
   private async listItemMapper(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
     const managedIds = rows
-      .filter((r) => r.ownerUserId && r.singleInstanceConfig?.cloudAccountContextId && r.resourceSummary?.mode !== 'dry-run' && (instanceListSource(r) === 'class' || this.isForeignRead(r, actor)))
+      .filter(
+        (r) =>
+          r.ownerUserId &&
+          r.singleInstanceConfig?.cloudAccountContextId &&
+          r.resourceSummary?.mode !== 'dry-run' &&
+          (instanceListSource(r) === 'class' || this.isForeignRead(r, actor)),
+      )
       .map((r) => r.id);
     const openStackRows = rows.filter((r) => r.cloudProvider === 'openstack');
     const workspaceId = openStackRows[0]?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
@@ -188,16 +194,29 @@ export class SingleInstancesService {
   workspaceRebootStatus(request: AuthenticatedPlatformRequest, id: string, requestId: unknown) {
     return this.requireTeaching('委派重启入口不可用。').workspaceRebootStatus(request, id, requestId);
   }
-  workspacePower(request: AuthenticatedPlatformRequest, id: string, body: Parameters<TeachingInstancesService['workspacePower']>[2], service: import('./instance-power.service').InstancePowerService) {
+  workspacePower(
+    request: AuthenticatedPlatformRequest,
+    id: string,
+    body: Parameters<TeachingInstancesService['workspacePower']>[2],
+    service: import('./instance-power.service').InstancePowerService,
+  ) {
     return this.requireTeaching('委派电源入口不可用。').workspacePower(request, id, body, service);
   }
   workspacePowerStatus(request: AuthenticatedPlatformRequest, id: string, requestId: unknown) {
     return this.requireTeaching('委派电源入口不可用。').workspacePowerStatus(request, id, requestId);
   }
   workspaceLifecycleVerify(request: AuthenticatedPlatformRequest, id: string, jobId: string, version: unknown) {
-    return this.requireTeaching('委派核验入口不可用。').workspaceLifecycleVerify(request, id, jobId, version, (row) => this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(id, row));
+    return this.requireTeaching('委派核验入口不可用。').workspaceLifecycleVerify(request, id, jobId, version, (row) =>
+      this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(id, row),
+    );
   }
-  workspacePowerVerify(request: AuthenticatedPlatformRequest, id: string, jobId: string, version: unknown, service: import('./instance-power.service').InstancePowerService) {
+  workspacePowerVerify(
+    request: AuthenticatedPlatformRequest,
+    id: string,
+    jobId: string,
+    version: unknown,
+    service: import('./instance-power.service').InstancePowerService,
+  ) {
     return this.requireTeaching('委派电源入口不可用。').workspacePowerVerify(request, id, jobId, version, service);
   }
   workspaceRelease(request: AuthenticatedPlatformRequest, id: string, version: unknown, requestId: unknown) {
@@ -211,7 +230,8 @@ export class SingleInstancesService {
     const instance = await this.requireSingleInstance(id);
     const source = instanceListSource(instance);
     if (action === 'power' && source === 'unknown') throw new ForbiddenException('无法核验原单机来源。');
-    if ((source === 'private' || action === 'release' || (action === 'power' && canAccessAllInstanceOwners(request.adminUser))) && !this.isForeignRead(instance, request.adminUser)) return false;
+    const directAllowed = source === 'private' || action === 'release' || (action === 'power' && canAccessAllInstanceOwners(request.adminUser));
+    if (directAllowed && !this.isForeignRead(instance, request.adminUser)) return false;
     if (!this.teaching || source === 'unknown') throw new ForbiddenException('当前实例或账号不支持委派操作。');
     await this.teaching.assertWorkspaceSingleAccess(request, id, action);
     return true;
@@ -534,7 +554,9 @@ export class SingleInstancesService {
             }
           : {};
         const instance = await txAdmin.createRangeInstance({ ...member, ...origin, singleInstanceBatchId: batch.id });
-        const job = (await txPrisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'create', triggeredBy: currentUserId } })) as unknown as ProvisionJobRecord;
+        const job = (await txPrisma.provisionJob.create({
+          data: { rangeInstanceId: instance.id, jobType: 'create', triggeredBy: currentUserId },
+        })) as unknown as ProvisionJobRecord;
         const saved = (await txPrisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ lastJobId: job.id }) })) as unknown as RangeInstanceRecord;
         if (teaching) await teaching.record(tx!, saved);
         created.push(saved);
@@ -609,7 +631,12 @@ export class SingleInstancesService {
     if (!['create_failed', 'destroy_failed'].includes(instance.status)) {
       throw new ConflictException('Single instance cannot start a retry job from the current status');
     }
-    if (instance.singleInstanceConfig?.networkProfileId && !(await this.prisma.singleInstanceNetworkProfile.findUnique({ where: { id: instance.singleInstanceConfig.networkProfileId } }))) {
+    if (
+      instance.singleInstanceConfig?.networkProfileId &&
+      !(await this.prisma.singleInstanceNetworkProfile.findUnique({
+        where: { id: instance.singleInstanceConfig.networkProfileId },
+      }))
+    ) {
       throw new ConflictException('实例来源网络已回收，请创建新的实例。');
     }
     await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance);
@@ -643,7 +670,13 @@ export class SingleInstancesService {
   private async assertOpenTofuBatchCreationFinished(instances: RangeInstanceRecord[]) {
     const members = instances.filter((i) => i.singleInstanceConfig?.executionBackend === 'opentofu');
     if (members.some((i) => ['pending_create', 'creating'].includes(i.status))) throw new ConflictException('批次仍在创建，请等待创建完成后销毁。');
-    const jobs = await Promise.all(members.map((i) => (i.lastJobId ? (this.prisma.provisionJob.findUnique({ where: { id: i.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null>) : Promise.resolve(null))));
+    const jobs = await Promise.all(
+      members.map((i) =>
+        i.lastJobId
+          ? (this.prisma.provisionJob.findUnique({ where: { id: i.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null>)
+          : Promise.resolve(null),
+      ),
+    );
     if (jobs.some((job) => job && ['create', 'retry'].includes(job.jobType) && ['pending', 'running'].includes(job.status))) {
       throw new ConflictException('批次仍在创建，请等待创建完成后销毁。');
     }
@@ -651,7 +684,9 @@ export class SingleInstancesService {
 
   private async launchUsername(image: { runtimeUsername?: string; sourceSnapshotId: string | null }) {
     if (image.runtimeUsername) return image.runtimeUsername;
-    const snapshot = image.sourceSnapshotId ? ((await this.prisma.cloudImageSnapshot.findUnique({ where: { id: image.sourceSnapshotId } })) as CloudImageSnapshotRecord | null) : null;
+    const snapshot = image.sourceSnapshotId
+      ? ((await this.prisma.cloudImageSnapshot.findUnique({ where: { id: image.sourceSnapshotId } })) as CloudImageSnapshotRecord | null)
+      : null;
     return imageUsername(snapshot);
   }
 

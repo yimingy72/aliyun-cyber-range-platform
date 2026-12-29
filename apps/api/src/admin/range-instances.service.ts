@@ -236,7 +236,14 @@ export class RangeInstancesService {
     const templateName = template.name?.trim() || template.slug;
     return {
       targetId: template.id,
-      targetSnapshot: { templateId: template.id, templateName, templateRevision: template.revision, sourceTemplateVersionId: sourceTemplateVersion.id, rangeName: input.name, expiresAt: input.expiresAt },
+      targetSnapshot: {
+        templateId: template.id,
+        templateName,
+        templateRevision: template.revision,
+        sourceTemplateVersionId: sourceTemplateVersion.id,
+        rangeName: input.name,
+        expiresAt: input.expiresAt,
+      },
       summary: { targetName: input.name, templateName, destructive: false },
     };
   }
@@ -325,7 +332,13 @@ export class RangeInstancesService {
 
     if (!teaching) {
       const imageRegion = await this.rangeTemplatesService.assertTemplateEcsImageSelections(
-        { topologyGraph: sourceTopologyGraph, topologySpec: sourceTopologySpec, scenarioTemplateSpec: runtimeScenarioTemplateSpec, compiledProvisionSpec: runtimeCompiledProvisionSpec, compiledSpec: sourceCompiledSpec },
+        {
+          topologyGraph: sourceTopologyGraph,
+          topologySpec: sourceTopologySpec,
+          scenarioTemplateSpec: runtimeScenarioTemplateSpec,
+          compiledProvisionSpec: runtimeCompiledProvisionSpec,
+          compiledSpec: sourceCompiledSpec,
+        },
         currentUser,
       );
       const frozen = readRecord(runtimeScenarioTemplateSpec?.topology);
@@ -422,7 +435,11 @@ export class RangeInstancesService {
     if (instance.instanceMode !== 'range' || instance.status !== 'running' || instance.draftRevision !== input.expectedDraftRevision || !hasCompleteDraft(instance)) {
       throw new ConflictException('请先保存当前变更；实例状态或草稿版本已变化。');
     }
-    const pending = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).some((job) => ['pending', 'running'].includes(job.status));
+    const jobs = await this.prisma.provisionJob.findMany({
+      where: { rangeInstanceId: instance.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    const pending = jobs.some((job) => ['pending', 'running'].includes(job.status));
     if (pending) throw new ConflictException('实例存在未完成任务，请等待完成后重新预览。');
     const metadata = await this.resolveDraftCompilationMetadata(instance, readPublicEntryProtocols(instance.draftTopologySpec));
     const compiled = await this.validateDraftPayloadWithImageOs(draftPayloadOf(instance), metadata);
@@ -553,8 +570,17 @@ export class RangeInstancesService {
     const instance = await this.requireInstance(id, currentUser);
     assertPrivateInstanceUse(instance, '另存为模板');
     const context = instance.resourceSummary?.executionContext;
-    if (!scope || 'system' in scope || scope.isReadOnly || instance.cloudWorkspaceId !== workspaceId || instance.cloudProvider !== scope.provider
-      || (context && ((context.provider ?? instance.cloudProvider) !== scope.provider || context.cloudAccountUid !== scope.accountUid || (scope.cloudAccountContextId && context.cloudAccountContextId !== scope.cloudAccountContextId)))) {
+    if (
+      !scope ||
+      'system' in scope ||
+      scope.isReadOnly ||
+      instance.cloudWorkspaceId !== workspaceId ||
+      instance.cloudProvider !== scope.provider ||
+      (context &&
+        ((context.provider ?? instance.cloudProvider) !== scope.provider ||
+          context.cloudAccountUid !== scope.accountUid ||
+          (scope.cloudAccountContextId && context.cloudAccountContextId !== scope.cloudAccountContextId)))
+    ) {
       throw new ConflictException('Template copy must use the original cloud workspace');
     }
     if (instance.instanceMode !== 'range' || instance.status !== 'running') throw new ConflictException('Only running orchestration instances can be saved as a template');
@@ -565,9 +591,17 @@ export class RangeInstancesService {
     const account = await this.systemConfigService.getExecutionAccountContext(context ? { cloudAccountContextId: context.cloudAccountContextId } : { regionId: frozen.defaultRegion });
     const originalRegion = context?.regionId ?? frozen.defaultRegion;
     const originalZone = context?.zoneId ?? frozen.defaultZoneId;
-    if (!originalRegion || (scope.provider !== 'openstack' && !originalZone) || frozen.cloudProvider !== scope.provider || account.provider !== scope.provider || !account.accountUidResolved
-      || account.accountUid !== scope.accountUid || account.defaultRegion !== originalRegion || (account.defaultZoneId ?? '') !== (originalZone ?? '')
-      || (context && account.cloudAccountContextId !== context.cloudAccountContextId)) {
+    if (
+      !originalRegion ||
+      (scope.provider !== 'openstack' && !originalZone) ||
+      frozen.cloudProvider !== scope.provider ||
+      account.provider !== scope.provider ||
+      !account.accountUidResolved ||
+      account.accountUid !== scope.accountUid ||
+      account.defaultRegion !== originalRegion ||
+      (account.defaultZoneId ?? '') !== (originalZone ?? '') ||
+      (context && account.cloudAccountContextId !== context.cloudAccountContextId)
+    ) {
       throw new ConflictException('当前云账号或地域配置已变化，请恢复实例原账号、地域和可用区后另存拓扑。');
     }
     const compiled = await this.validateDraftPayloadWithImageOs(draftPayloadOf(instance), frozen);

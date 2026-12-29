@@ -75,9 +75,17 @@ export function readUpdateTopologySnapshot(value: unknown): ProvisionJobTopology
     typeof draftRevision !== 'number' || !Number.isInteger(draftRevision) || draftRevision < 1 ||
     !topologyGraph || !topologySpec || !scenarioTemplateSpec || !compiledProvisionSpec || !compiledSpec || !templateModulePath ||
     !Array.isArray(topologyGraph.nodes) || !Array.isArray(topologyGraph.edges) ||
-    typeof topologySpec.vpcCidr !== 'string' || !Array.isArray(topologySpec.networkZones) || !Array.isArray(topologySpec.hosts) || !readRecord(topologySpec.publicEntry) ||
-    !readRecord(scenarioTemplateSpec.metadata) || !readRecord(scenarioTemplateSpec.topology) || !Array.isArray(scenarioTemplateSpec.networkZones) || !Array.isArray(scenarioTemplateSpec.hosts) ||
-    !readRecord(compiledProvisionSpec.topology) || !Array.isArray(compiledProvisionSpec.networkZones) || !Array.isArray(compiledProvisionSpec.hosts) ||
+    typeof topologySpec.vpcCidr !== 'string' ||
+    !Array.isArray(topologySpec.networkZones) ||
+    !Array.isArray(topologySpec.hosts) ||
+    !readRecord(topologySpec.publicEntry) ||
+    !readRecord(scenarioTemplateSpec.metadata) ||
+    !readRecord(scenarioTemplateSpec.topology) ||
+    !Array.isArray(scenarioTemplateSpec.networkZones) ||
+    !Array.isArray(scenarioTemplateSpec.hosts) ||
+    !readRecord(compiledProvisionSpec.topology) ||
+    !Array.isArray(compiledProvisionSpec.networkZones) ||
+    !Array.isArray(compiledProvisionSpec.hosts) ||
     !Array.isArray(compiledSpec.resources) || !readRecord(compiledSpec.topology)
   ) return null;
 
@@ -102,7 +110,12 @@ export async function rangeHasApplyEvidence(prisma: PrismaService, instance: Ran
   const destroyedThrough = Math.max(
     0,
     ...jobs
-      .filter((p) => p.status === 'succeeded' && ['destroy', 'retry'].includes(p.jobType) && p.finishedAt && logsByJob.get(p.id)!.some((l) => l.stepName === 'verify_destroy' && l.status === 'succeeded'))
+      .filter((p) => (
+        p.status === 'succeeded' &&
+        ['destroy', 'retry'].includes(p.jobType) &&
+        p.finishedAt &&
+        logsByJob.get(p.id)!.some((l) => l.stepName === 'verify_destroy' && l.status === 'succeeded')
+      ))
       .map((p) => p.finishedAt!.getTime()),
   );
   for (const prev of jobs) {
@@ -150,24 +163,59 @@ export async function executeRangeCreateJob(params: {
   const { ctx, job, instance, rangeContext, reportStep, signal } = params;
   const frozen = job.topologySnapshot?.operation === 'create' ? job.topologySnapshot : null;
   const template = !frozen && instance.templateId ? await getRangeTemplateByIdQuery(ctx.prisma, instance.templateId) : null;
-  if (!frozen && (!instance.templateId || !template)) { await params.failJob(job, instance, 'Template not found'); return; }
+  if (!frozen && (!instance.templateId || !template)) {
+    await params.failJob(job, instance, 'Template not found');
+    return;
+  }
 
   const sourceVersion = frozen
     ? null
     : instance.sourceTemplateVersionId
       ? ((await ctx.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } })) as unknown as RangeTemplateVersionRecord | null)
       : template?.currentDraftVersion ?? template?.currentPublishedVersion;
-  if (!frozen && instance.sourceTemplateVersionId && !sourceVersion) { await params.failJob(job, instance, 'Template source version not found'); return; }
+  if (!frozen && instance.sourceTemplateVersionId && !sourceVersion) {
+    await params.failJob(job, instance, 'Template source version not found');
+    return;
+  }
 
-  const allowTemplateFallback = Boolean(!frozen && !instance.sourceTemplateVersionId && template && (await shouldAllowTemplateFallback(ctx.prisma, instance, template, job.triggeredBy)));
-  const templateModulePath = frozen?.templateModulePath ?? sourceVersion?.modulePathOrRef ?? (allowTemplateFallback ? template?.modulePathOrRef : null);
-  const compiledProvisionSpec = frozen?.compiledProvisionSpec ?? sourceVersion?.compiledProvisionSpec ?? (allowTemplateFallback ? template?.compiledProvisionSpec : null) ?? instance.runtimeCompiledProvisionSpec ?? null;
-  const compiledSpec = ((frozen?.compiledSpec ?? sourceVersion?.compiledSpec ?? (allowTemplateFallback ? template?.compiledSpec : null)) as RangeTemplateCompiledSpec | null) ?? null;
-  const topologyGraph = frozen?.topologyGraph ?? sourceVersion?.topologyGraph ?? (allowTemplateFallback ? template?.topologyGraph : null) ?? instance.runtimeTopologyGraph ?? null;
-  const topologySpec = (frozen ? (frozen.topologySpec as RangeTemplateTopologySpec) : null) ?? compiledInstanceTopology(compiledProvisionSpec, compiledSpec) ?? sourceVersion?.topologySpec ?? (allowTemplateFallback ? template?.topologySpec : null);
+  const allowTemplateFallback = Boolean(
+    !frozen &&
+      !instance.sourceTemplateVersionId &&
+      template &&
+      (await shouldAllowTemplateFallback(ctx.prisma, instance, template, job.triggeredBy)),
+  );
+  const templateModulePath =
+    frozen?.templateModulePath ?? sourceVersion?.modulePathOrRef ?? (allowTemplateFallback ? template?.modulePathOrRef : null);
+  const compiledProvisionSpec =
+    frozen?.compiledProvisionSpec ??
+    sourceVersion?.compiledProvisionSpec ??
+    (allowTemplateFallback ? template?.compiledProvisionSpec : null) ??
+    instance.runtimeCompiledProvisionSpec ??
+    null;
+  const compiledSpec =
+    ((frozen?.compiledSpec ??
+      sourceVersion?.compiledSpec ??
+      (allowTemplateFallback ? template?.compiledSpec : null)) as RangeTemplateCompiledSpec | null) ?? null;
+  const topologyGraph =
+    frozen?.topologyGraph ??
+    sourceVersion?.topologyGraph ??
+    (allowTemplateFallback ? template?.topologyGraph : null) ??
+    instance.runtimeTopologyGraph ??
+    null;
+  const topologySpec =
+    (frozen ? (frozen.topologySpec as RangeTemplateTopologySpec) : null) ??
+    compiledInstanceTopology(compiledProvisionSpec, compiledSpec) ??
+    sourceVersion?.topologySpec ??
+    (allowTemplateFallback ? template?.topologySpec : null);
 
-  if (!templateModulePath) { await params.failJob(job, instance, 'Template module path not found'); return; }
-  if (!topologySpec && !compiledSpec && !compiledProvisionSpec) { await params.failJob(job, instance, 'Template provisioning blueprint not found'); return; }
+  if (!templateModulePath) {
+    await params.failJob(job, instance, 'Template module path not found');
+    return;
+  }
+  if (!topologySpec && !compiledSpec && !compiledProvisionSpec) {
+    await params.failJob(job, instance, 'Template provisioning blueprint not found');
+    return;
+  }
 
   await ctx.runWorkerStep(reportStep, 'prepare', async () => { await ctx.updateRangeForClaim(job, { status: 'creating' }); });
   const billingTags = buildBillingTags({
@@ -184,8 +232,16 @@ export async function executeRangeCreateJob(params: {
     runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? undefined,
     topologyGraph, topologySpec, compiledProvisionSpec, compiledSpec,
     billingTags: {
-      ...billingTags, PlatformCreateJobId: job.id, CloudProvider: rangeContext.provider,
-      ...(rangeContext.cloudAccountContextId ? { CloudAccountContextId: rangeContext.cloudAccountContextId, CloudAccountUid: rangeContext.accountUid!, ExecutionBackend: 'opentofu' } : {}),
+      ...billingTags,
+      PlatformCreateJobId: job.id,
+      CloudProvider: rangeContext.provider,
+      ...(rangeContext.cloudAccountContextId
+        ? {
+            CloudAccountContextId: rangeContext.cloudAccountContextId,
+            CloudAccountUid: rangeContext.accountUid!,
+            ExecutionBackend: 'opentofu',
+          }
+        : {}),
     },
     requirePersistedState: await rangeHasApplyEvidence(ctx.prisma, instance),
     signal,
@@ -200,9 +256,13 @@ export async function executeRangeCreateJob(params: {
   } else if (frozen) {
     await assertRangeSnapshotImages(ctx, instance, frozen);
   }
-  const replayApproval = (job.jobType === 'retry' || job.retryCount > 0) && topologyGraph && compiledProvisionSpec
-    ? resolveReplayCreateApproval(instance, { topologyGraph: topologyGraph as Record<string, unknown>, compiledProvisionSpec: compiledProvisionSpec as Record<string, unknown> } as ProvisionJobTopologySnapshot)
-    : null;
+  const replayApproval =
+    (job.jobType === 'retry' || job.retryCount > 0) && topologyGraph && compiledProvisionSpec
+      ? resolveReplayCreateApproval(instance, {
+          topologyGraph: topologyGraph as Record<string, unknown>,
+          compiledProvisionSpec: compiledProvisionSpec as Record<string, unknown>,
+        } as ProvisionJobTopologySnapshot)
+      : null;
 
   const result = await ctx.rangeProvisioner.create({
     ...cleanupInput,
@@ -233,7 +293,12 @@ export async function executeRangeCreateJob(params: {
     const resourceSummary = await captureRangeDisks(ctx, job, instance, mergedSummary, rangeContext, false);
     const runtimePayload: UpdateRangeInstanceInput = {
       runtimeTopologyGraph: topologyGraph,
-      runtimeScenarioTemplateSpec: frozen?.scenarioTemplateSpec ?? sourceVersion?.scenarioTemplateSpec ?? (allowTemplateFallback ? template?.scenarioTemplateSpec : null) ?? instance.runtimeScenarioTemplateSpec ?? null,
+      runtimeScenarioTemplateSpec:
+        frozen?.scenarioTemplateSpec ??
+        sourceVersion?.scenarioTemplateSpec ??
+        (allowTemplateFallback ? template?.scenarioTemplateSpec : null) ??
+        instance.runtimeScenarioTemplateSpec ??
+        null,
       runtimeCompiledProvisionSpec: compiledProvisionSpec,
       runtimeCredentials: frozen?.runtimeCredentials ?? instance.runtimeCredentials ?? null,
       accessEntry: result.accessEntry, resourceSummary, errorSummary: null,

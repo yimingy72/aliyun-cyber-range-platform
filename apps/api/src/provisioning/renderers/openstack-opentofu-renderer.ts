@@ -4,33 +4,91 @@ import { isOpenStackIdentifier } from '../../admin/openstack-types';
 import { buildOpenStackUserData } from '../openstack-user-data';
 
 export type OpenStackSingleInstanceMemberInput = {
-  rangeInstanceId: string; ownerUserId: string; creationIntentId: string; instanceName: string; hostName?: string;
-  imageId: string; flavorId?: string; flavorName?: string; availabilityZone?: string; subnetId?: string; fixedIp?: string;
-  securityGroupIds?: string[]; bootFromVolume?: boolean; systemDiskSize?: number; volumeType?: string; allocatePublicIp?: boolean;
-  keyPair?: string; configDrive?: boolean; username?: string; password: string; windows?: boolean;
-  tags?: Record<string, string>; metadata?: Record<string, string>;
+  rangeInstanceId: string;
+  ownerUserId: string;
+  creationIntentId: string;
+  instanceName: string;
+  hostName?: string;
+  imageId: string;
+  flavorId?: string;
+  flavorName?: string;
+  availabilityZone?: string;
+  subnetId?: string;
+  fixedIp?: string;
+  securityGroupIds?: string[];
+  bootFromVolume?: boolean;
+  systemDiskSize?: number;
+  volumeType?: string;
+  allocatePublicIp?: boolean;
+  keyPair?: string;
+  configDrive?: boolean;
+  username?: string;
+  password: string;
+  windows?: boolean;
+  tags?: Record<string, string>;
+  metadata?: Record<string, string>;
 };
 
 export type OpenStackSingleInstanceBatchRendererInput = {
-  batchId: string; cloudAccountUid: string; cloudAccountContextId?: string; region: string; zoneId?: string;
-  networkId: string; subnetId: string; securityGroupId: string; securityGroupIds?: string[];
-  externalNetworkName?: string; externalNetworkId?: string; defaultKeyPair?: string; defaultConfigDrive?: boolean;
-  neutronTagsSupported?: boolean; members: OpenStackSingleInstanceMemberInput[];
+  batchId: string;
+  cloudAccountUid: string;
+  cloudAccountContextId?: string;
+  region: string;
+  zoneId?: string;
+  networkId: string;
+  subnetId: string;
+  securityGroupId: string;
+  securityGroupIds?: string[];
+  externalNetworkName?: string;
+  externalNetworkId?: string;
+  defaultKeyPair?: string;
+  defaultConfigDrive?: boolean;
+  neutronTagsSupported?: boolean;
+  members: OpenStackSingleInstanceMemberInput[];
 };
 
 export type OpenStackSingleInstanceRenderedMember = {
-  instance_name: string; host_name: string; image_id: string; flavor_id: string; flavor_name: string;
-  availability_zone: string; subnet_id: string; fixed_ip: string; security_group_ids: string[];
-  boot_from_volume: boolean; system_disk_size: number; volume_type: string; allocate_public_ip: boolean;
-  key_pair: string; config_drive: boolean; user_data: string; creation_intent_id: string; owner_user_id: string;
-  platform_user_id: string; platform_scope: 'user' | 'platform'; metadata: Record<string, string>; tags: Record<string, string>;
+  instance_name: string;
+  host_name: string;
+  image_id: string;
+  flavor_id: string;
+  flavor_name: string;
+  availability_zone: string;
+  subnet_id: string;
+  fixed_ip: string;
+  security_group_ids: string[];
+  boot_from_volume: boolean;
+  system_disk_size: number;
+  volume_type: string;
+  allocate_public_ip: boolean;
+  key_pair: string;
+  config_drive: boolean;
+  user_data: string;
+  creation_intent_id: string;
+  owner_user_id: string;
+  platform_user_id: string;
+  platform_scope: 'user' | 'platform';
+  metadata: Record<string, string>;
+  tags: Record<string, string>;
 };
 
 export type OpenStackOpenTofuRenderedVariables = {
-  batch_id: string; cloud_account_uid: string; cloud_account_context_id: string; region: string; zone_id: string;
-  network_id: string; subnet_id: string; security_group_id: string; security_group_ids: string[];
-  external_network_name: string; external_network_id: string; default_key_pair: string; default_config_drive: boolean;
-  enable_neutron_tags: boolean; members: Record<string, OpenStackSingleInstanceRenderedMember>; member_user_data: Record<string, string>;
+  batch_id: string;
+  cloud_account_uid: string;
+  cloud_account_context_id: string;
+  region: string;
+  zone_id: string;
+  network_id: string;
+  subnet_id: string;
+  security_group_id: string;
+  security_group_ids: string[];
+  external_network_name: string;
+  external_network_id: string;
+  default_key_pair: string;
+  default_config_drive: boolean;
+  enable_neutron_tags: boolean;
+  members: Record<string, OpenStackSingleInstanceRenderedMember>;
+  member_user_data: Record<string, string>;
 };
 
 const IDENTITY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,126}$/;
@@ -50,7 +108,16 @@ export function buildOpenStackSingleCreationIntent(instance: RangeInstanceRecord
     throw new Error('OpenStack creation intent requires a frozen workspace/account/region/batch/job');
   }
   return createHash('sha256')
-    .update(JSON.stringify(['openstack', config.cloudAccountContextId, config.cloudAccountUid, config.regionId, config.zoneId ?? '', instance.singleInstanceBatchId, instance.id, sourceJobId]))
+    .update(JSON.stringify([
+      'openstack',
+      config.cloudAccountContextId,
+      config.cloudAccountUid,
+      config.regionId,
+      config.zoneId ?? '',
+      instance.singleInstanceBatchId,
+      instance.id,
+      sourceJobId,
+    ]))
     .digest('hex')
     .slice(0, 32);
 }

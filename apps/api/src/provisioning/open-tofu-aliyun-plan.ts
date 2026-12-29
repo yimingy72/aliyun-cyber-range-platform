@@ -28,17 +28,30 @@ export type OpenTofuProvisionerEnv = Partial<Pick<NodeJS.ProcessEnv,
 >>;
 
 export type AvailableInstanceTypeResolverInput = {
-  accessKey: string; secretKey: string; regionId: string; zoneId: string;
-  systemDiskCategory?: string; preferredInstanceTypes: string[]; strictPreferredInstanceTypes?: boolean;
+  accessKey: string;
+  secretKey: string;
+  regionId: string;
+  zoneId: string;
+  systemDiskCategory?: string;
+  preferredInstanceTypes: string[];
+  strictPreferredInstanceTypes?: boolean;
 };
 export type AvailableInstanceTypeResolver = (input: AvailableInstanceTypeResolverInput) => Promise<string>;
 export type AvailableImageIdResolverInput = {
-  accessKey: string; secretKey: string; regionId: string; requestedImageId?: string; preferredImageIds: string[];
+  accessKey: string;
+  secretKey: string;
+  regionId: string;
+  requestedImageId?: string;
+  preferredImageIds: string[];
 };
 export type AvailableImageIdResolver = (input: AvailableImageIdResolverInput) => Promise<string>;
 export type HostInstanceResolutionHint = {
-  instanceTypePolicyKey?: string; requestedCpu?: number; requestedMemoryGiB?: number;
-  requestedSystemDiskGiB?: number; finalInstanceType?: string; finalImageId?: string;
+  instanceTypePolicyKey?: string;
+  requestedCpu?: number;
+  requestedMemoryGiB?: number;
+  requestedSystemDiskGiB?: number;
+  finalInstanceType?: string;
+  finalImageId?: string;
   instanceTypeStrategy?: { mode?: string; instanceType?: string; preferredInstanceTypes: string[] };
 };
 
@@ -152,8 +165,17 @@ export function resolveHostInstanceTypePolicy(input: {
 
   if (mode === 'fixed' && explicit) return { fixedInstanceType: explicit, preferredInstanceTypes: [] as string[], strictPreferredInstanceTypes: true };
   if (preferred.length > 0) return { preferredInstanceTypes: preferred, strictPreferredInstanceTypes: mode === 'fixed' };
-  if (input.runtimeHint?.finalInstanceType) return { fixedInstanceType: input.runtimeHint.finalInstanceType, preferredInstanceTypes: [] as string[], strictPreferredInstanceTypes: true };
-  return { preferredInstanceTypes: [...resolvePreferredInstanceTypes(input.runtimeHint?.requestedCpu, input.runtimeHint?.requestedMemoryGiB)], strictPreferredInstanceTypes: false };
+  if (input.runtimeHint?.finalInstanceType) {
+    return {
+      fixedInstanceType: input.runtimeHint.finalInstanceType,
+      preferredInstanceTypes: [] as string[],
+      strictPreferredInstanceTypes: true,
+    };
+  }
+  return {
+    preferredInstanceTypes: [...resolvePreferredInstanceTypes(input.runtimeHint?.requestedCpu, input.runtimeHint?.requestedMemoryGiB)],
+    strictPreferredInstanceTypes: false,
+  };
 }
 
 export function resolveFinalHostImageIds(input: {
@@ -236,8 +258,14 @@ export async function resolveAvailableAliyunImageId(input: AvailableImageIdResol
   return selected;
 }
 
-type SupportedResourceEntry = { Status?: string; Value?: string };
-type AvailableResourceEntry = { Type?: string; SupportedResources?: { SupportedResource?: SupportedResourceEntry | SupportedResourceEntry[] } };
+type SupportedResourceEntry = {
+  Status?: string;
+  Value?: string;
+};
+type AvailableResourceEntry = {
+  Type?: string;
+  SupportedResources?: { SupportedResource?: SupportedResourceEntry | SupportedResourceEntry[] };
+};
 type AvailableZoneEntry = { AvailableResources?: { AvailableResource?: AvailableResourceEntry | AvailableResourceEntry[] } };
 
 function extractAvailableInstanceTypes(payload: unknown): string[] {

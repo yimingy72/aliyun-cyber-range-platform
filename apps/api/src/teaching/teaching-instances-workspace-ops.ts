@@ -30,12 +30,43 @@ export type WorkspaceOpsHost = {
   db: PrismaService;
   access?: PlatformAccessService;
   containerExecTerminal?: ContainerExecTerminalService;
-  lockSingleTarget: (tx: Tx, request: ScopedRequest, id: string, action: keyof typeof workspaceSinglePermissions, learner?: undefined, workspace?: CloudWorkspaceScope, classTiming?: boolean) => Promise<TeachingInstanceRow>;
-  readyPower: (tx: Tx, row: TeachingInstanceRow, action: SingleOperation, jobId?: string, learnerActor?: boolean, workspace?: CloudWorkspaceScope) => Promise<{ deadline: number; account: FrozenAccount }>;
-  workspaceSingleFacts: (tx: Tx, rows: TeachingInstanceRow[], scope: CloudWorkspaceScope, action: SingleOperation, currentJobId?: string) => Promise<Map<string, { deadline: number; account: FrozenAccount }>>;
-  rebootAvailability: (tx: Tx, rows: TeachingInstanceRow[], learner: boolean, workspace?: { scope: CloudWorkspaceScope; operations: RebootOperation[] }) => Promise<Map<string, RebootAvailability>>;
+  lockSingleTarget: (
+    tx: Tx,
+    request: ScopedRequest,
+    id: string,
+    action: keyof typeof workspaceSinglePermissions,
+    learner?: undefined,
+    workspace?: CloudWorkspaceScope,
+    classTiming?: boolean,
+  ) => Promise<TeachingInstanceRow>;
+  readyPower: (
+    tx: Tx,
+    row: TeachingInstanceRow,
+    action: SingleOperation,
+    jobId?: string,
+    learnerActor?: boolean,
+    workspace?: CloudWorkspaceScope,
+  ) => Promise<{ deadline: number; account: FrozenAccount }>;
+  workspaceSingleFacts: (
+    tx: Tx,
+    rows: TeachingInstanceRow[],
+    scope: CloudWorkspaceScope,
+    action: SingleOperation,
+    currentJobId?: string,
+  ) => Promise<Map<string, { deadline: number; account: FrozenAccount }>>;
+  rebootAvailability: (
+    tx: Tx,
+    rows: TeachingInstanceRow[],
+    learner: boolean,
+    workspace?: { scope: CloudWorkspaceScope; operations: RebootOperation[] },
+  ) => Promise<Map<string, RebootAvailability>>;
   operationsFor: (row: Pick<TeachingInstanceRow, 'id' | 'cloudWorkspaceId'>, toolName?: string) => Prisma.IdempotentOperationWhereInput;
-  readReleaseReceipt: (tx: Tx, row: Pick<TeachingInstanceRow, 'id' | 'status' | 'cloudWorkspaceId'>, value: Prisma.JsonValue | null, requestId: string) => Promise<WorkspaceReleaseReceipt>;
+  readReleaseReceipt: (
+    tx: Tx,
+    row: Pick<TeachingInstanceRow, 'id' | 'status' | 'cloudWorkspaceId'>,
+    value: Prisma.JsonValue | null,
+    requestId: string,
+  ) => Promise<WorkspaceReleaseReceipt>;
 };
 
 export async function workspaceSingleAccessOp(
@@ -83,7 +114,12 @@ async function workspacePowerAvailabilityOp(
     host.workspaceSingleFacts(tx, rows.filter((row) => boundAccountId(row, 'resume')), scope, 'resume'),
     powerJobs.length
       ? tx.idempotentOperation.findMany({
-          where: { cloudWorkspaceId: scope.cloudWorkspaceId, actorUserId: actorId, toolName: powerTool, OR: powerJobs.map((job) => ({ result: { path: ['jobId'], equals: job.id } })) },
+          where: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            actorUserId: actorId,
+            toolName: powerTool,
+            OR: powerJobs.map((job) => ({ result: { path: ['jobId'], equals: job.id } })),
+          },
           select: { idempotencyKey: true, result: true },
         })
       : [],
@@ -120,7 +156,12 @@ async function workspaceReleaseAvailabilityOp(
     tx.provisionJob.findMany({ where: { rangeInstanceId: { in: rows.map((row) => row.id) }, status: activeJobs }, select: { rangeInstanceId: true } }),
     originalJobs.size
       ? tx.idempotentOperation.findMany({
-          where: { cloudWorkspaceId: scope.cloudWorkspaceId, actorUserId: actorId, toolName: workspaceReleaseTool, OR: [...originalJobs.keys()].map((jobId) => ({ result: { path: ['jobId'], equals: jobId } })) },
+          where: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            actorUserId: actorId,
+            toolName: workspaceReleaseTool,
+            OR: [...originalJobs.keys()].map((jobId) => ({ result: { path: ['jobId'], equals: jobId } })),
+          },
           select: { idempotencyKey: true, result: true },
         })
       : [],
@@ -128,7 +169,12 @@ async function workspaceReleaseAvailabilityOp(
   const busy = new Set(active.map((job) => job.rangeInstanceId));
   for (const row of rows) {
     const origin = releaseOrigin(row);
-    const canRelease = delegatedReleasable.includes(row.status) && !busy.has(row.id) && !rebooting.has(row.id) && origin?.accountUid === scope.accountUid && row.cloudProvider === scope.provider;
+    const canRelease =
+      delegatedReleasable.includes(row.status) &&
+      !busy.has(row.id) &&
+      !rebooting.has(row.id) &&
+      origin?.accountUid === scope.accountUid &&
+      row.cloudProvider === scope.provider;
     if (canRelease) result.set(row.id, { version: row.updatedAt.toISOString(), canRelease, operation: null });
   }
   for (const receipt of receipts) {
@@ -137,7 +183,11 @@ async function workspaceReleaseAvailabilityOp(
     if (!original) continue;
     const { job, row } = original;
     const status = learnerReleaseStatus(row.status, job.status);
-    result.set(row.id, { version: row.updatedAt.toISOString(), canRelease: status === 'needs_review' && result.get(row.id)?.canRelease === true, operation: { requestId: receipt.idempotencyKey, jobId: job.id, status } });
+    result.set(row.id, {
+      version: row.updatedAt.toISOString(),
+      canRelease: status === 'needs_review' && result.get(row.id)?.canRelease === true,
+      operation: { requestId: receipt.idempotencyKey, jobId: job.id, status },
+    });
   }
   return result;
 }
@@ -154,13 +204,24 @@ export async function workspaceSingleActionsOp(
   if (!scope || !ids.length || !requestedActions.length) return result;
   return runInSystemCloudWorkspaceScope(() => host.db.$transaction(async (tx) => {
     let access;
-    try { access = await workspaceSingleAccessOp(host.access, tx, actor, scope, requestedActions); }
-    catch (error) { if (error instanceof ForbiddenException) return result; throw error; }
+    try {
+      access = await workspaceSingleAccessOp(host.access, tx, actor, scope, requestedActions);
+    } catch (error) {
+      if (error instanceof ForbiddenException) return result;
+      throw error;
+    }
     const { allowed, where } = access;
     const rows = await tx.rangeInstance.findMany({ where: { ...where, id: { in: ids } }, select: TEACHING_INSTANCE_SELECT });
     if (!rows.length) return result;
     const operations = allowed.has('reboot') || allowed.has('power') || allowed.has('release')
-      ? await tx.idempotentOperation.findMany({ where: { cloudWorkspaceId: scope.cloudWorkspaceId, status: 'accepted', toolName: { in: [rebootTool, privateRebootTool] } }, select: operationSelect })
+      ? await tx.idempotentOperation.findMany({
+          where: {
+            cloudWorkspaceId: scope.cloudWorkspaceId,
+            status: 'accepted',
+            toolName: { in: [rebootTool, privateRebootTool] },
+          },
+          select: operationSelect,
+        })
       : [];
     const rebooting = new Set(operations.map((op) => jsonMap(op.result).instanceId));
     const [reboot, power, release] = await Promise.all([
@@ -169,10 +230,17 @@ export async function workspaceSingleActionsOp(
       allowed.has('release') && workspaceReleaseAvailabilityOp(tx, rows, scope, actor.id, rebooting),
     ]);
     for (const row of rows) {
-      const version = row.updatedAt.toISOString(), job = verifiedJob(row), restart = reboot && reboot.get(row.id);
+      const version = row.updatedAt.toISOString();
+      const job = verifiedJob(row);
+      const restart = reboot && reboot.get(row.id);
       const review = allowed.has('power_verify') && row.status === 'running' && job?.status === 'failed' && isPowerJob(job) && jsonMap(row.powerControl).jobId === job.id;
+      const lifecycleFailed =
+        allowed.has('lifecycle_verify') &&
+        job?.status === 'failed' &&
+        ((row.status === 'create_failed' && ['create', 'retry'].includes(job.jobType)) ||
+          (row.status === 'destroy_failed' && ['destroy', 'retry'].includes(job.jobType)));
       result.set(row.id, {
-        workspaceLifecycleReview: allowed.has('lifecycle_verify') && job?.status === 'failed' && ((row.status === 'create_failed' && ['create', 'retry'].includes(job.jobType)) || (row.status === 'destroy_failed' && ['destroy', 'retry'].includes(job.jobType))) ? { version, jobId: job.id } : undefined,
+        workspaceLifecycleReview: lifecycleFailed ? { version, jobId: job.id } : undefined,
         workspaceReboot: restart && (restart.canReboot || restart.rebootOperation) ? { ...restart, version } : undefined,
         workspacePower: power ? power.get(row.id) : undefined,
         workspacePowerReview: review ? { version, jobId: job.id } : undefined,
@@ -195,7 +263,15 @@ export async function withWorkspaceTimingOp<T>(
   return runInSystemCloudWorkspaceScope(() => host.db.$transaction(async (tx) => {
     const actor = await tx.platformUser.findUnique({ where: { id: actorId }, select: { id: true, role: true } });
     if (!actor) throw new ForbiddenException('操作账号已失效。');
-    const row = await host.lockSingleTarget(tx, { adminUser: actor, headers: { 'x-cloud-workspace-id': scope.cloudWorkspaceId } }, id, action, undefined, scope, options.classTiming);
+    const row = await host.lockSingleTarget(
+      tx,
+      { adminUser: actor, headers: { 'x-cloud-workspace-id': scope.cloudWorkspaceId } },
+      id,
+      action,
+      undefined,
+      scope,
+      options.classTiming,
+    );
     if (options.classTiming && (row.cloudWorkspaceId !== scope.cloudWorkspaceId || !row.teachingAttemptId || !row.teachingPaperItem)) throw new NotFoundException('未找到原班级单机。');
     let binding: TeachingPowerBinding | undefined;
     if (!options.cancel) {
@@ -232,8 +308,19 @@ export async function workspaceLifecycleVerifyOp(
       if (current?.id !== jobId || current.status !== 'failed' || row.updatedAt.toISOString() !== version || !['create_failed', 'destroy_failed'].includes(row.status)) {
         throw new ConflictException('原失败作业或实例版本已变化。');
       }
-      if (row.cloudProvider !== scope.provider || config.cloudAccountUid !== scope.accountUid || !config.regionId || !config.cloudAccountContextId
-        || (row.teachingAttemptId && (row.ownerUserId !== row.teachingAttempt?.userId || !hasTeachingCreator(row) || row.teachingPaperItem?.paperVersionId !== (row.teachingAttempt?.paperSnapshot ?? row.teachingAttempt?.participant.task)?.paperVersionId))) {
+      const teachingPaperVersionId = (row.teachingAttempt?.paperSnapshot ?? row.teachingAttempt?.participant.task)?.paperVersionId;
+      const teachingOriginMismatch =
+        Boolean(row.teachingAttemptId) &&
+        (row.ownerUserId !== row.teachingAttempt?.userId ||
+          !hasTeachingCreator(row) ||
+          row.teachingPaperItem?.paperVersionId !== teachingPaperVersionId);
+      if (
+        row.cloudProvider !== scope.provider ||
+        config.cloudAccountUid !== scope.accountUid ||
+        !config.regionId ||
+        !config.cloudAccountContextId ||
+        teachingOriginMismatch
+      ) {
         throw new ConflictException('实例的账号、地域或教学归属无法核验。');
       }
       return runInCloudWorkspace(scope, async () => {
@@ -246,7 +333,12 @@ export async function workspaceLifecycleVerifyOp(
         if (!instance || operation !== (row.status === 'create_failed' ? 'create' : 'destroy')) throw new ConflictException('作业用途与当前失败状态不一致。');
         const sourceId = config.opentofuCreateJobId ?? config.nativeCreateJobId;
         const source = typeof sourceId === 'string' ? ((await db.provisionJob.findUnique({ where: { id: sourceId } })) as unknown as ProvisionJobRecord | null) : null;
-        const proven = source?.startedAt && source.rangeInstanceId === id && source.cloudWorkspaceId === scope.cloudWorkspaceId && (source.jobType === 'create' || (source.jobType === 'retry' && source.topologySnapshot?.operation === 'create'))
+        const isValidSourceCreate =
+          Boolean(source?.startedAt) &&
+          source?.rangeInstanceId === id &&
+          source?.cloudWorkspaceId === scope.cloudWorkspaceId &&
+          (source.jobType === 'create' || (source.jobType === 'retry' && source.topologySnapshot?.operation === 'create'));
+        const proven = isValidSourceCreate
           ? [...(await readProvenSingleInstanceIds(db, instance, { independentOnly: true }))].sort()
           : [];
         return work(tx, db, instance, proven);
@@ -262,7 +354,16 @@ export async function workspaceLifecycleVerifyOp(
     const matches = observation?.matchedInstances ?? [];
     const verified = proven.length === 1 && matches.length === 1 && matches[0].instanceId === proven[0] && matches[0].ownerUserId === row.ownerUserId;
     const result = { jobId, checkedAt: checkedAt.toISOString(), state: verified ? 'matched' : 'unconfirmed', message: verified ? '已核对原创建回执、云账号、地域和当前云主机。' : '现有回执和云端记录不足以确认原主机。' };
-    await db.provisionJobStepLog.create({ data: { cloudWorkspaceId: scope.cloudWorkspaceId, jobId, stepName: 'workspace_lifecycle_source_observation', status: 'succeeded', message: JSON.stringify({ ...result, actorUserId: request.adminUser.id }), finishedAt: checkedAt } });
+    await db.provisionJobStepLog.create({
+      data: {
+        cloudWorkspaceId: scope.cloudWorkspaceId,
+        jobId,
+        stepName: 'workspace_lifecycle_source_observation',
+        status: 'succeeded',
+        message: JSON.stringify({ ...result, actorUserId: request.adminUser.id }),
+        finishedAt: checkedAt,
+      },
+    });
     await recordPlatformAudit(tx, request, 'workspace_single_instance_lifecycle_verify', id, { jobId, state: result.state }, 'single_instance');
     return result;
   });
@@ -285,7 +386,16 @@ export function workspacePowerVerifyOp(host: WorkspaceOpsHost, request: Request,
       if (!instance || !job) throw new NotFoundException('未找到当前实例的原电源作业。');
       return service.reconcileOriginalPowerJob(db, instance, job);
     });
-    if (result.observeOnly) await recordPlatformAudit(tx, request, 'workspace_single_instance_power_verify', id, { jobId }, row.teachingAttemptId ? 'teaching_instance' : 'single_instance');
+    if (result.observeOnly) {
+      await recordPlatformAudit(
+        tx,
+        request,
+        'workspace_single_instance_power_verify',
+        id,
+        { jobId },
+        row.teachingAttemptId ? 'teaching_instance' : 'single_instance',
+      );
+    }
     return result;
   }));
 }
@@ -298,7 +408,14 @@ export function workspaceReleaseStatusOp(host: WorkspaceOpsHost, request: Reques
     const row = await tx.rangeInstance.findFirst({ where: { ...where, id }, select: { id: true, status: true, cloudWorkspaceId: true } });
     if (!row) throw new NotFoundException('未找到可管理的单机。');
     const operation = await tx.idempotentOperation.findUnique({
-      where: { cloudWorkspaceId_actorUserId_toolName_idempotencyKey: { cloudWorkspaceId: row.cloudWorkspaceId, actorUserId: request.adminUser.id, toolName: workspaceReleaseTool, idempotencyKey: requestId } },
+      where: {
+        cloudWorkspaceId_actorUserId_toolName_idempotencyKey: {
+          cloudWorkspaceId: row.cloudWorkspaceId,
+          actorUserId: request.adminUser.id,
+          toolName: workspaceReleaseTool,
+          idempotencyKey: requestId,
+        },
+      },
       select: { result: true },
     });
     return host.readReleaseReceipt(tx, row, operation?.result ?? null, requestId);
@@ -323,7 +440,17 @@ export function workspaceReleaseOp(host: WorkspaceOpsHost, request: Request, id:
     const origin = releaseOrigin(row);
     if (!origin || origin.accountUid !== scope.accountUid || row.cloudProvider !== scope.provider) throw new ConflictException('缺少原创建账号或实例来源，暂不能回收。');
     const [account, reboot, packing] = await Promise.all([
-      tx.cloudAccountContext.findFirst({ where: { id: origin.id, accountUid: scope.accountUid, cloudWorkspaceId: row.cloudWorkspaceId, provider: scope.provider, regionId: origin.regionId, status: 'ready' }, select: { id: true } }),
+      tx.cloudAccountContext.findFirst({
+        where: {
+          id: origin.id,
+          accountUid: scope.accountUid,
+          cloudWorkspaceId: row.cloudWorkspaceId,
+          provider: scope.provider,
+          regionId: origin.regionId,
+          status: 'ready',
+        },
+        select: { id: true },
+      }),
       tx.idempotentOperation.count({ where: { ...host.operationsFor(row, rebootToolFor(row)), status: 'accepted' } }),
       tx.packedImageArtifact.count({ where: { sourceRangeInstanceId: row.id, status: { in: ['pending', 'creating', 'deleting'] } } }),
     ]);
@@ -341,7 +468,14 @@ export function workspaceReleaseOp(host: WorkspaceOpsHost, request: Request, id:
     host.containerExecTerminal?.closeSessionsForInstance(row.id, 'instance_release_queued');
     await tx.idempotentOperation.create({ data: { ...use, argumentsHash, operationId: randomUUID(), status: 'succeeded', result: { instanceId: row.id, jobId: job.id } } });
     const classId = row.teachingAttempt?.participant.task.classId;
-    await recordPlatformAudit(tx, request, workspaceReleaseTool, id, { jobId: job.id, requestId, ...(classId ? { classId } : {}) }, classId ? 'teaching_instance' : 'single_instance');
+    await recordPlatformAudit(
+      tx,
+      request,
+      workspaceReleaseTool,
+      id,
+      { jobId: job.id, requestId, ...(classId ? { classId } : {}) },
+      classId ? 'teaching_instance' : 'single_instance',
+    );
     return { requestId, jobId: job.id, status: 'pending_destroy' as const };
   }));
 }

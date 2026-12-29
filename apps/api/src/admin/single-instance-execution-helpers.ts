@@ -10,19 +10,31 @@ import type { PlatformPortMappingService } from './platform-port-mapping.service
 import type { InstanceTypeAvailabilitySnapshot, SystemCloudAccountContext } from './system-config.service';
 
 export type NormalizedInstanceDetail = {
-  systemDiskId?: string; instanceId: string; instanceName: string; hostName: string;
-  privateIp: string | null; publicIp: string | null; status: string | null; tags: Record<string, string>;
+  systemDiskId?: string;
+  instanceId: string;
+  instanceName: string;
+  hostName: string;
+  privateIp: string | null;
+  publicIp: string | null;
+  status: string | null;
+  tags: Record<string, string>;
 };
 
 export type AliyunInstanceDetail = {
-  InstanceId?: string; InstanceName?: string; HostName?: string; Status?: string;
+  InstanceId?: string;
+  InstanceName?: string;
+  HostName?: string;
+  Status?: string;
   Tags?: { Tag?: Array<{ TagKey?: string; TagValue?: string }> };
   VpcAttributes?: { PrivateIpAddress?: { IpAddress?: string[] | string } };
   PublicIpAddress?: { IpAddress?: string[] | string };
 };
 
 export type AliyunDescribeInstancesResponse = {
-  RequestId?: string; TotalCount?: number; PageNumber?: number; PageSize?: number;
+  RequestId?: string;
+  TotalCount?: number;
+  PageNumber?: number;
+  PageSize?: number;
   Instances?: { Instance?: AliyunInstanceDetail[] | AliyunInstanceDetail };
 };
 
@@ -33,7 +45,10 @@ const KNOWN_ALIYUN_TAGS = new Set([
 
 export function normalizeStringArray(value: string[] | string | null | undefined): string[] {
   if (Array.isArray(value)) return value.map((item) => item.trim()).filter(Boolean);
-  if (typeof value === 'string') { const trimmed = value.trim(); return trimmed ? [trimmed] : []; }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
   return [];
 }
 

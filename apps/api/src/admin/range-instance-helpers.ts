@@ -182,8 +182,14 @@ export async function resolveRangeNodeFacts(
     });
     const response = await fetch(`https://ecs.${accountContext.defaultRegion}.aliyuncs.com/?${query}`, { method: 'GET', headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`Aliyun DescribeInstances request failed with status ${response.status}`);
+    type AliyunTagEntry = { TagKey?: string; TagValue?: string };
+    type AliyunInstanceEntry = {
+      InstanceId?: string;
+      Status?: string;
+      Tags?: { Tag?: AliyunTagEntry[] | AliyunTagEntry };
+    };
     const payload = (await response.json()) as {
-      Instances?: { Instance?: Array<{ InstanceId?: string; Status?: string; Tags?: { Tag?: Array<{ TagKey?: string; TagValue?: string }> | { TagKey?: string; TagValue?: string } } }> | { InstanceId?: string; Status?: string; Tags?: { Tag?: Array<{ TagKey?: string; TagValue?: string }> | { TagKey?: string; TagValue?: string } } } };
+      Instances?: { Instance?: AliyunInstanceEntry[] | AliyunInstanceEntry };
     };
     const items = payload.Instances?.Instance;
     const normalized = Array.isArray(items) ? items : items ? [items] : [];
@@ -212,10 +218,23 @@ export async function resolveRangeRuntimeCredentials(
 ): Promise<RangeRuntimeCredentials | null> {
   const hosts = Array.isArray(runtimeScenarioTemplateSpec?.hosts) ? runtimeScenarioTemplateSpec.hosts : [];
   if (hosts.length === 0) return null;
-  const isScenarioHost = (v: unknown): v is { key: string; accountPreset?: { password?: unknown } } =>
-    Boolean(v && typeof v === 'object' && typeof (v as { key?: unknown }).key === 'string' && ((v as { accountPreset?: unknown }).accountPreset === undefined || ((v as { accountPreset?: unknown }).accountPreset !== null && typeof (v as { accountPreset?: unknown }).accountPreset === 'object')));
+  const isScenarioHost = (v: unknown): v is { key: string; accountPreset?: { password?: unknown } } => {
+    if (!v || typeof v !== 'object') return false;
+    const candidate = v as { key?: unknown; accountPreset?: unknown };
+    return (
+      typeof candidate.key === 'string' &&
+      (candidate.accountPreset === undefined ||
+        (candidate.accountPreset !== null && typeof candidate.accountPreset === 'object'))
+    );
+  };
   const pendingHosts = hosts.filter((host) => isScenarioHost(host) && !previous?.[host.key]);
-  const uniqueAssetIds = [...new Set(pendingHosts.map((h) => (h as Record<string, unknown>).platformImageAssetId).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  const uniqueAssetIds = [
+    ...new Set(
+      pendingHosts
+        .map((h) => (h as Record<string, unknown>).platformImageAssetId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ];
   const assetsById = new Map(await Promise.all(uniqueAssetIds.map(async (id) => [id, await getPlatformImageAssetByIdQuery(prisma, id)] as const)));
   const uniqueSnapshotIds = [...new Set([...assetsById.values()].map((a) => a?.sourceSnapshotId).filter((id): id is string => typeof id === 'string' && id.length > 0))];
   const snapshotsById = new Map(
@@ -254,11 +273,19 @@ export async function resolveDraftCompilationMetadata(
   const name = readOptionalString(metadata?.name) ?? readOptionalString(instance.name);
   const slug = readOptionalString(metadata?.slug) ?? readOptionalString(instance.templateSlugSnapshot) ?? readOptionalString(sourceTemplate?.slug);
   const version = readOptionalString(metadata?.version) ?? readOptionalString(instance.templateVersionSnapshot) ?? readOptionalString(sourceTemplate?.version);
-  const modulePathOrRef = readOptionalString(instance.templateModulePathSnapshot) ?? readOptionalString(sourceTemplateVersion?.modulePathOrRef) ?? readOptionalString(sourceTemplate?.modulePathOrRef);
+  const modulePathOrRef =
+    readOptionalString(instance.templateModulePathSnapshot) ??
+    readOptionalString(sourceTemplateVersion?.modulePathOrRef) ??
+    readOptionalString(sourceTemplate?.modulePathOrRef);
   const primaryVpcCidr = readOptionalString(runtimeTopology?.vpcCidr) ?? readOptionalString(compiledProvisionTopology?.vpcCidr);
   const declaredProvider = metadata?.cloudProvider ?? sourceTemplate?.cloudProvider;
   const cloudProvider = declaredProvider === 'alibaba_cloud' || declaredProvider === 'tencent_cloud' || declaredProvider === 'openstack' ? declaredProvider : null;
-  const iacType = metadata?.iacType === 'terraform' || metadata?.iacType === 'opentofu' ? metadata.iacType : sourceTemplate?.iacType === 'terraform' || sourceTemplate?.iacType === 'opentofu' ? sourceTemplate.iacType : null;
+  const iacType =
+    metadata?.iacType === 'terraform' || metadata?.iacType === 'opentofu'
+      ? metadata.iacType
+      : sourceTemplate?.iacType === 'terraform' || sourceTemplate?.iacType === 'opentofu'
+        ? sourceTemplate.iacType
+        : null;
   publicEntryProtocols ??= readPublicEntryProtocols(sourceTemplateVersion?.topologySpec ?? sourceTemplate?.topologySpec);
   const description = readOptionalString(metadata?.description);
   const defaultRegion = readOptionalString(runtimeTopology?.defaultRegion);
@@ -285,19 +312,38 @@ export async function resolveApplyTemplateModulePath(prisma: PrismaService, inst
   return sourceModulePath;
 }
 
+type DraftActor = Pick<
+  SessionUserProfile,
+  'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'
+>;
+
 export type TeachingRangeDraftHost = {
   prisma: PrismaService;
   adminTx: AdminTransactionsService;
   rangeTemplatesService: RangeTemplatesService;
   teachingAccess?: TeachingMaintenanceAccess;
-  assertNewDraftHostImages: (instance: RangeInstanceRecord, graph: Record<string, unknown>, actor: Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>) => Promise<void>;
-  previewDraft: (id: string, input: { expectedDraftRevision: number }, actor: Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>, teaching: TeachingMaintenanceTarget) => Promise<{ previewToken: string }>;
-  applyDraft: (id: string, input: { expectedDraftRevision: number; previewToken: string }, actor: Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>, teaching: TeachingMaintenanceTarget) => Promise<{ id: string }>;
+  assertNewDraftHostImages: (
+    instance: RangeInstanceRecord,
+    graph: Record<string, unknown>,
+    actor: DraftActor,
+  ) => Promise<void>;
+  previewDraft: (
+    id: string,
+    input: { expectedDraftRevision: number },
+    actor: DraftActor,
+    teaching: TeachingMaintenanceTarget,
+  ) => Promise<{ previewToken: string }>;
+  applyDraft: (
+    id: string,
+    input: { expectedDraftRevision: number; previewToken: string },
+    actor: DraftActor,
+    teaching: TeachingMaintenanceTarget,
+  ) => Promise<{ id: string }>;
 };
 
 export async function executeTeachingRangeDraft(
   host: TeachingRangeDraftHost,
-  actor: Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>,
+  actor: DraftActor,
   workspaceId: string | undefined,
   id: string,
   action: 'read' | 'save' | 'discard' | 'preview' | 'apply' | 'copy' | 'sync',
@@ -306,10 +352,22 @@ export async function executeTeachingRangeDraft(
   if (!host.teachingAccess) throw new ForbiddenException('教学拓扑权限暂不可核验。');
   const { source, scope } = await host.teachingAccess.check(actor.id, workspaceId, id, 'range', 'teaching.instance.topology_write');
   return runInCloudWorkspace(
-    { cloudWorkspaceId: scope.workspaceId, provider: source.provider, accountUid: source.cloudAccountUid, cloudAccountContextId: source.cloudAccountContextId, actorUserId: actor.id },
+    {
+      cloudWorkspaceId: scope.workspaceId,
+      provider: source.provider,
+      accountUid: source.cloudAccountUid,
+      cloudAccountContextId: source.cloudAccountContextId,
+      actorUserId: actor.id,
+    },
     async () => {
       const instance = (await host.prisma.rangeInstance.findUnique({ where: { id } })) as unknown as RangeInstanceRecord | null;
-      if (!instance?.runtimeTopologyGraph || instance.status !== 'running' || instance.ownerUserId !== scope.learnerId || instance.teachingAttemptId !== scope.attemptId || instance.teachingPaperItemId !== scope.paperItemId) {
+      if (
+        !instance?.runtimeTopologyGraph ||
+        instance.status !== 'running' ||
+        instance.ownerUserId !== scope.learnerId ||
+        instance.teachingAttemptId !== scope.attemptId ||
+        instance.teachingPaperItemId !== scope.paperItemId
+      ) {
         throw new ConflictException('教学编排已变化。');
       }
       const verifyTeaching = host.teachingAccess!.guard(actor.id, id, 'teaching.instance.topology_write', scope);
@@ -318,7 +376,14 @@ export async function executeTeachingRangeDraft(
       const originalImages = new Map('nodes' in source ? source.nodes.flatMap((node) => (node.imageSource ? [[node.key, node.imageSource.assetId] as const] : [])) : []);
       const allowedSources = new Set(
         (Array.isArray(runtime.nodes) ? runtime.nodes : [])
-          .filter((node) => node.kind === 'ecs' && originalImages.get(node.id) === node.platformImageAssetId && node.platformImageAssetId && Array.isArray(node.nics) && node.nics.length === 1)
+          .filter(
+            (node) =>
+              node.kind === 'ecs' &&
+              originalImages.get(node.id) === node.platformImageAssetId &&
+              node.platformImageAssetId &&
+              Array.isArray(node.nics) &&
+              node.nics.length === 1,
+          )
           .map((node) => String(node.id)),
       );
       const view = (graph: Record<string, unknown>, draftRevision: number, hasDraft: boolean) => ({
@@ -335,7 +400,13 @@ export async function executeTeachingRangeDraft(
         return { ...view(draft ?? runtime, revision, Boolean(draft)), templateRevision: template?.ownerUserId === actor.id ? template.revision : null };
       }
       if (body.expectedDraftRevision !== revision) throw new ConflictException('草稿已有新版，请重新读取。');
-      const metadata = await resolveDraftCompilationMetadata(host.prisma, instance, readPublicEntryProtocols(instance.draftTopologySpec ?? (instance.runtimeCompiledProvisionSpec?.topology as Record<string, unknown>)));
+      const metadata = await resolveDraftCompilationMetadata(
+        host.prisma,
+        instance,
+        readPublicEntryProtocols(
+          instance.draftTopologySpec ?? (instance.runtimeCompiledProvisionSpec?.topology as Record<string, unknown>),
+        ),
+      );
       if (draft) {
         const allowed = teachingGraphDraft(runtime, teachingGraphFields(draft, runtime), allowedSources);
         const compiled = compileTemplateTopology(allowed as ScenarioGraphDraft, metadata, await resolveTemplateImageOsHints(host.prisma, allowed, runtime));
@@ -398,10 +469,22 @@ export async function executeTeachingRangeDraft(
         const topologySpec = version.topologySpec as RangeTemplateTopologySpec;
         const material = compileTemplateTopology(
           graph as ScenarioGraphDraft,
-          { ...metadata, name: template.name, slug: template.slug, version: template.version, description: typeof originalMetadata?.description === 'string' ? originalMetadata.description : '', primaryVpcCidr: topologySpec.vpcCidr, publicEntryProtocols: topologySpec.publicEntry.protocols },
+          {
+            ...metadata,
+            name: template.name,
+            slug: template.slug,
+            version: template.version,
+            description: typeof originalMetadata?.description === 'string' ? originalMetadata.description : '',
+            primaryVpcCidr: topologySpec.vpcCidr,
+            publicEntryProtocols: topologySpec.publicEntry.protocols,
+          },
           await resolveTemplateImageOsHints(host.prisma, graph, original),
         );
-        const topology = await host.rangeTemplatesService.prepareTopologySave(template.id, { ...material, expectedRevision: template.revision, topologySpec: material.topologySpec as RangeTemplateTopologySpec }, actor);
+        const topology = await host.rangeTemplatesService.prepareTopologySave(
+          template.id,
+          { ...material, expectedRevision: template.revision, topologySpec: material.topologySpec as RangeTemplateTopologySpec },
+          actor,
+        );
         const saved = await host.adminTx.syncRangeInstanceDraftToTemplate({
           rangeInstanceId: id,
           expectedDraftRevision: revision,

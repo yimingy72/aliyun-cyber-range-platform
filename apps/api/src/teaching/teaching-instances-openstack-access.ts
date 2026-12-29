@@ -33,7 +33,11 @@ export type TeachingOpenStackAccessDeps = {
   containerProxyAuth?: ContainerProxyAuthService;
   vncProxyAuth?: VncProxyAuthService;
   portMappings?: PlatformPortMappingService;
-  resolveContainerLease?: (request: Request, instanceId: string, nodeKey?: string) => Promise<{ workspaceId: string; lease: PersistedContainerHostLease; row: TeachingInstanceRow; effectiveDeadline: number }>;
+  resolveContainerLease?: (
+    request: Request,
+    instanceId: string,
+    nodeKey?: string,
+  ) => Promise<{ workspaceId: string; lease: PersistedContainerHostLease; row: TeachingInstanceRow; effectiveDeadline: number }>;
   resolveVisibleRangeNodeKeys?: (row: TeachingInstanceRow) => Promise<Set<string> | null>;
 };
 
@@ -44,7 +48,9 @@ async function assertActiveLearnerParticipationAndDeadline(db: PrismaService, us
     const snapshot = (await readLearnerParticipation(db, [userId], new Date(now))).get(userId);
     const task = row.teachingAttempt?.participant?.task;
     const matched = task ? snapshot?.enrollmentForClass(task.classId) : undefined;
-    const fallback = snapshot?.enrollments.find((e) => e.class.cloudWorkspaceId === row.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt.getTime() > now) ?? snapshot?.current;
+    const fallback =
+      snapshot?.enrollments.find((e) => e.class.cloudWorkspaceId === row.cloudWorkspaceId && e.class.expiresAt && e.class.expiresAt.getTime() > now) ??
+      snapshot?.current;
     const enrollment = task?.kind === 'practice' ? matched : matched ?? fallback;
     if (task?.kind === 'practice' && snapshot && !snapshot.issue && !matched) {
       throw new ForbiddenException('当前账号不在该练习所属班级内。');
@@ -54,7 +60,12 @@ async function assertActiveLearnerParticipationAndDeadline(db: PrismaService, us
     }
     enrolledClassExpiresAt = enrollment.class.expiresAt;
   }
-  if (row.teachingAttempt && (row.teachingAttempt.state !== 'in_progress' || row.teachingAttempt.environmentCloseRequestedAt !== null || row.teachingAttempt.participant?.revokedAt !== null)) {
+  if (
+    row.teachingAttempt &&
+    (row.teachingAttempt.state !== 'in_progress' ||
+      row.teachingAttempt.environmentCloseRequestedAt !== null ||
+      row.teachingAttempt.participant?.revokedAt !== null)
+  ) {
     throw new ForbiddenException('当前作答已结束或无有效访问资格。');
   }
   const deadline = restartBefore(row, enrolledClassExpiresAt);
@@ -70,7 +81,8 @@ async function validateOwnedRunningOpenStackRow(
   options: { missingError: 'not_found' | 'forbidden'; unsupportedMessage: string; expectedMode?: 'single' | 'range'; checkSinglePower?: boolean },
 ): Promise<{ row: TeachingInstanceRow; effectiveDeadline: number }> {
   const actorId = request.adminUser.id;
-  const requestedWorkspace = typeof request.headers['x-cloud-workspace-id'] === 'string' && request.headers['x-cloud-workspace-id'].trim() ? request.headers['x-cloud-workspace-id'].trim() : undefined;
+  const rawWorkspaceHeader = request.headers['x-cloud-workspace-id'];
+  const requestedWorkspace = typeof rawWorkspaceHeader === 'string' && rawWorkspaceHeader.trim() ? rawWorkspaceHeader.trim() : undefined;
   const row = typeof db.rangeInstance?.findUnique === 'function'
     ? await db.rangeInstance.findUnique({ where: { id: trimmedId }, select: TEACHING_INSTANCE_SELECT })
     : null;
@@ -146,7 +158,9 @@ export async function resolveVisibleTeachingRangeNodeKeysOp(db: PrismaService, r
   );
   const questions = attempt?.paperSnapshot?.questions ?? attempt?.participant?.task?.questions;
   if (!Array.isArray(questions)) return null;
-  const question = questions.find((q): q is Prisma.JsonObject => Boolean(q && typeof q === 'object' && !Array.isArray(q) && (q as Prisma.JsonObject).id === row.teachingPaperItemId));
+  const question = questions.find(
+    (q): q is Prisma.JsonObject => Boolean(q && typeof q === 'object' && !Array.isArray(q) && (q as Prisma.JsonObject).id === row.teachingPaperItemId),
+  );
   if (!question || !Array.isArray(question.visibleNodes)) return null;
   return new Set(
     question.visibleNodes
@@ -178,7 +192,13 @@ async function openLearnerOpenStackVncForRow(
   const cloudAccountContextId = typeof source.cloudAccountContextId === 'string' ? source.cloudAccountContextId : '';
   const cloudAccountUid = typeof source.cloudAccountUid === 'string' ? source.cloudAccountUid : '';
   if (!cloudAccountContextId || !cloudAccountUid) throw new ConflictException('实例缺少已冻结的 OpenStack 云账号上下文。');
-  const scope: CloudWorkspaceScope = { cloudWorkspaceId: row.cloudWorkspaceId, provider: 'openstack', accountUid: cloudAccountUid, cloudAccountContextId, actorUserId: request.adminUser.id };
+  const scope: CloudWorkspaceScope = {
+    cloudWorkspaceId: row.cloudWorkspaceId,
+    provider: 'openstack',
+    accountUid: cloudAccountUid,
+    cloudAccountContextId,
+    actorUserId: request.adminUser.id,
+  };
   const webTerminalUrl = await runInCloudWorkspace(scope, () =>
     deps.nodeActions.openVerifiedClassVnc({
       instanceId: row.id, workspaceId: row.cloudWorkspaceId, ownerUserId: row.ownerUserId!,
@@ -295,7 +315,12 @@ export async function learnerIssueContainerProxySessionOp(
     `Path=${proxyPath}`, `Max-Age=${issued.ttlSeconds}`, ...(primaryProto !== 'http' ? ['Secure'] : []),
   ].join('; ');
   const existingCookie = typeof response.getHeader === 'function' ? response.getHeader('Set-Cookie') : undefined;
-  response.setHeader('Set-Cookie', Array.isArray(existingCookie) ? [...existingCookie, cookieValue] : typeof existingCookie === 'string' && existingCookie ? [existingCookie, cookieValue] : cookieValue);
+  const nextCookies = Array.isArray(existingCookie)
+    ? [...existingCookie, cookieValue]
+    : typeof existingCookie === 'string' && existingCookie
+      ? [existingCookie, cookieValue]
+      : cookieValue;
+  response.setHeader('Set-Cookie', nextCookies);
   return { ok: true, instanceId: lease.instanceId, ...(resolvedNodeKey ? { nodeKey: resolvedNodeKey } : {}), proxyPath: `${proxyPath}/`, expiresAt: issued.expiresAt };
 }
 
@@ -311,7 +336,9 @@ export async function learnerIssueContainerExecTokenOp(
     : resolveOwnedRunningOpenStackContainerLeaseOp(deps, request, instanceId, body?.nodeKey));
   const deployment = deps.containerPool
     ? deps.containerPool.getSingleDeployment(lease.instanceId) ??
-      (body?.nodeKey ? deps.containerPool.listRangeDeployments(lease.instanceId).find((d) => d.nodeKey === body.nodeKey) : deps.containerPool.listRangeDeployments(lease.instanceId)[0])
+      (body?.nodeKey
+        ? deps.containerPool.listRangeDeployments(lease.instanceId).find((d) => d.nodeKey === body.nodeKey)
+        : deps.containerPool.listRangeDeployments(lease.instanceId)[0])
     : undefined;
   let containerId = deployment?.containerId ?? (typeof lease.deploymentDetails.containerId === 'string' ? lease.deploymentDetails.containerId : '');
   const detailList = Array.isArray(lease.deploymentDetails.deployments) ? (lease.deploymentDetails.deployments as Array<Record<string, unknown>>)
@@ -380,7 +407,13 @@ export async function projectLearnerRangeNodesOp(
     let facts: Awaited<ReturnType<RangeInstanceNodeActionsService['readTeachingRangeNodes']>>['facts'] | undefined;
     if (mayRead && vmNodeKeys.length > 0) {
       facts = await runInCloudWorkspace(
-        { cloudWorkspaceId: eligibility.workspaceId, cloudAccountContextId: source.cloudAccountContextId, provider: source.provider, accountUid: source.cloudAccountUid, actorUserId: eligibility.userId },
+        {
+          cloudWorkspaceId: eligibility.workspaceId,
+          cloudAccountContextId: source.cloudAccountContextId,
+          provider: source.provider,
+          accountUid: source.cloudAccountUid,
+          actorUserId: eligibility.userId,
+        },
         () => deps.nodeActions.readTeachingRangeNodes(row as unknown as RangeInstanceRecord, vmNodeKeys),
       ).then((result) => result.facts, () => undefined);
       await runInSystemCloudWorkspaceScope(() => deps.db.$transaction(async (tx) => {
@@ -407,7 +440,9 @@ export async function projectLearnerRangeNodesOp(
       const [graphRow, leases] = await Promise.all([
         runInSystemCloudWorkspaceScope(() => deps.db.rangeInstance.findUnique({ where: { id: row.id }, select: { runtimeTopologyGraph: true } }).catch(() => null)),
         deps.containerPersistence
-          ? runInSystemCloudWorkspaceScope(() => deps.containerPersistence!.listLeases(row.cloudWorkspaceId, { ownerUserId: eligibility.userId }).catch(() => [] as PersistedContainerHostLease[]))
+          ? runInSystemCloudWorkspaceScope(() =>
+              deps.containerPersistence!.listLeases(row.cloudWorkspaceId, { ownerUserId: eligibility.userId }).catch(() => [] as PersistedContainerHostLease[]),
+            )
           : Promise.resolve([] as PersistedContainerHostLease[]),
       ]);
       const graphNodes = Array.isArray(jsonMap(graphRow?.runtimeTopologyGraph ?? undefined).nodes)
@@ -417,7 +452,10 @@ export async function projectLearnerRangeNodesOp(
       openStackRangeLease = instanceLeases[0];
       for (const lease of instanceLeases) {
         const details = jsonMap(lease.deploymentDetails as Prisma.JsonValue);
-        if (typeof details.nodeKey === 'string') { containerNodeKeys.add(details.nodeKey); containerLeaseByNode.set(details.nodeKey, lease); }
+        if (typeof details.nodeKey === 'string') {
+          containerNodeKeys.add(details.nodeKey);
+          containerLeaseByNode.set(details.nodeKey, lease);
+        }
         for (const listKey of ['deployments', 'containers'] as const) {
           const detailItems = details[listKey];
           if (!Array.isArray(detailItems)) continue;
@@ -443,7 +481,10 @@ export async function projectLearnerRangeNodesOp(
         filteredNodeMappingsByKey.set(node.key, matched);
         for (const entry of matched) {
           const dedupKey = `${entry.nodeKey ?? ''}:${entry.publicHost}:${entry.publicPort}:${entry.targetPort}:${entry.protocol}`;
-          if (!seenVisibleMappings.has(dedupKey)) { seenVisibleMappings.add(dedupKey); visibleRowPortMappings.push(entry); }
+          if (!seenVisibleMappings.has(dedupKey)) {
+            seenVisibleMappings.add(dedupKey);
+            visibleRowPortMappings.push(entry);
+          }
         }
       }
     }

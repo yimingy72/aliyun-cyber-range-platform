@@ -33,18 +33,39 @@ export type OpenStackGlanceHardwarePropertiesPatch = {
   hw_qemu_guest_agent?: (typeof OPENSTACK_QEMU_GUEST_AGENT_VALUES)[number] | null;
 };
 export type OpenStackNonNullHardwarePropertiesInput = {
-  compatibilityPreset?: OpenStackCompatibilityPreset; osType?: string; hwDiskBus?: string;
-  hwVifModel?: string; hwMachineType?: string; hwVideoModel?: string; hwQemuGuestAgent?: string;
+  compatibilityPreset?: OpenStackCompatibilityPreset;
+  osType?: string;
+  hwDiskBus?: string;
+  hwVifModel?: string;
+  hwMachineType?: string;
+  hwVideoModel?: string;
+  hwQemuGuestAgent?: string;
 };
+
 export type OpenStackHardwarePropertiesInput = {
-  compatibilityPreset?: OpenStackCompatibilityPreset; osType?: string; hwDiskBus?: string | null;
-  hwVifModel?: string | null; hwMachineType?: string | null; hwVideoModel?: string | null; hwQemuGuestAgent?: string | null;
+  compatibilityPreset?: OpenStackCompatibilityPreset;
+  osType?: string;
+  hwDiskBus?: string | null;
+  hwVifModel?: string | null;
+  hwMachineType?: string | null;
+  hwVideoModel?: string | null;
+  hwQemuGuestAgent?: string | null;
 };
+
 export type OpenStackImageClientContext = {
-  accessKeyId: string; accessKeySecret: string; regionId?: string; defaultRegion?: string;
-  accountUid?: string | null; providerConfig?: OpenStackProviderConfig | null;
+  accessKeyId: string;
+  accessKeySecret: string;
+  regionId?: string;
+  defaultRegion?: string;
+  accountUid?: string | null;
+  providerConfig?: OpenStackProviderConfig | null;
 };
-export type OpenStackBlockDeviceMappingInfo = { snapshotIds: string[]; bootVolumeSizeGiB: number | null; maxVolumeSizeGiB: number | null };
+
+export type OpenStackBlockDeviceMappingInfo = {
+  snapshotIds: string[];
+  bootVolumeSizeGiB: number | null;
+  maxVolumeSizeGiB: number | null;
+};
 
 export const LEGACY_OS_GLANCE_PROPERTIES: Readonly<Pick<OpenStackGlanceHardwareProperties, 'hw_disk_bus' | 'hw_vif_model' | 'hw_machine_type' | 'hw_video_model'>> = {
   hw_disk_bus: 'ide', hw_vif_model: 'e1000', hw_machine_type: 'pc', hw_video_model: 'vga',
@@ -155,7 +176,11 @@ function parseRawBdmEntries(raw: unknown): Array<Record<string, unknown>> {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return [];
-    try { value = JSON.parse(trimmed); } catch { return []; }
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
   }
   if (Array.isArray(value)) return value.filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object' && !Array.isArray(e)));
   return value && typeof value === 'object' ? [value as Record<string, unknown>] : [];

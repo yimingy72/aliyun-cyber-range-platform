@@ -14,7 +14,11 @@ import type {
 } from './admin-record.types';
 
 export type TemplateAuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'isPlatformManager' | 'rbacMode' | 'permissions'>;
-export type EcsImageSelection = { regionId: string; platformImageAssetId: string; imageId: string };
+export type EcsImageSelection = {
+  regionId: string;
+  platformImageAssetId: string;
+  imageId: string;
+};
 export type TemplateEcsImageValidationInput = {
   topologyGraph?: Record<string, unknown>;
   topologySpec?: RangeTemplateTopologySpec | null;
@@ -154,7 +158,12 @@ export function assertCompiledEcsImageSelections(
     if (!expected) return;
     const record = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
     const imageStrategy = record?.imageStrategy && typeof record.imageStrategy === 'object' ? (record.imageStrategy as Record<string, unknown>) : null;
-    if (!record || record.platformImageAssetId !== expected.platformImageAssetId || record.imageId !== expected.imageId || (imageStrategy && imageStrategy.imageId !== expected.imageId)) {
+    if (
+      !record ||
+      record.platformImageAssetId !== expected.platformImageAssetId ||
+      record.imageId !== expected.imageId ||
+      (imageStrategy && imageStrategy.imageId !== expected.imageId)
+    ) {
       throw new BadRequestException(`${hostKey} 的编译镜像配置与所选镜像不一致`);
     }
   };
@@ -208,7 +217,11 @@ function collectSpecTopologyKeys(spec: Record<string, unknown>, prefix: string, 
 function validateCompiledProvisionSpec(compiledProvisionSpec: Record<string, unknown>, scenarioTemplateSpec?: Record<string, unknown> | null): void {
   const { topology, zoneKeys, hostKeys, containerKeys } = collectSpecTopologyKeys(compiledProvisionSpec, 'compiledProvisionSpec', 'Compiled provision', false);
   const collectKeySet = (arr: unknown, name: string) =>
-    new Set(readJsonArray(arr, `compiledProvisionSpec.${name}`).map((v) => readRequiredString(readJsonObject(v, `compiledProvisionSpec.${name}[]`).key, `compiledProvisionSpec.${name}[].key`)));
+    new Set(
+      readJsonArray(arr, `compiledProvisionSpec.${name}`).map((v) =>
+        readRequiredString(readJsonObject(v, `compiledProvisionSpec.${name}[]`).key, `compiledProvisionSpec.${name}[].key`),
+      ),
+    );
   const natGatewayKeys = collectKeySet(compiledProvisionSpec.natGateways, 'natGateways');
   const eipKeys = collectKeySet(compiledProvisionSpec.eips, 'eips');
   for (const raw of readJsonArray(compiledProvisionSpec.snatEntries, 'compiledProvisionSpec.snatEntries')) {
@@ -250,10 +263,16 @@ function validateCompiledResourceCoverage(compiledSpec: RangeTemplateCompiledSpe
   const natById = new Map<string, Record<string, unknown>>();
   const eipById = new Map<string, Record<string, unknown>>();
   for (const r of compiledSpec.resources) {
-    if (r.type === 'switch') { const z = readNonEmptyString(r.config?.zoneKey); if (z) switchesByZone.set(z, r.config); }
-    else if (r.type === 'host') hostsById.set(r.id, r.config);
-    else if (r.type === 'nat_gateway') natById.set(r.id, r.config);
-    else if (r.type === 'eip') eipById.set(r.id, r.config);
+    if (r.type === 'switch') {
+      const z = readNonEmptyString(r.config?.zoneKey);
+      if (z) switchesByZone.set(z, r.config);
+    } else if (r.type === 'host') {
+      hostsById.set(r.id, r.config);
+    } else if (r.type === 'nat_gateway') {
+      natById.set(r.id, r.config);
+    } else if (r.type === 'eip') {
+      eipById.set(r.id, r.config);
+    }
   }
   const checkField = (actual: string, expected: string, missingMsg: string, mismatchMsg: string) => {
     if (!actual) issues.push(missingMsg);
@@ -265,37 +284,105 @@ function validateCompiledResourceCoverage(compiledSpec: RangeTemplateCompiledSpe
   };
   for (const zone of topologySpec.networkZones) {
     const cfg = switchesByZone.get(zone.key);
-    if (!cfg) { issues.push(`Missing switch resource for network zone: ${zone.key}`); continue; }
-    checkField(readNonEmptyString(cfg.cidr), zone.cidr, `Compiled switch resource is missing cidr for zone ${zone.key}`, `Compiled switch resource cidr mismatch for zone ${zone.key}`);
+    if (!cfg) {
+      issues.push(`Missing switch resource for network zone: ${zone.key}`);
+      continue;
+    }
+    checkField(
+      readNonEmptyString(cfg.cidr),
+      zone.cidr,
+      `Compiled switch resource is missing cidr for zone ${zone.key}`,
+      `Compiled switch resource cidr mismatch for zone ${zone.key}`,
+    );
   }
   for (const host of topologySpec.hosts) {
     const cfg = hostsById.get(host.key);
-    if (!cfg) { issues.push(`Missing host resource for topology host: ${host.key}`); continue; }
-    checkField(readNonEmptyString(cfg.zoneKey), host.zoneKey, `Compiled host resource is missing zoneKey for host ${host.key}`, `Compiled host resource zoneKey mismatch for host ${host.key}`);
-    checkField(readNonEmptyString(cfg.role), host.role, `Compiled host resource is missing role for host ${host.key}`, `Compiled host resource role mismatch for host ${host.key}`);
-    checkField(readNonEmptyString(cfg.privateIp), host.privateIp, `Compiled host resource is missing privateIp for host ${host.key}`, `Compiled host resource privateIp mismatch for host ${host.key}`);
+    if (!cfg) {
+      issues.push(`Missing host resource for topology host: ${host.key}`);
+      continue;
+    }
+    checkField(
+      readNonEmptyString(cfg.zoneKey),
+      host.zoneKey,
+      `Compiled host resource is missing zoneKey for host ${host.key}`,
+      `Compiled host resource zoneKey mismatch for host ${host.key}`,
+    );
+    checkField(
+      readNonEmptyString(cfg.role),
+      host.role,
+      `Compiled host resource is missing role for host ${host.key}`,
+      `Compiled host resource role mismatch for host ${host.key}`,
+    );
+    checkField(
+      readNonEmptyString(cfg.privateIp),
+      host.privateIp,
+      `Compiled host resource is missing privateIp for host ${host.key}`,
+      `Compiled host resource privateIp mismatch for host ${host.key}`,
+    );
     if ((cfg.exposePublic === true) !== (host.exposePublic ?? (host.key === topologySpec.publicEntry.hostKey))) {
       issues.push(`Compiled host resource public access mismatch for host ${host.key}`);
     }
   }
   for (const r of compiledSpec.resources) {
     const c = r.config;
-    if (r.type === 'nat_gateway') checkRef(readNonEmptyString(c?.zoneKey), zoneKeys, `Compiled nat gateway is missing zoneKey: ${r.id}`, `Compiled nat gateway references unknown network zone: ${readNonEmptyString(c?.zoneKey)}`);
-    else if (r.type === 'acl') checkRef(readNonEmptyString(c?.zoneKey), zoneKeys, `Compiled ACL is missing zoneKey: ${r.id}`, `Compiled ACL references unknown network zone: ${readNonEmptyString(c?.zoneKey)}`);
-    else if (r.type === 'security_group_rule') checkRef(readNonEmptyString(c?.targetHostKey), hostKeys, `Compiled security group rule is missing targetHostKey: ${r.id}`, `Compiled security group rule references unknown host target: ${readNonEmptyString(c?.targetHostKey)}`);
-    else if (r.type === 'eip') {
-      const t = readNonEmptyString(c?.bindTargetType), k = readNonEmptyString(c?.bindTargetKey);
+    if (r.type === 'nat_gateway') {
+      const zoneKey = readNonEmptyString(c?.zoneKey);
+      checkRef(zoneKey, zoneKeys, `Compiled nat gateway is missing zoneKey: ${r.id}`, `Compiled nat gateway references unknown network zone: ${zoneKey}`);
+    } else if (r.type === 'acl') {
+      const zoneKey = readNonEmptyString(c?.zoneKey);
+      checkRef(zoneKey, zoneKeys, `Compiled ACL is missing zoneKey: ${r.id}`, `Compiled ACL references unknown network zone: ${zoneKey}`);
+    } else if (r.type === 'security_group_rule') {
+      const targetHostKey = readNonEmptyString(c?.targetHostKey);
+      checkRef(
+        targetHostKey,
+        hostKeys,
+        `Compiled security group rule is missing targetHostKey: ${r.id}`,
+        `Compiled security group rule references unknown host target: ${targetHostKey}`,
+      );
+    } else if (r.type === 'eip') {
+      const t = readNonEmptyString(c?.bindTargetType);
+      const k = readNonEmptyString(c?.bindTargetKey);
       if (!t) issues.push(`Compiled EIP is missing bindTargetType: ${r.id}`);
       if (!k) issues.push(`Compiled EIP is missing bindTargetKey: ${r.id}`);
       else if (t === 'host' && !hostKeys.has(k)) issues.push(`Compiled EIP references unknown host target: ${k}`);
       else if (t === 'nat_gateway' && !natById.has(k)) issues.push(`Compiled EIP references unknown nat gateway target: ${k}`);
     } else if (r.type === 'snat_entry') {
-      checkRef(readNonEmptyString(c?.natGatewayKey), natById, `Compiled SNAT entry is missing natGatewayKey: ${r.id}`, `Compiled SNAT entry references unknown nat gateway target: ${readNonEmptyString(c?.natGatewayKey)}`);
-      checkRef(readNonEmptyString(c?.sourceZoneKey), zoneKeys, `Compiled SNAT entry is missing sourceZoneKey: ${r.id}`, `Compiled SNAT entry references unknown source network zone: ${readNonEmptyString(c?.sourceZoneKey)}`);
-      checkRef(readNonEmptyString(c?.eipKey), eipById, `Compiled SNAT entry is missing eipKey: ${r.id}`, `Compiled SNAT entry references unknown EIP target: ${readNonEmptyString(c?.eipKey)}`);
+      const natGatewayKey = readNonEmptyString(c?.natGatewayKey);
+      const sourceZoneKey = readNonEmptyString(c?.sourceZoneKey);
+      const eipKey = readNonEmptyString(c?.eipKey);
+      checkRef(
+        natGatewayKey,
+        natById,
+        `Compiled SNAT entry is missing natGatewayKey: ${r.id}`,
+        `Compiled SNAT entry references unknown nat gateway target: ${natGatewayKey}`,
+      );
+      checkRef(
+        sourceZoneKey,
+        zoneKeys,
+        `Compiled SNAT entry is missing sourceZoneKey: ${r.id}`,
+        `Compiled SNAT entry references unknown source network zone: ${sourceZoneKey}`,
+      );
+      checkRef(
+        eipKey,
+        eipById,
+        `Compiled SNAT entry is missing eipKey: ${r.id}`,
+        `Compiled SNAT entry references unknown EIP target: ${eipKey}`,
+      );
     } else if (r.type === 'dnat_entry') {
-      checkRef(readNonEmptyString(c?.natGatewayKey), natById, `Compiled DNAT entry is missing natGatewayKey: ${r.id}`, `Compiled DNAT entry references unknown nat gateway target: ${readNonEmptyString(c?.natGatewayKey)}`);
-      checkRef(readNonEmptyString(c?.eipKey), eipById, `Compiled DNAT entry is missing eipKey: ${r.id}`, `Compiled DNAT entry references unknown EIP target: ${readNonEmptyString(c?.eipKey)}`);
+      const natGatewayKey = readNonEmptyString(c?.natGatewayKey);
+      const eipKey = readNonEmptyString(c?.eipKey);
+      checkRef(
+        natGatewayKey,
+        natById,
+        `Compiled DNAT entry is missing natGatewayKey: ${r.id}`,
+        `Compiled DNAT entry references unknown nat gateway target: ${natGatewayKey}`,
+      );
+      checkRef(
+        eipKey,
+        eipById,
+        `Compiled DNAT entry is missing eipKey: ${r.id}`,
+        `Compiled DNAT entry references unknown EIP target: ${eipKey}`,
+      );
       const bh = readNonEmptyString(c?.backendHostKey);
       if (!bh) issues.push(`Compiled DNAT entry is missing backendHostKey: ${r.id}`);
       else if (!hostKeys.has(bh) && !containerKeys.has(bh)) issues.push(`Compiled DNAT entry references unknown backend host target: ${bh}`);
@@ -344,7 +431,13 @@ export function toPublicTemplateView(
     cloudProvider: template.cloudProvider,
     iacType: template.iacType,
     visibility: template.visibility,
-    ...(currentUser ? { canManage: template.ownerUserId === currentUser.id && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')) } : {}),
+    ...(currentUser
+      ? {
+          canManage:
+            template.ownerUserId === currentUser.id &&
+            (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')),
+        }
+      : {}),
     status: template.visibility === 'platform' && Boolean(template.currentPublishedVersionId) ? ('published' as const) : ('private' as const),
     revision: template.revision,
     topologySpec: topology?.topologySpec ?? (topologyOverride ? undefined : template.topologySpec),
@@ -376,7 +469,13 @@ export function toRangeTemplateListItem(template: RangeTemplateDirectoryRecord, 
     cloudProvider: template.cloudProvider,
     iacType: template.iacType,
     visibility: template.visibility,
-    ...(currentUser ? { canManage: template.ownerUserId === currentUser.id && (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')) } : {}),
+    ...(currentUser
+      ? {
+          canManage:
+            template.ownerUserId === currentUser.id &&
+            (currentUser.rbacMode !== 'enforce' || currentUser.permissions?.includes('range.template.write')),
+        }
+      : {}),
     status: externallyPublished ? ('published' as const) : ('private' as const),
     revision: template.revision,
     createdAt: template.createdAt,
