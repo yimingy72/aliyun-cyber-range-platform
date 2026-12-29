@@ -1,5 +1,5 @@
 import { resourceListFilter, type ResourceListFilterInput } from './resource-list-filter';
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { preserveOmittedHostPasswords } from './topology-secret-preservation';
 import { resolveTemplateImageOsHints } from './template-image-os-hints';
@@ -7,20 +7,27 @@ import { portableRangeTemplateGraph } from './range-template-portable-graph';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { isDeepStrictEqual } from 'node:util';
 import { compileTemplateTopology, type ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime/compiled';
+import {
+  getPlatformImageAssetByIdQuery,
+  getRangeTemplateByIdQuery,
+  listRangeTemplateDirectoryQuery,
+} from '../database/admin-queries';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
 
 import {
-  ADMIN_REPOSITORY,
-  AdminRepository,
   CreateRangeTemplateInput,
+  PlatformImageAssetRecord,
   RangeTemplateCompiledSpec,
+  RangeTemplateRecord,
   SaveRangeTemplateTopologyInput,
   TemplateRevisionConflictError,
   RangeTemplateVersionRecord,
   type RangeTemplateDirectoryRecord,
   RangeTemplateTopologySpec,
   UpdateRangeTemplateMetadataInput,
-} from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+} from './admin-record.types';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames } from './creator-display';
 import { SystemConfigService } from './system-config.service';
 import {
@@ -29,7 +36,7 @@ import {
   resolveOpenStackVpcCidrs,
 } from '../provisioning/alibaba-cloud-vpc-cidrs';
 
-type ExistingRangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
+type ExistingRangeTemplate = RangeTemplateRecord;
 type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'isPlatformManager' | 'rbacMode' | 'permissions'>;
 type RangeTemplateView = 'platform' | 'mine';
 type EcsImageSelection = {
@@ -55,26 +62,29 @@ type CreateRangeTemplateRequest = TemplateTopologyPayload & {
 
 const INTERNAL_TEMPLATE_VERSION = 'v1';
 const INTERNAL_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/alicloud-enterprise-range';
-const TENCENT_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/tencentcloud-enterprise-range';
 const OPENSTACK_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/openstack-enterprise-range';
 
 function resolveTemplateModulePath(cloudProvider: string): string {
-  if (cloudProvider === 'tencent_cloud') return TENCENT_TEMPLATE_MODULE_PATH;
   if (cloudProvider === 'openstack') return OPENSTACK_TEMPLATE_MODULE_PATH;
   return INTERNAL_TEMPLATE_MODULE_PATH;
 }
 
 @Injectable()
 export class RangeTemplatesService {
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     @Optional() private readonly systemConfigService?: SystemConfigService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async list(currentUser?: AuthenticatedUser, viewText?: string, filterInput: ResourceListFilterInput = {}) {
     const filter = resourceListFilter(filterInput, currentUser?.id);
     if (!currentUser) {
-      const templates = await this.adminRepository.listRangeTemplateDirectory(filter);
+      const templates = await listRangeTemplateDirectoryQuery(this.prisma, filter);
       return this.withCreatorUsernames(templates.map((template) => toRangeTemplateListItem(template)));
     }
 
@@ -83,7 +93,7 @@ export class RangeTemplatesService {
     if (!filter.creatorUserId && view === 'mine' && !canReadOwn) {
       throw new ForbiddenException('当前账号没有查看私有拓扑的权限。');
     }
-    const visibleTemplates = await this.adminRepository.listRangeTemplateDirectory({ ...filter,
+    const visibleTemplates = await listRangeTemplateDirectoryQuery(this.prisma, { ...filter,
       published: Boolean(filter.creatorUserId) || view === 'platform',
       ownerUserId: canReadOwn && (filter.creatorUserId || view === 'mine') ? currentUser.id : undefined,
     });
@@ -92,7 +102,7 @@ export class RangeTemplatesService {
   }
 
   async getById(id: string, currentUser?: AuthenticatedUser) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id, false);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id, false);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -134,7 +144,7 @@ export class RangeTemplatesService {
 
     await this.validateTopologyPayload(topology, currentUser);
 
-    const template = await this.adminRepository.createRangeTemplate({
+    const template = await this.adminTx.createRangeTemplate({
       name: input.name,
       description: input.description,
       createdBy: actorId,
@@ -163,7 +173,7 @@ export class RangeTemplatesService {
     const slug = this.buildServerTemplateSlug(input.name);
     // Only portable graph configuration enters the compiler, never native resource state.
     const graph = portableRangeTemplateGraph(input.topologyGraph);
-    const imageOsHints = await resolveTemplateImageOsHints(this.adminRepository, graph as Record<string, unknown>, input.topologyGraph);
+    const imageOsHints = await resolveTemplateImageOsHints(this.prisma, graph as Record<string, unknown>, input.topologyGraph);
     let compiled: ReturnType<typeof compileTemplateTopology>;
     try {
       compiled = compileTemplateTopology(graph, { ...frozen, name: input.name, slug, version: INTERNAL_TEMPLATE_VERSION,
@@ -175,7 +185,7 @@ export class RangeTemplatesService {
     const scope = getCurrentCloudWorkspaceScope();
     for (const node of graph.nodes) {
       if (node.kind !== 'ecs') continue;
-      const asset = await this.adminRepository.getPlatformImageAssetById(node.platformImageAssetId!);
+      const asset = await getPlatformImageAssetByIdQuery(this.prisma, node.platformImageAssetId!);
       if (!asset || asset.provider !== frozen.cloudProvider || asset.regionId !== frozen.defaultRegion
         || (asset.accountUid && (!scope || 'system' in scope || asset.accountUid !== scope.accountUid)))
         throw new ConflictException('镜像账号或地域与实例原部署不一致，请重新选择原地域镜像。');
@@ -186,7 +196,7 @@ export class RangeTemplatesService {
   }
 
   async clone(id: string, currentUser?: AuthenticatedUser, usePublishedVersion = false) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -231,7 +241,7 @@ export class RangeTemplatesService {
 
     const actorId = currentUser?.id ?? existingTemplate.createdBy;
 
-    const template = await this.adminRepository.createRangeTemplate({
+    const template = await this.adminTx.createRangeTemplate({
       name: `${existingTemplate.name} 副本`,
       createdBy: actorId,
       creatorUserId: currentUser?.id ?? null,
@@ -272,7 +282,7 @@ export class RangeTemplatesService {
     input: SaveRangeTemplateTopologyInput,
     currentUser?: AuthenticatedUser,
   ) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -285,7 +295,7 @@ export class RangeTemplatesService {
     const topology = await this.normalizeAndValidateTopology(existingTemplate, input, currentUser);
 
     try {
-      const template = await this.adminRepository.saveRangeTemplateTopology(id, {
+      const template = await this.adminTx.saveRangeTemplateTopology(id, {
         ...topology,
         expectedRevision: input.expectedRevision,
       });
@@ -300,7 +310,7 @@ export class RangeTemplatesService {
     input: SaveRangeTemplateTopologyInput,
     currentUser?: AuthenticatedUser,
   ): Promise<TemplateTopologyPayload> {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -318,7 +328,7 @@ export class RangeTemplatesService {
     input: UpdateRangeTemplateMetadataInput,
     currentUser?: AuthenticatedUser,
   ) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -329,7 +339,7 @@ export class RangeTemplatesService {
     }
 
     try {
-      const template = await this.adminRepository.updateRangeTemplateMetadata(id, input);
+      const template = await this.adminTx.updateRangeTemplateMetadata(id, input);
       return this.toPublicTemplateView(await this.withCreatorUsername(template), undefined, currentUser);
     } catch (error) {
       this.rethrowRevisionConflict(error);
@@ -337,7 +347,7 @@ export class RangeTemplatesService {
   }
 
   async returnToPrivate(id: string, expectedRevision: number, currentUser?: AuthenticatedUser) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -348,7 +358,7 @@ export class RangeTemplatesService {
     }
 
     try {
-      const template = await this.adminRepository.unshareRangeTemplate(id, expectedRevision);
+      const template = await this.adminTx.unshareRangeTemplate(id, expectedRevision);
       if (currentUser && !this.isTemplateOwner(existingTemplate, currentUser)) {
         const published = toRangeTemplateListItem(existingTemplate, currentUser);
         return { ...published, visibility: 'private' as const, status: 'private' as const, revision: template.revision };
@@ -360,7 +370,7 @@ export class RangeTemplatesService {
   }
 
   async publishToPlatform(id: string, expectedRevision: number, currentUser?: AuthenticatedUser) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -389,7 +399,7 @@ export class RangeTemplatesService {
     );
 
     try {
-      const template = await this.adminRepository.publishRangeTemplateToPlatform(id, expectedRevision);
+      const template = await this.adminTx.publishRangeTemplateToPlatform(id, expectedRevision);
       return this.toPublicTemplateView(await this.withCreatorUsername(template), undefined, currentUser);
     } catch (error) {
       this.rethrowRevisionConflict(error);
@@ -397,7 +407,7 @@ export class RangeTemplatesService {
   }
 
   async delete(id: string, currentUser?: AuthenticatedUser) {
-    const existingTemplate = await this.adminRepository.getRangeTemplateById(id);
+    const existingTemplate = await getRangeTemplateByIdQuery(this.prisma, id);
 
     if (!existingTemplate) {
       throw new NotFoundException('Range template not found');
@@ -407,7 +417,7 @@ export class RangeTemplatesService {
       this.assertTemplateOwnerOrModerator(existingTemplate, currentUser);
     }
 
-    const linkedInstances = (await this.adminRepository.listRangeInstances()).filter((instance) => instance.templateId === id);
+    const linkedInstances = await this.prisma.rangeInstance.findMany({ where: { templateId: id }, orderBy: { createdAt: 'desc' } });
     const blockingInstances = linkedInstances.filter((instance) => instance.status !== 'destroyed');
 
     if (blockingInstances.length > 0) {
@@ -415,12 +425,22 @@ export class RangeTemplatesService {
     }
 
     if (linkedInstances.length > 0) {
-      await this.adminRepository.guardRangeTemplateRemoval(id);
-      await this.adminRepository.archiveDestroyedRangeInstancesForDeletedTemplate(existingTemplate);
+      await this.adminTx.guardRangeTemplateRemoval(id);
+      await this.prisma.rangeInstance.updateMany({
+        where: { templateId: existingTemplate.id, status: 'destroyed' },
+        data: {
+          templateId: null,
+          sourceTemplateVersionId: null,
+          templateNameSnapshot: existingTemplate.name,
+          templateSlugSnapshot: existingTemplate.slug,
+          templateVersionSnapshot: existingTemplate.version,
+          templateModulePathSnapshot: existingTemplate.modulePathOrRef,
+        },
+      });
     }
 
     try {
-      await this.adminRepository.deleteRangeTemplate(id,
+      await this.adminTx.deleteRangeTemplate(id,
         currentUser && !this.isTemplateOwner(existingTemplate, currentUser) ? existingTemplate.revision : undefined);
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
@@ -449,11 +469,11 @@ export class RangeTemplatesService {
       return (
         template.currentDraftVersion ??
         (template.currentDraftVersionId
-          ? await this.adminRepository.getRangeTemplateVersionById(template.currentDraftVersionId)
+          ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentDraftVersionId } }) as unknown as RangeTemplateVersionRecord | null
           : null) ??
         template.currentPublishedVersion ??
         (template.currentPublishedVersionId
-          ? await this.adminRepository.getRangeTemplateVersionById(template.currentPublishedVersionId)
+          ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentPublishedVersionId } }) as unknown as RangeTemplateVersionRecord | null
           : null)
       );
     }
@@ -464,7 +484,7 @@ export class RangeTemplatesService {
     const publishedVersion =
       template.currentPublishedVersion ??
       (template.currentPublishedVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(template.currentPublishedVersionId)
+        ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentPublishedVersionId } }) as unknown as RangeTemplateVersionRecord | null
         : null);
 
     if (!publishedVersion) {
@@ -636,7 +656,7 @@ export class RangeTemplatesService {
         ...placementDefaults,
         publicEntryProtocols: input.topologySpec.publicEntry.protocols,
       };
-    const imageOsHints = await resolveTemplateImageOsHints(this.adminRepository, input.topologyGraph as Record<string, unknown>, sourceGraph);
+    const imageOsHints = await resolveTemplateImageOsHints(this.prisma, input.topologyGraph as Record<string, unknown>, sourceGraph);
     try {
       compiled = compileTemplateTopology(input.topologyGraph as ScenarioGraphDraft, compilationMetadata, imageOsHints);
     } catch (error) {
@@ -958,11 +978,11 @@ export class RangeTemplatesService {
       const assetId = typeof nodeData.platformImageAssetId === 'string' ? nodeData.platformImageAssetId.trim() : '';
       if (assetId) uniqueAssetIds.add(assetId);
     }
-    const assets = new Map<string, Awaited<ReturnType<AdminRepository['getPlatformImageAssetById']>>>(
+    const assets = new Map<string, PlatformImageAssetRecord | null>(
       await Promise.all(
         [...uniqueAssetIds].map(async (assetId) => [
           assetId,
-          await this.adminRepository.getPlatformImageAssetById(assetId),
+          await getPlatformImageAssetByIdQuery(this.prisma, assetId),
         ] as const),
       ),
     );
@@ -991,7 +1011,7 @@ export class RangeTemplatesService {
         throw new BadRequestException(`${label} 请选择镜像`);
       }
 
-      if (!assets.has(platformImageAssetId)) assets.set(platformImageAssetId, await this.adminRepository.getPlatformImageAssetById(platformImageAssetId));
+      if (!assets.has(platformImageAssetId)) assets.set(platformImageAssetId, await getPlatformImageAssetByIdQuery(this.prisma, platformImageAssetId));
       const asset = assets.get(platformImageAssetId);
 
       if (!asset || !asset.enabled || workspace && !('system' in workspace) && (asset.provider !== workspace.provider
@@ -1112,96 +1132,54 @@ export class RangeTemplatesService {
   }
 
   private validateOptionalJsonObject(value: Record<string, unknown> | undefined, fieldName: string) {
-    if (value === undefined) {
-      return;
-    }
-
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (value !== undefined && (typeof value !== 'object' || value === null || Array.isArray(value))) {
       throw new BadRequestException(`${fieldName} must be an object`);
     }
   }
 
-  private validateScenarioTemplateSpec(scenarioTemplateSpec: Record<string, unknown>) {
-    const topology = this.readJsonObject(scenarioTemplateSpec.topology, 'scenarioTemplateSpec.topology');
-    const networkZones = this.readJsonArray(scenarioTemplateSpec.networkZones, 'scenarioTemplateSpec.networkZones');
-    const hosts = this.readJsonArray(scenarioTemplateSpec.hosts, 'scenarioTemplateSpec.hosts');
-
+  private collectSpecTopologyKeys(spec: Record<string, unknown>, prefix: string, label: string, checkDuplicates: boolean) {
+    const topology = this.readJsonObject(spec.topology, `${prefix}.topology`);
     const zoneKeys = new Set<string>();
     const hostKeys = new Set<string>();
     const containerKeys = new Set<string>();
-
-    for (const zoneValue of networkZones) {
-      const zone = this.readJsonObject(zoneValue, 'scenarioTemplateSpec.networkZones[]');
-      const zoneKey = this.readRequiredString(zone.key, 'scenarioTemplateSpec.networkZones[].key');
-
-      if (zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(`Duplicate scenario network zone key: ${zoneKey}`);
-      }
-
+    for (const raw of this.readJsonArray(spec.networkZones, `${prefix}.networkZones`)) {
+      const zoneKey = this.readRequiredString(this.readJsonObject(raw, `${prefix}.networkZones[]`).key, `${prefix}.networkZones[].key`);
+      if (checkDuplicates && zoneKeys.has(zoneKey)) throw new BadRequestException(`Duplicate ${label.toLowerCase()} network zone key: ${zoneKey}`);
       zoneKeys.add(zoneKey);
     }
-
-    for (const hostValue of hosts) {
-      const host = this.readJsonObject(hostValue, 'scenarioTemplateSpec.hosts[]');
-      const hostKey = this.readRequiredString(host.key, 'scenarioTemplateSpec.hosts[].key');
-      const zoneKey = this.readRequiredString(host.zoneKey, `scenarioTemplateSpec.hosts[${hostKey}].zoneKey`);
-
-      if (hostKeys.has(hostKey)) {
-        throw new BadRequestException(`Duplicate scenario host key: ${hostKey}`);
-      }
-
-      if (!zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(`Scenario host ${hostKey} references unknown network zone: ${zoneKey}`);
-      }
-
+    for (const raw of this.readJsonArray(spec.hosts, `${prefix}.hosts`)) {
+      const host = this.readJsonObject(raw, `${prefix}.hosts[]`);
+      const hostKey = this.readRequiredString(host.key, `${prefix}.hosts[].key`);
+      const zoneKey = this.readRequiredString(host.zoneKey, `${prefix}.hosts[${hostKey}].zoneKey`);
+      if (checkDuplicates && hostKeys.has(hostKey)) throw new BadRequestException(`Duplicate ${label.toLowerCase()} host key: ${hostKey}`);
+      if (!zoneKeys.has(zoneKey)) throw new BadRequestException(`${label} host ${hostKey} references unknown network zone: ${zoneKey}`);
       hostKeys.add(hostKey);
     }
-
-    const containers = Array.isArray(scenarioTemplateSpec.containers) ? scenarioTemplateSpec.containers : [];
-    for (const containerValue of containers) {
-      const container = this.readJsonObject(containerValue, 'scenarioTemplateSpec.containers[]');
-      const containerKey = this.readRequiredString(container.key, 'scenarioTemplateSpec.containers[].key');
-      const zoneKey = this.readRequiredString(
-        container.zoneKey,
-        `scenarioTemplateSpec.containers[${containerKey}].zoneKey`,
-      );
-
-      if (hostKeys.has(containerKey) || containerKeys.has(containerKey)) {
-        throw new BadRequestException(`Duplicate scenario container key: ${containerKey}`);
-      }
-
-      if (!zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(`Scenario container ${containerKey} references unknown network zone: ${zoneKey}`);
-      }
-
-      containerKeys.add(containerKey);
+    for (const raw of Array.isArray(spec.containers) ? spec.containers : []) {
+      const container = this.readJsonObject(raw, `${prefix}.containers[]`);
+      const key = this.readRequiredString(container.key, `${prefix}.containers[].key`);
+      const zoneKey = this.readRequiredString(container.zoneKey, `${prefix}.containers[${key}].zoneKey`);
+      if (checkDuplicates && (hostKeys.has(key) || containerKeys.has(key))) throw new BadRequestException(`Duplicate ${label.toLowerCase()} container key: ${key}`);
+      if (!zoneKeys.has(zoneKey)) throw new BadRequestException(`${label} container ${key} references unknown network zone: ${zoneKey}`);
+      containerKeys.add(key);
     }
-
-    const entryHostKey = this.readRequiredString(topology.entryHostKey, 'scenarioTemplateSpec.topology.entryHostKey');
-
+    const entryHostKey = this.readRequiredString(topology.entryHostKey, `${prefix}.topology.entryHostKey`);
     if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
-      throw new BadRequestException(`Scenario entry host does not exist in hosts: ${entryHostKey}`);
+      throw new BadRequestException(`${label} entry host does not exist in hosts: ${entryHostKey}`);
     }
+    return { topology, zoneKeys, hostKeys, containerKeys };
   }
 
   private assertTemplateReadyForPublish(existingTemplate: ExistingRangeTemplate) {
-    const scenarioTemplateSpec =
-      existingTemplate.currentDraftVersion?.scenarioTemplateSpec ?? existingTemplate.scenarioTemplateSpec;
-    const compiledProvisionSpec =
-      existingTemplate.currentDraftVersion?.compiledProvisionSpec ?? existingTemplate.compiledProvisionSpec;
-    const topologySpec = existingTemplate.currentDraftVersion?.topologySpec ?? existingTemplate.topologySpec;
-
-    if (!topologySpec && !scenarioTemplateSpec) {
-      throw new BadRequestException('Template topology spec not found');
-    }
-
-    const compiledSpec = existingTemplate.currentDraftVersion?.compiledSpec as RangeTemplateCompiledSpec | null | undefined;
-
+    const draft = existingTemplate.currentDraftVersion;
+    const scenarioTemplateSpec = draft?.scenarioTemplateSpec ?? existingTemplate.scenarioTemplateSpec;
+    const topologySpec = draft?.topologySpec ?? existingTemplate.topologySpec;
+    if (!topologySpec && !scenarioTemplateSpec) throw new BadRequestException('Template topology spec not found');
     this.assertTemplateStateReadyForPublish({
       scenarioTemplateSpec,
-      compiledProvisionSpec,
+      compiledProvisionSpec: draft?.compiledProvisionSpec ?? existingTemplate.compiledProvisionSpec,
       topologySpec,
-      compiledSpec,
+      compiledSpec: draft?.compiledSpec as RangeTemplateCompiledSpec | null | undefined,
       cloudProvider: existingTemplate.cloudProvider,
     });
   }
@@ -1214,410 +1192,132 @@ export class RangeTemplatesService {
     cloudProvider?: string;
   }) {
     const { scenarioTemplateSpec, compiledProvisionSpec, topologySpec, compiledSpec } = input;
-    const scenarioMeta =
-      scenarioTemplateSpec?.metadata &&
-      typeof scenarioTemplateSpec.metadata === 'object' &&
-      !Array.isArray(scenarioTemplateSpec.metadata)
-        ? (scenarioTemplateSpec.metadata as Record<string, unknown>)
-        : null;
-    const effectiveCloudProvider =
-      input.cloudProvider ??
-      (typeof scenarioMeta?.cloudProvider === 'string' ? scenarioMeta.cloudProvider : undefined);
-
-    if (scenarioTemplateSpec) {
-      this.validateScenarioTemplateSpec(scenarioTemplateSpec);
-    }
-
-    if (topologySpec) {
-      this.validateTopologySpec(topologySpec, effectiveCloudProvider);
-    }
-
-    if (compiledProvisionSpec) {
-      this.validateCompiledProvisionSpec(compiledProvisionSpec, scenarioTemplateSpec);
-    }
-
+    const scenarioMeta = scenarioTemplateSpec?.metadata && typeof scenarioTemplateSpec.metadata === 'object' && !Array.isArray(scenarioTemplateSpec.metadata)
+      ? (scenarioTemplateSpec.metadata as Record<string, unknown>) : null;
+    const effectiveCloudProvider = input.cloudProvider ?? (typeof scenarioMeta?.cloudProvider === 'string' ? scenarioMeta.cloudProvider : undefined);
+    if (scenarioTemplateSpec) this.collectSpecTopologyKeys(scenarioTemplateSpec, 'scenarioTemplateSpec', 'Scenario', true);
+    if (topologySpec) this.validateTopologySpec(topologySpec, effectiveCloudProvider);
+    if (compiledProvisionSpec) this.validateCompiledProvisionSpec(compiledProvisionSpec, scenarioTemplateSpec);
     if (compiledSpec?.topology && topologySpec) {
-      this.validateCompiledTopologyConsistency(compiledSpec, topologySpec);
+      const ct = compiledSpec.topology;
+      const matches = ct.vpcCidr === topologySpec.vpcCidr && ct.publicEntryHostKey === topologySpec.publicEntry.hostKey
+        && this.sameOrderedValues(ct.networkZoneKeys, topologySpec.networkZones.map(z => z.key))
+        && this.sameOrderedValues(ct.hostKeys, topologySpec.hosts.map(h => h.key));
+      if (!matches) throw new BadRequestException('compiledSpec topology does not match topologySpec');
     }
-
-    if (compiledSpec?.resources && topologySpec) {
-      this.validateCompiledResourceCoverage(compiledSpec, topologySpec);
-    }
+    if (compiledSpec?.resources && topologySpec) this.validateCompiledResourceCoverage(compiledSpec, topologySpec);
   }
 
-  private validateCompiledProvisionSpec(
-    compiledProvisionSpec: Record<string, unknown>,
-    scenarioTemplateSpec?: Record<string, unknown> | null,
-  ) {
-    const topology = this.readJsonObject(compiledProvisionSpec.topology, 'compiledProvisionSpec.topology');
-    const networkZones = this.readJsonArray(compiledProvisionSpec.networkZones, 'compiledProvisionSpec.networkZones');
-    const hosts = this.readJsonArray(compiledProvisionSpec.hosts, 'compiledProvisionSpec.hosts');
-    const natGateways = this.readJsonArray(compiledProvisionSpec.natGateways, 'compiledProvisionSpec.natGateways');
-    const eips = this.readJsonArray(compiledProvisionSpec.eips, 'compiledProvisionSpec.eips');
-    const snatEntries = this.readJsonArray(compiledProvisionSpec.snatEntries, 'compiledProvisionSpec.snatEntries');
-    const dnatEntries = this.readJsonArray(compiledProvisionSpec.dnatEntries, 'compiledProvisionSpec.dnatEntries');
-
-    const zoneKeys = new Set<string>();
-    const hostKeys = new Set<string>();
-    const containerKeys = new Set<string>();
-    const natGatewayKeys = new Set<string>();
-    const eipKeys = new Set<string>();
-
-    for (const zoneValue of networkZones) {
-      const zone = this.readJsonObject(zoneValue, 'compiledProvisionSpec.networkZones[]');
-      zoneKeys.add(this.readRequiredString(zone.key, 'compiledProvisionSpec.networkZones[].key'));
+  private validateCompiledProvisionSpec(compiledProvisionSpec: Record<string, unknown>, scenarioTemplateSpec?: Record<string, unknown> | null) {
+    const { topology, zoneKeys, hostKeys, containerKeys } = this.collectSpecTopologyKeys(compiledProvisionSpec, 'compiledProvisionSpec', 'Compiled provision', false);
+    const collectKeySet = (arr: unknown, name: string) => new Set(this.readJsonArray(arr, `compiledProvisionSpec.${name}`)
+      .map(v => this.readRequiredString(this.readJsonObject(v, `compiledProvisionSpec.${name}[]`).key, `compiledProvisionSpec.${name}[].key`)));
+    const natGatewayKeys = collectKeySet(compiledProvisionSpec.natGateways, 'natGateways');
+    const eipKeys = collectKeySet(compiledProvisionSpec.eips, 'eips');
+    for (const raw of this.readJsonArray(compiledProvisionSpec.snatEntries, 'compiledProvisionSpec.snatEntries')) {
+      const entry = this.readJsonObject(raw, 'compiledProvisionSpec.snatEntries[]');
+      const zoneKey = this.readRequiredString(entry.zoneKey, 'compiledProvisionSpec.snatEntries[].zoneKey');
+      const natGatewayKey = this.readRequiredString(entry.natGatewayKey, 'compiledProvisionSpec.snatEntries[].natGatewayKey');
+      const eipKey = this.readRequiredString(entry.eipKey, 'compiledProvisionSpec.snatEntries[].eipKey');
+      if (!zoneKeys.has(zoneKey)) throw new BadRequestException(`Compiled provision SNAT entry references unknown network zone: ${zoneKey}`);
+      if (!natGatewayKeys.has(natGatewayKey)) throw new BadRequestException(`Compiled provision SNAT entry references unknown nat gateway: ${natGatewayKey}`);
+      if (!eipKeys.has(eipKey)) throw new BadRequestException(`Compiled provision SNAT entry references unknown EIP: ${eipKey}`);
     }
-
-    for (const hostValue of hosts) {
-      const host = this.readJsonObject(hostValue, 'compiledProvisionSpec.hosts[]');
-      const hostKey = this.readRequiredString(host.key, 'compiledProvisionSpec.hosts[].key');
-      const zoneKey = this.readRequiredString(host.zoneKey, `compiledProvisionSpec.hosts[${hostKey}].zoneKey`);
-
-      if (!zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(`Compiled provision host ${hostKey} references unknown network zone: ${zoneKey}`);
-      }
-
-      hostKeys.add(hostKey);
+    for (const raw of this.readJsonArray(compiledProvisionSpec.dnatEntries, 'compiledProvisionSpec.dnatEntries')) {
+      const entry = this.readJsonObject(raw, 'compiledProvisionSpec.dnatEntries[]');
+      const hostKey = this.readRequiredString(entry.hostKey, 'compiledProvisionSpec.dnatEntries[].hostKey');
+      const natGatewayKey = this.readRequiredString(entry.natGatewayKey, 'compiledProvisionSpec.dnatEntries[].natGatewayKey');
+      const eipKey = this.readRequiredString(entry.eipKey, 'compiledProvisionSpec.dnatEntries[].eipKey');
+      if (!hostKeys.has(hostKey) && !containerKeys.has(hostKey)) throw new BadRequestException(`Compiled provision DNAT entry references unknown host: ${hostKey}`);
+      if (!natGatewayKeys.has(natGatewayKey)) throw new BadRequestException(`Compiled provision DNAT entry references unknown nat gateway: ${natGatewayKey}`);
+      if (!eipKeys.has(eipKey)) throw new BadRequestException(`Compiled provision DNAT entry references unknown EIP: ${eipKey}`);
     }
-
-    const containers = Array.isArray(compiledProvisionSpec.containers) ? compiledProvisionSpec.containers : [];
-    for (const containerValue of containers) {
-      const container = this.readJsonObject(containerValue, 'compiledProvisionSpec.containers[]');
-      const containerKey = this.readRequiredString(container.key, 'compiledProvisionSpec.containers[].key');
-      const zoneKey = this.readRequiredString(
-        container.zoneKey,
-        `compiledProvisionSpec.containers[${containerKey}].zoneKey`,
-      );
-
-      if (!zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(
-          `Compiled provision container ${containerKey} references unknown network zone: ${zoneKey}`,
-        );
-      }
-
-      containerKeys.add(containerKey);
-    }
-
-    for (const natGatewayValue of natGateways) {
-      const natGateway = this.readJsonObject(natGatewayValue, 'compiledProvisionSpec.natGateways[]');
-      natGatewayKeys.add(this.readRequiredString(natGateway.key, 'compiledProvisionSpec.natGateways[].key'));
-    }
-
-    for (const eipValue of eips) {
-      const eip = this.readJsonObject(eipValue, 'compiledProvisionSpec.eips[]');
-      eipKeys.add(this.readRequiredString(eip.key, 'compiledProvisionSpec.eips[].key'));
-    }
-
-    const entryHostKey = this.readRequiredString(topology.entryHostKey, 'compiledProvisionSpec.topology.entryHostKey');
-
-    if (!hostKeys.has(entryHostKey) && !containerKeys.has(entryHostKey)) {
-      throw new BadRequestException(`Compiled provision entry host does not exist in hosts: ${entryHostKey}`);
-    }
-
-    for (const snatEntryValue of snatEntries) {
-      const snatEntry = this.readJsonObject(snatEntryValue, 'compiledProvisionSpec.snatEntries[]');
-      const zoneKey = this.readRequiredString(snatEntry.zoneKey, 'compiledProvisionSpec.snatEntries[].zoneKey');
-      const natGatewayKey = this.readRequiredString(
-        snatEntry.natGatewayKey,
-        'compiledProvisionSpec.snatEntries[].natGatewayKey',
-      );
-      const eipKey = this.readRequiredString(snatEntry.eipKey, 'compiledProvisionSpec.snatEntries[].eipKey');
-
-      if (!zoneKeys.has(zoneKey)) {
-        throw new BadRequestException(`Compiled provision SNAT entry references unknown network zone: ${zoneKey}`);
-      }
-
-      if (!natGatewayKeys.has(natGatewayKey)) {
-        throw new BadRequestException(`Compiled provision SNAT entry references unknown nat gateway: ${natGatewayKey}`);
-      }
-
-      if (!eipKeys.has(eipKey)) {
-        throw new BadRequestException(`Compiled provision SNAT entry references unknown EIP: ${eipKey}`);
-      }
-    }
-
-    for (const dnatEntryValue of dnatEntries) {
-      const dnatEntry = this.readJsonObject(dnatEntryValue, 'compiledProvisionSpec.dnatEntries[]');
-      const hostKey = this.readRequiredString(dnatEntry.hostKey, 'compiledProvisionSpec.dnatEntries[].hostKey');
-      const natGatewayKey = this.readRequiredString(
-        dnatEntry.natGatewayKey,
-        'compiledProvisionSpec.dnatEntries[].natGatewayKey',
-      );
-      const eipKey = this.readRequiredString(dnatEntry.eipKey, 'compiledProvisionSpec.dnatEntries[].eipKey');
-
-      if (!hostKeys.has(hostKey) && !containerKeys.has(hostKey)) {
-        throw new BadRequestException(`Compiled provision DNAT entry references unknown host: ${hostKey}`);
-      }
-
-      if (!natGatewayKeys.has(natGatewayKey)) {
-        throw new BadRequestException(`Compiled provision DNAT entry references unknown nat gateway: ${natGatewayKey}`);
-      }
-
-      if (!eipKeys.has(eipKey)) {
-        throw new BadRequestException(`Compiled provision DNAT entry references unknown EIP: ${eipKey}`);
-      }
-    }
-
     if (scenarioTemplateSpec) {
-      const scenarioTopology = this.readJsonObject(scenarioTemplateSpec.topology, 'scenarioTemplateSpec.topology');
-      const scenarioVpcCidr = this.readRequiredString(
-        scenarioTopology.vpcCidr,
-        'scenarioTemplateSpec.topology.vpcCidr',
-      );
-      const compiledVpcCidr = this.readRequiredString(
-        topology.vpcCidr,
-        'compiledProvisionSpec.topology.vpcCidr',
-      );
-
-      if (scenarioVpcCidr !== compiledVpcCidr) {
-        throw new BadRequestException('compiledProvisionSpec topology does not match scenarioTemplateSpec');
-      }
+      const scenarioVpcCidr = this.readRequiredString(this.readJsonObject(scenarioTemplateSpec.topology, 'scenarioTemplateSpec.topology').vpcCidr, 'scenarioTemplateSpec.topology.vpcCidr');
+      const compiledVpcCidr = this.readRequiredString(topology.vpcCidr, 'compiledProvisionSpec.topology.vpcCidr');
+      if (scenarioVpcCidr !== compiledVpcCidr) throw new BadRequestException('compiledProvisionSpec topology does not match scenarioTemplateSpec');
     }
   }
 
   private readJsonObject(value: unknown, fieldName: string): Record<string, unknown> {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      throw new BadRequestException(`${fieldName} must be an object`);
-    }
-
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new BadRequestException(`${fieldName} must be an object`);
     return value as Record<string, unknown>;
   }
 
   private readJsonArray(value: unknown, fieldName: string): unknown[] {
-    if (!Array.isArray(value)) {
-      throw new BadRequestException(`${fieldName} must be an array`);
-    }
-
+    if (!Array.isArray(value)) throw new BadRequestException(`${fieldName} must be an array`);
     return value;
   }
 
   private readRequiredString(value: unknown, fieldName: string): string {
-    if (typeof value !== 'string' || value.trim().length === 0) {
-      throw new BadRequestException(`${fieldName} must be a non-empty string`);
-    }
-
+    if (typeof value !== 'string' || value.trim().length === 0) throw new BadRequestException(`${fieldName} must be a non-empty string`);
     return value;
   }
 
-  private validateCompiledTopologyConsistency(
-    compiledSpec: RangeTemplateCompiledSpec,
-    topologySpec: RangeTemplateTopologySpec,
-  ) {
-    const compiledTopology = compiledSpec.topology;
-
-    if (!compiledTopology) {
-      return;
-    }
-
-    const zoneKeys = topologySpec.networkZones.map((zone) => zone.key);
-    const hostKeys = topologySpec.hosts.map((host) => host.key);
-
-    const matches =
-      compiledTopology.vpcCidr === topologySpec.vpcCidr &&
-      compiledTopology.publicEntryHostKey === topologySpec.publicEntry.hostKey &&
-      this.sameOrderedValues(compiledTopology.networkZoneKeys, zoneKeys) &&
-      this.sameOrderedValues(compiledTopology.hostKeys, hostKeys);
-
-    if (!matches) {
-      throw new BadRequestException('compiledSpec topology does not match topologySpec');
-    }
-  }
-
-  private validateCompiledResourceCoverage(
-    compiledSpec: RangeTemplateCompiledSpec,
-    topologySpec: RangeTemplateTopologySpec,
-  ) {
+  private validateCompiledResourceCoverage(compiledSpec: RangeTemplateCompiledSpec, topologySpec: RangeTemplateTopologySpec) {
     const issues: string[] = [];
-    const zoneKeys = new Set(topologySpec.networkZones.map((zone) => zone.key));
-    const hostKeys = new Set(topologySpec.hosts.map((host) => host.key));
+    const zoneKeys = new Set(topologySpec.networkZones.map(z => z.key));
+    const hostKeys = new Set(topologySpec.hosts.map(h => h.key));
     const containerKeys = new Set(
-      Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers)
-        ? ((topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [])
-            .map((container) => container.key)
-            .filter((key): key is string => typeof key === 'string' && key.length > 0)
-        : [],
+      (Array.isArray((topologySpec as { containers?: Array<{ key?: string }> }).containers) ? (topologySpec as { containers?: Array<{ key?: string }> }).containers ?? [] : [])
+        .map(c => c.key).filter((k): k is string => typeof k === 'string' && k.length > 0),
     );
-    const switchResourcesByZoneKey = new Map<string, Record<string, unknown>>();
-    const hostResourcesById = new Map<string, Record<string, unknown>>();
-    const natGatewayResourcesById = new Map<string, Record<string, unknown>>();
-    const eipResourcesById = new Map<string, Record<string, unknown>>();
-
-    for (const resource of compiledSpec.resources) {
-      if (resource.type === 'switch') {
-        const zoneKey = this.readString(resource.config?.zoneKey);
-
-        if (zoneKey) {
-          switchResourcesByZoneKey.set(zoneKey, resource.config);
-        }
-      }
-
-      if (resource.type === 'host') {
-        hostResourcesById.set(resource.id, resource.config);
-      }
-
-      if (resource.type === 'nat_gateway') {
-        natGatewayResourcesById.set(resource.id, resource.config);
-      }
-
-      if (resource.type === 'eip') {
-        eipResourcesById.set(resource.id, resource.config);
-      }
+    const switchesByZone = new Map<string, Record<string, unknown>>();
+    const hostsById = new Map<string, Record<string, unknown>>();
+    const natById = new Map<string, Record<string, unknown>>();
+    const eipById = new Map<string, Record<string, unknown>>();
+    for (const r of compiledSpec.resources) {
+      if (r.type === 'switch') { const z = this.readString(r.config?.zoneKey); if (z) switchesByZone.set(z, r.config); }
+      else if (r.type === 'host') hostsById.set(r.id, r.config);
+      else if (r.type === 'nat_gateway') natById.set(r.id, r.config);
+      else if (r.type === 'eip') eipById.set(r.id, r.config);
     }
-
+    const checkField = (actual: string, expected: string, missingMsg: string, mismatchMsg: string) => {
+      if (!actual) issues.push(missingMsg);
+      else if (actual !== expected) issues.push(mismatchMsg);
+    };
+    const checkRef = (val: string, set: { has(k: string): boolean }, missingMsg: string, unknownMsg: string) => {
+      if (!val) issues.push(missingMsg);
+      else if (!set.has(val)) issues.push(unknownMsg);
+    };
     for (const zone of topologySpec.networkZones) {
-      const switchConfig = switchResourcesByZoneKey.get(zone.key);
-
-      if (!switchConfig) {
-        issues.push(`Missing switch resource for network zone: ${zone.key}`);
-        continue;
-      }
-
-      const compiledCidr = this.readString(switchConfig.cidr);
-
-      if (!compiledCidr) {
-        issues.push(`Compiled switch resource is missing cidr for zone ${zone.key}`);
-      } else if (compiledCidr !== zone.cidr) {
-        issues.push(`Compiled switch resource cidr mismatch for zone ${zone.key}`);
-      }
+      const cfg = switchesByZone.get(zone.key);
+      if (!cfg) { issues.push(`Missing switch resource for network zone: ${zone.key}`); continue; }
+      checkField(this.readString(cfg.cidr), zone.cidr, `Compiled switch resource is missing cidr for zone ${zone.key}`, `Compiled switch resource cidr mismatch for zone ${zone.key}`);
     }
-
     for (const host of topologySpec.hosts) {
-      const hostConfig = hostResourcesById.get(host.key);
-
-      if (!hostConfig) {
-        issues.push(`Missing host resource for topology host: ${host.key}`);
-        continue;
-      }
-
-      const compiledZoneKey = this.readString(hostConfig.zoneKey);
-      const compiledRole = this.readString(hostConfig.role);
-      const compiledPrivateIp = this.readString(hostConfig.privateIp);
-
-      if (!compiledZoneKey) {
-        issues.push(`Compiled host resource is missing zoneKey for host ${host.key}`);
-      } else if (compiledZoneKey !== host.zoneKey) {
-        issues.push(`Compiled host resource zoneKey mismatch for host ${host.key}`);
-      }
-
-      if (!compiledRole) {
-        issues.push(`Compiled host resource is missing role for host ${host.key}`);
-      } else if (compiledRole !== host.role) {
-        issues.push(`Compiled host resource role mismatch for host ${host.key}`);
-      }
-
-      if (!compiledPrivateIp) {
-        issues.push(`Compiled host resource is missing privateIp for host ${host.key}`);
-      } else if (compiledPrivateIp !== host.privateIp) {
-        issues.push(`Compiled host resource privateIp mismatch for host ${host.key}`);
-      }
-
-      // Legacy snapshots omit the flag; an explicit false keeps the management entry private.
+      const cfg = hostsById.get(host.key);
+      if (!cfg) { issues.push(`Missing host resource for topology host: ${host.key}`); continue; }
+      checkField(this.readString(cfg.zoneKey), host.zoneKey, `Compiled host resource is missing zoneKey for host ${host.key}`, `Compiled host resource zoneKey mismatch for host ${host.key}`);
+      checkField(this.readString(cfg.role), host.role, `Compiled host resource is missing role for host ${host.key}`, `Compiled host resource role mismatch for host ${host.key}`);
+      checkField(this.readString(cfg.privateIp), host.privateIp, `Compiled host resource is missing privateIp for host ${host.key}`, `Compiled host resource privateIp mismatch for host ${host.key}`);
       const exposePublic = host.exposePublic ?? (host.key === topologySpec.publicEntry.hostKey);
-      if ((hostConfig.exposePublic === true) !== exposePublic) {
-        issues.push(`Compiled host resource public access mismatch for host ${host.key}`);
+      if ((cfg.exposePublic === true) !== exposePublic) issues.push(`Compiled host resource public access mismatch for host ${host.key}`);
+    }
+    for (const r of compiledSpec.resources) {
+      const c = r.config;
+      if (r.type === 'nat_gateway') checkRef(this.readString(c?.zoneKey), zoneKeys, `Compiled nat gateway is missing zoneKey: ${r.id}`, `Compiled nat gateway references unknown network zone: ${this.readString(c?.zoneKey)}`);
+      else if (r.type === 'acl') checkRef(this.readString(c?.zoneKey), zoneKeys, `Compiled ACL is missing zoneKey: ${r.id}`, `Compiled ACL references unknown network zone: ${this.readString(c?.zoneKey)}`);
+      else if (r.type === 'security_group_rule') checkRef(this.readString(c?.targetHostKey), hostKeys, `Compiled security group rule is missing targetHostKey: ${r.id}`, `Compiled security group rule references unknown host target: ${this.readString(c?.targetHostKey)}`);
+      else if (r.type === 'eip') {
+        const t = this.readString(c?.bindTargetType), k = this.readString(c?.bindTargetKey);
+        if (!t) issues.push(`Compiled EIP is missing bindTargetType: ${r.id}`);
+        if (!k) issues.push(`Compiled EIP is missing bindTargetKey: ${r.id}`);
+        else if (t === 'host' && !hostKeys.has(k)) issues.push(`Compiled EIP references unknown host target: ${k}`);
+        else if (t === 'nat_gateway' && !natById.has(k)) issues.push(`Compiled EIP references unknown nat gateway target: ${k}`);
+      } else if (r.type === 'snat_entry') {
+        checkRef(this.readString(c?.natGatewayKey), natById, `Compiled SNAT entry is missing natGatewayKey: ${r.id}`, `Compiled SNAT entry references unknown nat gateway target: ${this.readString(c?.natGatewayKey)}`);
+        checkRef(this.readString(c?.sourceZoneKey), zoneKeys, `Compiled SNAT entry is missing sourceZoneKey: ${r.id}`, `Compiled SNAT entry references unknown source network zone: ${this.readString(c?.sourceZoneKey)}`);
+        checkRef(this.readString(c?.eipKey), eipById, `Compiled SNAT entry is missing eipKey: ${r.id}`, `Compiled SNAT entry references unknown EIP target: ${this.readString(c?.eipKey)}`);
+      } else if (r.type === 'dnat_entry') {
+        checkRef(this.readString(c?.natGatewayKey), natById, `Compiled DNAT entry is missing natGatewayKey: ${r.id}`, `Compiled DNAT entry references unknown nat gateway target: ${this.readString(c?.natGatewayKey)}`);
+        checkRef(this.readString(c?.eipKey), eipById, `Compiled DNAT entry is missing eipKey: ${r.id}`, `Compiled DNAT entry references unknown EIP target: ${this.readString(c?.eipKey)}`);
+        const bh = this.readString(c?.backendHostKey);
+        if (!bh) issues.push(`Compiled DNAT entry is missing backendHostKey: ${r.id}`);
+        else if (!hostKeys.has(bh) && !containerKeys.has(bh)) issues.push(`Compiled DNAT entry references unknown backend host target: ${bh}`);
       }
     }
-
-    for (const resource of compiledSpec.resources) {
-      if (resource.type === 'nat_gateway') {
-        const zoneKey = this.readString(resource.config?.zoneKey);
-
-        if (!zoneKey) {
-          issues.push(`Compiled nat gateway is missing zoneKey: ${resource.id}`);
-        } else if (!zoneKeys.has(zoneKey)) {
-          issues.push(`Compiled nat gateway references unknown network zone: ${zoneKey}`);
-        }
-      }
-
-      if (resource.type === 'eip') {
-        const bindTargetType = this.readString(resource.config?.bindTargetType);
-        const bindTargetKey = this.readString(resource.config?.bindTargetKey);
-
-        if (!bindTargetType) {
-          issues.push(`Compiled EIP is missing bindTargetType: ${resource.id}`);
-        }
-
-        if (!bindTargetKey) {
-          issues.push(`Compiled EIP is missing bindTargetKey: ${resource.id}`);
-        } else if (bindTargetType === 'host' && !hostKeys.has(bindTargetKey)) {
-          issues.push(`Compiled EIP references unknown host target: ${bindTargetKey}`);
-        } else if (bindTargetType === 'nat_gateway' && !natGatewayResourcesById.has(bindTargetKey)) {
-          issues.push(`Compiled EIP references unknown nat gateway target: ${bindTargetKey}`);
-        }
-      }
-
-      if (resource.type === 'acl') {
-        const zoneKey = this.readString(resource.config?.zoneKey);
-
-        if (!zoneKey) {
-          issues.push(`Compiled ACL is missing zoneKey: ${resource.id}`);
-        } else if (!zoneKeys.has(zoneKey)) {
-          issues.push(`Compiled ACL references unknown network zone: ${zoneKey}`);
-        }
-      }
-
-      if (resource.type === 'security_group_rule') {
-        const targetHostKey = this.readString(resource.config?.targetHostKey);
-
-        if (!targetHostKey) {
-          issues.push(`Compiled security group rule is missing targetHostKey: ${resource.id}`);
-        } else if (!hostKeys.has(targetHostKey)) {
-          issues.push(`Compiled security group rule references unknown host target: ${targetHostKey}`);
-        }
-      }
-
-      if (resource.type === 'snat_entry') {
-        const natGatewayKey = this.readString(resource.config?.natGatewayKey);
-        const sourceZoneKey = this.readString(resource.config?.sourceZoneKey);
-        const eipKey = this.readString(resource.config?.eipKey);
-
-        if (!natGatewayKey) {
-          issues.push(`Compiled SNAT entry is missing natGatewayKey: ${resource.id}`);
-        } else if (!natGatewayResourcesById.has(natGatewayKey)) {
-          issues.push(`Compiled SNAT entry references unknown nat gateway target: ${natGatewayKey}`);
-        }
-
-        if (!sourceZoneKey) {
-          issues.push(`Compiled SNAT entry is missing sourceZoneKey: ${resource.id}`);
-        } else if (!zoneKeys.has(sourceZoneKey)) {
-          issues.push(`Compiled SNAT entry references unknown source network zone: ${sourceZoneKey}`);
-        }
-
-        if (!eipKey) {
-          issues.push(`Compiled SNAT entry is missing eipKey: ${resource.id}`);
-        } else if (!eipResourcesById.has(eipKey)) {
-          issues.push(`Compiled SNAT entry references unknown EIP target: ${eipKey}`);
-        }
-      }
-
-      if (resource.type === 'dnat_entry') {
-        const natGatewayKey = this.readString(resource.config?.natGatewayKey);
-        const eipKey = this.readString(resource.config?.eipKey);
-        const backendHostKey = this.readString(resource.config?.backendHostKey);
-
-        if (!natGatewayKey) {
-          issues.push(`Compiled DNAT entry is missing natGatewayKey: ${resource.id}`);
-        } else if (!natGatewayResourcesById.has(natGatewayKey)) {
-          issues.push(`Compiled DNAT entry references unknown nat gateway target: ${natGatewayKey}`);
-        }
-
-        if (!eipKey) {
-          issues.push(`Compiled DNAT entry is missing eipKey: ${resource.id}`);
-        } else if (!eipResourcesById.has(eipKey)) {
-          issues.push(`Compiled DNAT entry references unknown EIP target: ${eipKey}`);
-        }
-
-        if (!backendHostKey) {
-          issues.push(`Compiled DNAT entry is missing backendHostKey: ${resource.id}`);
-        } else if (!hostKeys.has(backendHostKey) && !containerKeys.has(backendHostKey)) {
-          issues.push(`Compiled DNAT entry references unknown backend host target: ${backendHostKey}`);
-        }
-      }
-    }
-
-    if (issues.length > 0) {
-      throw new BadRequestException(issues);
-    }
+    if (issues.length > 0) throw new BadRequestException(issues);
   }
 
   private readString(value: unknown) {
@@ -1629,12 +1329,12 @@ export class RangeTemplatesService {
   }
 
   private async withCreatorUsername<T extends ExistingRangeTemplate>(template: T) {
-    const [normalizedTemplate] = await attachCreatedByUsernames(this.adminRepository, [template]);
+    const [normalizedTemplate] = await attachCreatedByUsernames(this.prisma, [template]);
     return normalizedTemplate;
   }
 
   private withCreatorUsernames<T extends { creatorUserId?: string | null }>(templates: T[]) {
-    return attachCreatedByUsernames(this.adminRepository, templates);
+    return attachCreatedByUsernames(this.prisma, templates);
   }
 }
 

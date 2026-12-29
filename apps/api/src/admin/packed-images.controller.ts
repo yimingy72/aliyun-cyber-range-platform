@@ -1,7 +1,7 @@
 import { Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CurrentAdminUser } from './current-admin-user.decorator';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { PackedImagesService } from './packed-images.service';
 
 @Controller('admin/packed-images')

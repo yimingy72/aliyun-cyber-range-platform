@@ -1,12 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
-import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from '../admin/aliyun-error-code';
+import { createHash } from 'node:crypto';
+import {
+  performAliyunRpcRequest,
+} from '../admin/aliyun-rpc-client';
 import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import {
   ShortTtlMetadataCache,
-  isAliyunReadThrottlingCode,
   isMetadataCacheEnabled,
-  retryReadOnlyCloudRequest,
 } from './provision-perf.utils';
 
 type CapacityRead = {
@@ -49,12 +48,6 @@ export class AliyunPaginationTokenError extends Error {
 const capacityCache = new ShortTtlMetadataCache<unknown>(512);
 const instanceTypesCatalogCache = new ShortTtlMetadataCache<AliyunRawInstanceType[]>(128);
 
-class RetryableAliyunCapacityError extends Error {
-  constructor(message: string) {
-    super(message);
-  }
-}
-
 export function clearAliyunCapacityCache() {
   capacityCache.clear();
   instanceTypesCatalogCache.clear();
@@ -69,9 +62,7 @@ export function readAliyunCapacity<T = unknown>(input: CapacityRead): Promise<T>
   return capacityCache.getOrLoad(
     key,
     ttlMs,
-    () => retryReadOnlyCloudRequest(() => fetchCapacity(input), {
-      isRetryable: (error) => error instanceof RetryableAliyunCapacityError,
-    }),
+    () => fetchCapacity(input),
   ) as Promise<T>;
 }
 
@@ -102,22 +93,16 @@ export function readAllAliyunInstanceTypes(input: {
     const seenTokens = new Set<string>();
 
     do {
-      const payload = (await retryReadOnlyCloudRequest(
-        () =>
-          fetchCapacity({
-            accessKeyId: input.accessKeyId,
-            accessKeySecret: input.accessKeySecret,
-            regionId: input.regionId,
-            action: 'DescribeInstanceTypes',
-            parameters: {
-              MaxResults: String(pageSize),
-              ...(nextToken ? { NextToken: nextToken } : {}),
-            },
-          }),
-        {
-          isRetryable: (error) => error instanceof RetryableAliyunCapacityError,
+      const payload = (await fetchCapacity({
+        accessKeyId: input.accessKeyId,
+        accessKeySecret: input.accessKeySecret,
+        regionId: input.regionId,
+        action: 'DescribeInstanceTypes',
+        parameters: {
+          MaxResults: String(pageSize),
+          ...(nextToken ? { NextToken: nextToken } : {}),
         },
-      )) as {
+      })) as {
         NextToken?: unknown;
         InstanceTypes?: {
           InstanceType?: AliyunRawInstanceType | AliyunRawInstanceType[];
@@ -143,64 +128,14 @@ export function readAllAliyunInstanceTypes(input: {
   });
 }
 
-async function fetchCapacity(input: CapacityRead) {
-  const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-  const query = signAliyunRpcQuery(
-    {
-      Action: input.action,
-      AccessKeyId: input.accessKeyId,
-      Format: 'JSON',
-      RegionId: input.regionId,
-      SignatureMethod: 'HMAC-SHA1',
-      SignatureNonce: randomUUID(),
-      SignatureVersion: '1.0',
-      Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      Version: '2014-05-26',
-      ...(input.parameters ?? {}),
-    },
-    input.accessKeySecret,
-  );
-  let response: Response;
-  try {
-    response = await fetch(`${endpoint}?${query}`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(30_000),
-      redirect: 'error',
-      headers: {
-        Accept: 'application/json',
-      },
-    });
-  } catch (error) {
-    throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-  }
-
-  let payload: unknown = null;
-
-  try {
-    payload = await response.json();
-  } catch (error) {
-    if (isAliyunRequestTimeout(error)) throw new Error(`Aliyun ${input.action} request timed out`);
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const code = sanitizeAliyunErrorCode((payload as { Code?: unknown } | null)?.Code, [input.accessKeyId, input.accessKeySecret]);
-    const message = `${input.action} failed: ${code ?? `HTTP_${response.status}`} (status ${response.status})`;
-    if (isAliyunReadThrottlingCode(code, response.status)) {
-      throw new RetryableAliyunCapacityError(message);
-    }
-    throw new Error(message);
-  }
-
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`Aliyun ${input.action} returned an invalid response`);
-  if ('Code' in payload && (payload as { Code?: unknown }).Code !== 'Success') {
-    const code = sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, [input.accessKeyId, input.accessKeySecret]);
-    const message = `${input.action} failed: ${code ?? 'UNCLASSIFIED'}`;
-    if (isAliyunReadThrottlingCode(code)) {
-      throw new RetryableAliyunCapacityError(message);
-    }
-    throw new Error(message);
-  }
-
-  return payload;
+function fetchCapacity(input: CapacityRead) {
+  return performAliyunRpcRequest({
+    service: 'ecs',
+    accessKeyId: input.accessKeyId,
+    accessKeySecret: input.accessKeySecret,
+    regionId: input.regionId,
+    action: input.action,
+    parameters: input.parameters,
+    retryOnThrottle: true,
+  });
 }

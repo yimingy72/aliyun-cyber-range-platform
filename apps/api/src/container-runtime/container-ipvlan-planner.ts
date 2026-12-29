@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import {
+  ipv4ToUint32 as parseStrictIpv4ToUint32,
+  parseIpv4CidrRange,
+  uint32ToIpv4 as formatUint32ToIpv4,
+} from '@aliyun-cyber-range/scenario-runtime/compiled';
 
 import type {
   OpenStackContainerNetworkZoneSpec,
@@ -16,8 +21,6 @@ import type {
 } from './container-runtime.types';
 import { DEFAULT_DOCKER_MTU } from './docker-mtls-client';
 
-const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const CIDR_PATTERN = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/;
 const METADATA_SERVICE_CIDR = '169.254.169.254/32';
 
 const ALLOWED_RULE_DIRECTIONS = new Set(['ingress', 'egress']);
@@ -35,49 +38,33 @@ export interface ParsedIpv4Cidr {
 }
 
 export function ipv4ToUint32(ip: string): number {
-  const match = IPV4_PATTERN.exec(ip.trim());
-  if (!match) {
+  const parsed = parseStrictIpv4ToUint32(ip);
+  if (parsed === null) {
     throw new Error(`Invalid IPv4 address "${ip}".`);
   }
-  const octets = match.slice(1).map(Number);
-  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
-    throw new Error(`Invalid IPv4 address "${ip}".`);
-  }
-  return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+  return parsed;
 }
 
 export function uint32ToIpv4(value: number): string {
-  const unsigned = value >>> 0;
-  return [
-    (unsigned >>> 24) & 0xff,
-    (unsigned >>> 16) & 0xff,
-    (unsigned >>> 8) & 0xff,
-    unsigned & 0xff,
-  ].join('.');
+  return formatUint32ToIpv4(value);
 }
 
 export function parseIpv4Cidr(cidr: string): ParsedIpv4Cidr {
-  const match = CIDR_PATTERN.exec(cidr.trim());
-  if (!match) {
+  const parsed = parseIpv4CidrRange(cidr);
+  if (!parsed) {
     throw new Error(`Invalid IPv4 CIDR "${cidr}".`);
   }
-  const ipInt = ipv4ToUint32(match[1]);
-  const prefixLength = Number(match[2]);
-  if (!Number.isInteger(prefixLength) || prefixLength < 8 || prefixLength > 30) {
-    throw new Error(`Unsupported IPv4 CIDR prefix "/${prefixLength}" in "${cidr}"; expected /8../30.`);
+  if (parsed.prefixLength < 8 || parsed.prefixLength > 30) {
+    throw new Error(`Unsupported IPv4 CIDR prefix "/${parsed.prefixLength}" in "${cidr}"; expected /8../30.`);
   }
-  const maskInt = prefixLength === 0 ? 0 : ((0xffffffff << (32 - prefixLength)) >>> 0);
-  const networkInt = (ipInt & maskInt) >>> 0;
-  const broadcastInt = (networkInt | (~maskInt >>> 0)) >>> 0;
-
   return {
-    cidr: `${uint32ToIpv4(networkInt)}/${prefixLength}`,
-    prefixLength,
-    networkInt,
-    broadcastInt,
-    maskInt,
-    firstUsableInt: (networkInt + 1) >>> 0,
-    lastUsableInt: (broadcastInt - 1) >>> 0,
+    cidr: parsed.cidr,
+    prefixLength: parsed.prefixLength,
+    networkInt: parsed.network,
+    broadcastInt: parsed.broadcast,
+    maskInt: parsed.mask,
+    firstUsableInt: parsed.firstUsable,
+    lastUsableInt: parsed.lastUsable,
   };
 }
 
@@ -115,14 +102,8 @@ export function computeTenantIsolationKey(instanceId: string): string {
 
 function validateRemoteCidr(cidr: string): string {
   const trimmed = cidr.trim();
-  const match = CIDR_PATTERN.exec(trimmed);
-  if (!match) {
+  if (!parseIpv4CidrRange(trimmed)) {
     throw new Error(`Invalid security rule remoteIpPrefix "${cidr}".`);
-  }
-  ipv4ToUint32(match[1]);
-  const prefix = Number(match[2]);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    throw new Error(`Invalid security rule remoteIpPrefix prefix "/${prefix}" in "${cidr}".`);
   }
   return trimmed;
 }

@@ -1,12 +1,26 @@
-import { createHash } from 'node:crypto';
-import * as http from 'node:http';
-import * as https from 'node:https';
-import { Readable } from 'node:stream';
-
 import { retryReadOnlyCloudRequest } from '../provisioning/provision-perf.utils';
 import {
+  appendOpenStackQuery as appendQuery,
+  clearOpenStackTokenCache,
+  dispatchOpenStackHttp,
+  ensureVersionedBaseUrl,
+  hashOpenStackKey as hashShort,
+  nodeTlsRequest,
+  OPENSTACK_MAX_PAGINATION_PAGES as MAX_PAGINATION_PAGES,
+  OPENSTACK_RETRYABLE_HTTP_STATUSES as RETRYABLE_HTTP_STATUSES,
+  OPENSTACK_SAFE_ERROR_CODE_PATTERN as SAFE_ERROR_CODE_PATTERN,
+  OPENSTACK_TOKEN_REFRESH_LEAD_MS as TOKEN_REFRESH_LEAD_MS,
+  openStackInFlightAuth as inFlightAuth,
+  openStackTokenCache as tokenCache,
+  OpenStackRequestError,
+  paginateOpenStackLinks,
+  readSafeOpenStackRequestId as readSafeRequestId,
+  resolveSameOriginNextLink,
+  sanitizeOpenStackErrorSnippet as sanitizeErrorSnippet,
+  validateOpenStackEndpointUrl,
+} from './openstack-transport';
+import {
   buildOpenStackAccountUid,
-  isBlockedMetadataHost,
   isOpenStackIdentifier,
   normalizeOpenStackAuthUrl,
   normalizeOpenStackKeystoneV3Url,
@@ -48,14 +62,10 @@ import {
 } from './openstack-types';
 
 export * from './openstack-types';
+export { clearOpenStackTokenCache, nodeTlsRequest, OpenStackRequestError };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 300_000;
-const TOKEN_REFRESH_LEAD_MS = 60_000;
-const MAX_PAGINATION_PAGES = 100;
-const MAX_TOKEN_CACHE_ENTRIES = 128;
-const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
-const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 const SERVICE_TYPE_ALIASES: Record<OpenStackServiceType, readonly string[]> = {
   identity: ['identity'],
@@ -64,64 +74,6 @@ const SERVICE_TYPE_ALIASES: Record<OpenStackServiceType, readonly string[]> = {
   image: ['image'],
   volumev3: ['volumev3', 'block-storage', 'volumev2', 'volume'],
 };
-
-type CachedTokenEntry = {
-  session: OpenStackAuthSession;
-};
-
-const tokenCache = new Map<string, CachedTokenEntry>();
-const inFlightAuth = new Map<string, Promise<OpenStackAuthSession>>();
-
-export function clearOpenStackTokenCache(): void {
-  tokenCache.clear();
-  inFlightAuth.clear();
-}
-
-function storeCachedToken(cacheKey: string, session: OpenStackAuthSession): void {
-  const now = Date.now();
-  for (const [key, entry] of tokenCache.entries()) {
-    if (entry.session.expiresAt.getTime() - now <= TOKEN_REFRESH_LEAD_MS) {
-      tokenCache.delete(key);
-    }
-  }
-  tokenCache.delete(cacheKey);
-  while (tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
-    const oldestKey = tokenCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    tokenCache.delete(oldestKey);
-  }
-  tokenCache.set(cacheKey, { session });
-}
-
-export class OpenStackRequestError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly service?: string;
-  readonly operation?: string;
-  readonly requestId?: string;
-  readonly retryable: boolean;
-
-  constructor(input: {
-    status: number;
-    code: string;
-    message?: string;
-    service?: string;
-    operation?: string;
-    requestId?: string;
-    retryable?: boolean;
-  }) {
-    const scope = input.service && input.operation ? ` (${input.service}:${input.operation})` : input.service ? ` (${input.service})` : '';
-    const requestPart = input.requestId ? ` [requestId=${input.requestId}]` : '';
-    super(input.message || `OpenStack request failed${scope}: HTTP ${input.status} ${input.code}${requestPart}`);
-    this.name = 'OpenStackRequestError';
-    this.status = input.status;
-    this.code = input.code;
-    this.service = input.service;
-    this.operation = input.operation;
-    this.requestId = input.requestId;
-    this.retryable = input.retryable ?? (input.status === 0 || RETRYABLE_HTTP_STATUSES.has(input.status));
-  }
-}
 
 type LowLevelRequestOptions = {
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -135,249 +87,6 @@ type LowLevelRequestOptions = {
   operation: string;
   extraSecrets?: readonly string[];
 };
-
-function hashShort(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function sanitizeErrorSnippet(raw: string, secrets: readonly string[]): string {
-  let clean = raw.replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4 && clean.includes(secret)) {
-      clean = clean.split(secret).join('***');
-    }
-  }
-  return clean;
-}
-
-function readSafeRequestId(headers: Headers, secrets: readonly string[]): string | undefined {
-  const raw = headers.get('x-openstack-request-id') ?? headers.get('x-compute-request-id');
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(trimmed)) return undefined;
-  if (secrets.some((secret) => secret && trimmed.includes(secret))) return undefined;
-  return trimmed;
-}
-
-function ensureVersionedBaseUrl(endpointUrl: string, versionPath: string): string {
-  const trimmed = endpointUrl.replace(/\/+$/, '');
-  const versionRegex = new RegExp(`/${versionPath.replace('.', '\\.')}(?:/.*)?$`);
-  if (versionRegex.test(trimmed)) {
-    return trimmed;
-  }
-  return `${trimmed}/${versionPath}`;
-}
-
-function appendQuery(baseUrl: string, path: string, query?: Record<string, string | number | boolean | undefined>): string {
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const url = new URL(`${baseUrl.replace(/\/+$/, '')}${normalizedPath}`);
-  if (query) {
-    for (const [key, value] of Object.entries(query)) {
-      if (value === undefined) continue;
-      url.searchParams.set(key, String(value));
-    }
-  }
-  return url.toString();
-}
-
-function isReadableStream(value: unknown): value is ReadableStream<Uint8Array> {
-  return Boolean(value && typeof value === 'object' && typeof (value as ReadableStream).getReader === 'function');
-}
-
-function isAsyncIterable(value: unknown): value is AsyncIterable<Uint8Array> {
-  return Boolean(value && typeof value === 'object' && Symbol.asyncIterator in (value as object));
-}
-
-function toWebReadableStream(data: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> {
-  const iterator = data[Symbol.asyncIterator]();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const next = await iterator.next();
-      if (next.done) {
-        controller.close();
-      } else {
-        controller.enqueue(next.value);
-      }
-    },
-    async cancel() {
-      if (typeof iterator.return === 'function') {
-        await iterator.return();
-      }
-    },
-  });
-}
-
-function toNodeReadable(data: OpenStackUploadStreamData): Readable {
-  if (data instanceof Readable) {
-    return data;
-  }
-  if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
-    return Readable.from([Buffer.from(data)]);
-  }
-  if (isReadableStream(data)) {
-    return Readable.fromWeb(data as unknown as import('node:stream/web').ReadableStream);
-  }
-  return Readable.from(data);
-}
-
-export async function nodeTlsRequest(input: {
-  url: string;
-  method: string;
-  headers: Record<string, string>;
-  body?: string | OpenStackUploadStreamData;
-  timeoutMs: number;
-  abortSignal?: AbortSignal;
-  insecure: boolean;
-  caCert?: string;
-}): Promise<Response> {
-  if (input.abortSignal?.aborted) {
-    throw new Error('OpenStack request aborted');
-  }
-  const parsed = new URL(input.url);
-  const isHttps = parsed.protocol === 'https:';
-  const transport = isHttps ? https : http;
-  const agent = isHttps
-    ? new https.Agent({
-        rejectUnauthorized: !input.insecure,
-        ...(input.caCert ? { ca: input.caCert } : {}),
-        keepAlive: false,
-      })
-    : undefined;
-
-  return new Promise<Response>((resolve, reject) => {
-    let settled = false;
-    let readable: Readable | null = null;
-    let activeRes: http.IncomingMessage | null = null;
-    let req: http.ClientRequest | null = null;
-
-    const onAbort = () => {
-      finishReject(new Error('OpenStack request aborted'));
-    };
-
-    const cleanup = (destroyStreams: boolean) => {
-      clearTimeout(totalTimer);
-      input.abortSignal?.removeEventListener('abort', onAbort);
-      if (destroyStreams) {
-        if (readable) {
-          try {
-            if (req) readable.unpipe(req);
-          } catch {
-            // ignore unpipe error during teardown
-          }
-          if (!readable.destroyed) readable.destroy();
-        }
-        if (activeRes && !activeRes.destroyed) {
-          activeRes.destroy();
-        }
-        if (req && !req.destroyed) {
-          req.destroy();
-        }
-      }
-      agent?.destroy();
-    };
-
-    const finishResolve = (response: Response) => {
-      if (settled) return;
-      settled = true;
-      cleanup(false);
-      resolve(response);
-    };
-
-    const finishReject = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup(true);
-      reject(error instanceof Error ? error : new Error(String(error)));
-    };
-
-    input.abortSignal?.addEventListener('abort', onAbort, { once: true });
-    if (input.abortSignal?.aborted) {
-      finishReject(new Error('OpenStack request aborted'));
-      return;
-    }
-
-    const totalTimer = setTimeout(() => {
-      finishReject(new Error('OpenStack request timed out'));
-    }, Math.max(1, input.timeoutMs));
-    totalTimer.unref?.();
-
-    req = transport.request(
-      parsed,
-      {
-        method: input.method,
-        headers: input.headers,
-        agent,
-        timeout: input.timeoutMs,
-      },
-      (res) => {
-        activeRes = res;
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer | string) => {
-          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-        });
-        res.on('aborted', () => {
-          finishReject(new Error('OpenStack response stream aborted prematurely'));
-        });
-        res.on('close', () => {
-          if (!settled && !res.complete) {
-            finishReject(new Error('OpenStack response closed before completion'));
-          }
-        });
-        res.on('end', () => {
-          try {
-            const status = res.statusCode ?? 500;
-            const headers = new Headers();
-            for (const [key, value] of Object.entries(res.headers)) {
-              if (value === undefined) continue;
-              if (Array.isArray(value)) {
-                for (const item of value) headers.append(key, item);
-              } else {
-                headers.set(key, value);
-              }
-            }
-            const rawBody = Buffer.concat(chunks);
-            const nullBodyStatus = status === 204 || status === 205 || status === 304;
-            finishResolve(new Response(nullBodyStatus ? null : rawBody, { status, headers }));
-          } catch (error) {
-            finishReject(error);
-          }
-        });
-        res.on('error', finishReject);
-      },
-    );
-
-    req.on('timeout', () => {
-      finishReject(new Error('OpenStack request timed out'));
-    });
-    req.on('error', finishReject);
-    req.on('close', () => {
-      if (!settled && readable && !readable.readableEnded) {
-        try {
-          if (req) readable.unpipe(req);
-        } catch {
-          // ignore
-        }
-        if (!readable.destroyed) readable.destroy();
-      }
-    });
-
-    if (input.body === undefined) {
-      req.end();
-      return;
-    }
-    if (typeof input.body === 'string' || input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) {
-      req.end(input.body);
-      return;
-    }
-    try {
-      readable = toNodeReadable(input.body);
-      readable.on('error', finishReject);
-      readable.pipe(req);
-    } catch (error) {
-      finishReject(error);
-    }
-  });
-}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -770,9 +479,9 @@ export class OpenStackClient {
 
   async authenticate(options: { forceRefresh?: boolean } = {}): Promise<OpenStackAuthSession> {
     if (!options.forceRefresh) {
-      const cached = tokenCache.get(this.cacheKey);
-      if (cached && cached.session.expiresAt.getTime() - Date.now() > TOKEN_REFRESH_LEAD_MS) {
-        return cached.session;
+      const cached = tokenCache.get(this.cacheKey, TOKEN_REFRESH_LEAD_MS);
+      if (cached) {
+        return cached;
       }
     } else {
       tokenCache.delete(this.cacheKey);
@@ -896,53 +605,34 @@ export class OpenStackClient {
   }
 
   async listFlavors(regionId?: string): Promise<OpenStackFlavor[]> {
-    const session = await this.authenticate();
-    const base = this.resolveEndpoint(session, 'compute', regionId);
-    let nextUrl: string | null = appendQuery(base, '/flavors/detail');
-    const seen = new Set<string>();
-    const results: OpenStackFlavor[] = [];
-
-    for (let page = 0; page < MAX_PAGINATION_PAGES && nextUrl; page += 1) {
-      const currentUrl: string = nextUrl;
-      const data = await this.authedJsonRequest<{
-        flavors?: unknown;
-        flavors_links?: Array<{ rel?: string; href?: string }>;
-      }>({
-        method: 'GET',
-        url: currentUrl,
-        service: 'compute',
-        operation: 'listFlavors',
-      });
-      const rows = Array.isArray(data?.flavors) ? data.flavors : [];
-      for (const rawItem of rows) {
-        const item = asRecord(rawItem);
-        if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
-        seen.add(item.id);
-        results.push({
-          id: item.id,
-          name: String(item.name ?? item.id),
-          vcpus: readNumber(item.vcpus) ?? 0,
-          ram: readNumber(item.ram) ?? 0,
-          disk: readNumber(item.disk) ?? 0,
-          swap: typeof item.swap === 'number' || typeof item.swap === 'string' ? item.swap : undefined,
-          ephemeral: readNumber(item['OS-FLV-EXT-DATA:ephemeral']),
-          isPublic:
-            typeof item['os-flavor-access:is_public'] === 'boolean'
-              ? item['os-flavor-access:is_public']
-              : undefined,
-          disabled:
-            typeof item['OS-FLV-DISABLED:disabled'] === 'boolean'
-              ? item['OS-FLV-DISABLED:disabled']
-              : undefined,
-          ...(asRecord(item.extra_specs) ? { extraSpecs: readStringMap(item.extra_specs) } : {}),
-        });
-      }
-      const link = Array.isArray(data?.flavors_links)
-        ? data.flavors_links.find((entry) => entry?.rel === 'next' && typeof entry.href === 'string')
-        : undefined;
-      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href, 'compute', 'listFlavors') : null;
-    }
-
+    const { url, base } = await this.serviceUrl('compute', '/flavors/detail', undefined, regionId);
+    const results = await this.listPaginatedCollection({
+      service: 'compute',
+      operation: 'listFlavors',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'flavors',
+      linksKey: 'flavors_links',
+      requireStringId: true,
+      parse: (item): OpenStackFlavor => ({
+        id: String(item.id),
+        name: String(item.name ?? item.id),
+        vcpus: readNumber(item.vcpus) ?? 0,
+        ram: readNumber(item.ram) ?? 0,
+        disk: readNumber(item.disk) ?? 0,
+        swap: typeof item.swap === 'number' || typeof item.swap === 'string' ? item.swap : undefined,
+        ephemeral: readNumber(item['OS-FLV-EXT-DATA:ephemeral']),
+        isPublic:
+          typeof item['os-flavor-access:is_public'] === 'boolean'
+            ? item['os-flavor-access:is_public']
+            : undefined,
+        disabled:
+          typeof item['OS-FLV-DISABLED:disabled'] === 'boolean'
+            ? item['OS-FLV-DISABLED:disabled']
+            : undefined,
+        ...(asRecord(item.extra_specs) ? { extraSpecs: readStringMap(item.extra_specs) } : {}),
+      }),
+    });
     return sortOpenStackFlavors(results);
   }
 
@@ -997,44 +687,29 @@ export class OpenStackClient {
     } = {},
     regionId?: string,
   ): Promise<OpenStackServer[]> {
-    const session = await this.authenticate();
-    const base = this.resolveEndpoint(session, 'compute', regionId);
-    let nextUrl: string | null = appendQuery(base, '/servers/detail', {
-      name: filters.name,
-      status: filters.status,
-      limit: filters.limit,
-      marker: filters.marker,
-      tags: filters.tags?.length ? filters.tags.join(',') : undefined,
-      all_tenants: filters.allTenants ? '1' : undefined,
+    const { url, base } = await this.serviceUrl(
+      'compute',
+      '/servers/detail',
+      {
+        name: filters.name,
+        status: filters.status,
+        limit: filters.limit,
+        marker: filters.marker,
+        tags: filters.tags?.length ? filters.tags.join(',') : undefined,
+        all_tenants: filters.allTenants ? '1' : undefined,
+      },
+      regionId,
+    );
+    return this.listPaginatedCollection({
+      service: 'compute',
+      operation: 'listServers',
+      baseUrl: base,
+      initialUrl: url,
+      itemsKey: 'servers',
+      linksKey: 'servers_links',
+      requireStringId: true,
+      parse: parseServer,
     });
-    const seen = new Set<string>();
-    const results: OpenStackServer[] = [];
-
-    for (let page = 0; page < MAX_PAGINATION_PAGES && nextUrl; page += 1) {
-      const currentUrl: string = nextUrl;
-      const data = await this.authedJsonRequest<{
-        servers?: unknown;
-        servers_links?: Array<{ rel?: string; href?: string }>;
-      }>({
-        method: 'GET',
-        url: currentUrl,
-        service: 'compute',
-        operation: 'listServers',
-      });
-      const rows = Array.isArray(data?.servers) ? data.servers : [];
-      for (const rawItem of rows) {
-        const item = asRecord(rawItem);
-        if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
-        seen.add(item.id);
-        results.push(parseServer(item));
-      }
-      const link = Array.isArray(data?.servers_links)
-        ? data.servers_links.find((entry) => entry?.rel === 'next' && typeof entry.href === 'string')
-        : undefined;
-      nextUrl = link?.href && link.href !== currentUrl ? this.resolveNextLink(base, link.href, 'compute', 'listServers') : null;
-    }
-
-    return results;
   }
 
   async serverAction(
@@ -2072,9 +1747,7 @@ export class OpenStackClient {
     const session = await this.authenticate();
     const rawBase = this.resolveEndpoint(session, 'image', regionId);
     const base = ensureVersionedBaseUrl(rawBase, 'v2');
-    const maxPages = Math.max(1, Math.min(filters.maxPages ?? MAX_PAGINATION_PAGES, MAX_PAGINATION_PAGES));
-
-    let nextUrl: string | null = appendQuery(base, '/images', {
+    const initialUrl = appendQuery(base, '/images', {
       visibility: filters.visibility,
       status: filters.status,
       owner: filters.owner,
@@ -2082,30 +1755,17 @@ export class OpenStackClient {
       tag: filters.tag,
       limit: filters.limit,
     });
-    const seen = new Set<string>();
-    const results: OpenStackImage[] = [];
-
-    for (let page = 0; page < maxPages && nextUrl; page += 1) {
-      const currentUrl: string = nextUrl;
-      const data = await this.authedJsonRequest<{ images?: unknown; next?: unknown }>({
-        method: 'GET',
-        url: currentUrl,
-        service: 'image',
-        operation: 'listImages',
-      });
-      const rows = Array.isArray(data?.images) ? data.images : [];
-      for (const rawItem of rows) {
-        const item = asRecord(rawItem);
-        if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
-        seen.add(item.id);
-        results.push(parseImage(item));
-      }
-      const nextRaw = typeof data?.next === 'string' && data.next.trim() ? data.next.trim() : null;
-      const resolvedNext = nextRaw ? this.resolveNextLink(rawBase, nextRaw, 'image', 'listImages') : null;
-      nextUrl = resolvedNext && resolvedNext !== currentUrl ? resolvedNext : null;
-    }
-
-    return results;
+    return this.listPaginatedCollection({
+      service: 'image',
+      operation: 'listImages',
+      baseUrl: rawBase,
+      initialUrl,
+      itemsKey: 'images',
+      nextField: 'next',
+      maxPages: filters.maxPages ?? MAX_PAGINATION_PAGES,
+      requireStringId: true,
+      parse: parseImage,
+    });
   }
 
   async getImage(imageId: string, regionId?: string): Promise<OpenStackImage | null> {
@@ -2666,7 +2326,7 @@ export class OpenStackClient {
       ...(clockSkewWarning ? { clockSkewWarning } : {}),
     };
 
-    storeCachedToken(this.cacheKey, session);
+    tokenCache.set(this.cacheKey, session, session.expiresAt.getTime(), TOKEN_REFRESH_LEAD_MS);
     return session;
   }
 
@@ -2682,17 +2342,7 @@ export class OpenStackClient {
   }
 
   private validateCatalogEndpointUrl(rawUrl: string): URL | null {
-    const trimmed = rawUrl.trim();
-    if (!trimmed || /[\r\n\t\s]/.test(trimmed)) return null;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-      if (parsed.username !== '' || parsed.password !== '') return null;
-      if (isBlockedMetadataHost(parsed.hostname)) return null;
-      return parsed;
-    } catch {
-      return null;
-    }
+    return validateOpenStackEndpointUrl(rawUrl);
   }
 
   private tryResolveEndpoint(
@@ -2779,52 +2429,22 @@ export class OpenStackClient {
     baseUrl: string;
     initialUrl: string;
     itemsKey: string;
-    linksKey: string;
+    linksKey?: string;
+    nextField?: string;
+    maxPages?: number;
+    requireStringId?: boolean;
     parse: (raw: Record<string, unknown>) => T;
   }): Promise<T[]> {
-    let nextUrl: string | null = input.initialUrl;
-    const seenIds = new Set<string>();
-    const visitedUrls = new Set<string>();
-    const results: T[] = [];
-
-    for (let page = 0; page < MAX_PAGINATION_PAGES && nextUrl; page += 1) {
-      const currentUrl: string = nextUrl;
-      if (visitedUrls.has(currentUrl)) break;
-      visitedUrls.add(currentUrl);
-      const data = await this.authedJsonRequest<Record<string, unknown>>({
-        method: 'GET',
-        url: currentUrl,
-        service: input.service,
-        operation: input.operation,
-      });
-      const rows = Array.isArray(data?.[input.itemsKey]) ? (data[input.itemsKey] as unknown[]) : [];
-      for (const rawItem of rows) {
-        const item = asRecord(rawItem);
-        if (!item) continue;
-        const itemId = typeof item.id === 'string' && item.id ? item.id : null;
-        if (itemId && seenIds.has(itemId)) continue;
-        if (itemId) seenIds.add(itemId);
-        results.push(input.parse(item));
-      }
-      const rawLinks = data?.[input.linksKey];
-      const link = Array.isArray(rawLinks)
-        ? rawLinks.find(
-            (entry): entry is { rel?: string; href?: string } =>
-              Boolean(
-                entry &&
-                  typeof entry === 'object' &&
-                  (entry as { rel?: unknown }).rel === 'next' &&
-                  typeof (entry as { href?: unknown }).href === 'string',
-              ),
-          )
-        : undefined;
-      nextUrl =
-        link?.href && link.href !== currentUrl
-          ? this.resolveNextLink(input.baseUrl, link.href, input.service, input.operation)
-          : null;
-    }
-
-    return results;
+    return paginateOpenStackLinks({
+      ...input,
+      fetchPage: (url) =>
+        this.authedJsonRequest<Record<string, unknown>>({
+          method: 'GET',
+          url,
+          service: input.service,
+          operation: input.operation,
+        }),
+    });
   }
 
   private async serviceUrl(
@@ -2864,37 +2484,7 @@ export class OpenStackClient {
     service = 'openstack',
     operation = 'paginate',
   ): string {
-    let base: URL;
-    let resolved: URL;
-    try {
-      base = new URL(serviceBaseUrl);
-      resolved = new URL(nextHref, base);
-    } catch {
-      throw new OpenStackRequestError({
-        status: 502,
-        code: 'UNTRUSTED_PAGINATION_URL',
-        message: `OpenStack ${service}:${operation} returned an invalid pagination URL`,
-        service,
-        operation,
-        retryable: false,
-      });
-    }
-    if (
-      resolved.origin !== base.origin ||
-      resolved.protocol !== base.protocol ||
-      resolved.username !== '' ||
-      resolved.password !== ''
-    ) {
-      throw new OpenStackRequestError({
-        status: 502,
-        code: 'UNTRUSTED_PAGINATION_URL',
-        message: `OpenStack ${service}:${operation} pagination URL crosses origin or protocol boundary`,
-        service,
-        operation,
-        retryable: false,
-      });
-    }
-    return resolved.toString();
+    return resolveSameOriginNextLink(serviceBaseUrl, nextHref, service, operation);
   }
 
   private assertPathSegment(value: string, field: string, service: string, operation: string): void {
@@ -3015,7 +2605,7 @@ export class OpenStackClient {
         error.operation !== 'authenticate'
       ) {
         const cached = tokenCache.get(this.cacheKey);
-        if (cached && cached.session.token === usedToken) {
+        if (cached && cached.token === usedToken) {
           tokenCache.delete(this.cacheKey);
         }
         return runWithToken(false);
@@ -3083,58 +2673,17 @@ export class OpenStackClient {
   }
 
   private async dispatchHttp(options: LowLevelRequestOptions, timeoutMs: number): Promise<Response> {
-    const headers = options.headers ?? {};
-    const useCustomTls =
-      !this.config.fetchImpl &&
-      options.url.startsWith('https://') &&
-      (this.config.insecure === true || Boolean(this.config.caCert));
-
-    if (useCustomTls) {
-      return nodeTlsRequest({
-        url: options.url,
-        method: options.method,
-        headers,
-        body: options.body,
-        timeoutMs,
-        abortSignal: options.abortSignal,
-        insecure: this.config.insecure === true,
-        caCert: this.config.caCert,
-      });
-    }
-
-    const fetchFn = this.config.fetchImpl ?? globalThis.fetch;
-    let body: BodyInit | undefined;
-    let needsDuplex = false;
-
-    if (options.body !== undefined) {
-      if (typeof options.body === 'string') {
-        body = options.body;
-      } else if (options.body instanceof Uint8Array || Buffer.isBuffer(options.body)) {
-        body = Buffer.from(options.body);
-      } else if (isReadableStream(options.body)) {
-        body = options.body as unknown as BodyInit;
-        needsDuplex = true;
-      } else if (isAsyncIterable(options.body)) {
-        body = toWebReadableStream(options.body) as unknown as BodyInit;
-        needsDuplex = true;
-      }
-    }
-
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = options.abortSignal
-      ? AbortSignal.any([options.abortSignal, timeoutSignal])
-      : timeoutSignal;
-
-    const init: RequestInit & { duplex?: 'half' } = {
+    return dispatchOpenStackHttp({
+      url: options.url,
       method: options.method,
-      headers,
-      body,
-      redirect: 'error',
-      signal,
-      ...(needsDuplex ? { duplex: 'half' } : {}),
-    };
-
-    return fetchFn(options.url, init);
+      headers: options.headers,
+      body: options.body,
+      timeoutMs,
+      abortSignal: options.abortSignal,
+      fetchImpl: this.config.fetchImpl,
+      insecure: this.config.insecure,
+      caCert: this.config.caCert,
+    });
   }
 
   private extractErrorDetail(bodyText: string): { code?: string; message?: string } {

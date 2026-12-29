@@ -1,5 +1,4 @@
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
@@ -191,7 +190,6 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
     module = await Test.createTestingModule({ controllers: [TeachingDurableImportsController, TeachingLearnerAccountsController, TeachingController, PlatformAccountsController], providers: [AdminAuthGuard, OidcPrincipalResolver, PlatformAccountsService, TeachingClassService, TeachingLearnerAccountsService, TeachingLearnerLifecycleService,
       TeachingImportPreviewService, TeachingDurableImportsService, TeachingImportsWorkerService,
       { provide: OidcJwtVerifier, useValue: { verifyAccessToken: async (token: string) => ({ issuer: issuer(), subject: id(`subject-${token.split('.')[0]}`), authorizedParty: 'cyber-range' }) } },
-      { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
       { provide: PrismaService, useValue: db }, { provide: PlatformAccessService, useValue: access },
       { provide: KeycloakAccountProvisioner, useValue: directory },
       { provide: KeycloakIdentityService, useValue: { confirmActive: async (subject: string) => {
@@ -1037,7 +1035,6 @@ const databaseUrl = process.env.UI01_TEST_DATABASE_URL;
         TeachingLearnerPasswordResetsService, TeachingImportsWorkerService,
         { provide: PrismaService, useValue: db }, { provide: PlatformAccessService, useValue: access }, { provide: KeycloakAccountProvisioner, useValue: directory },
         { provide: OidcJwtVerifier, useValue: { verifyAccessToken: async (token: string) => ({ issuer: issuer(), subject: id(`subject-${token.split('.')[0]}`), authorizedParty: 'cyber-range' }) } },
-        { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
         { provide: KeycloakIdentityService, useValue: { confirmActive: async (subject: string) => {
           const user = await directory.getUser(subject); if (!user.enabled) throw new Error('Fixture identity disabled'); return { username: user.username };
         } } },

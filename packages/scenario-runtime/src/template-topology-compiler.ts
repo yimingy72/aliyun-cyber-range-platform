@@ -1,4 +1,16 @@
 import { topologyRegionFields } from './topology-regions';
+import {
+  cidrRangeContains,
+  cidrRangesOverlap,
+  isIpv4InCidrRange,
+  isRfc1918Ipv4Cidr,
+  isStrictIpv4,
+  isUsableHostIpv4InCidr,
+  parseIpv4CidrRange,
+  prefixLengthToIpv4Mask,
+  uint32ToIpv4,
+  type ParsedIpv4CidrRange,
+} from './ipv4-cidr';
 import { isTopologyNodeIconKey, normalizeTopologyNodeIcon } from './topology-node-icons';
 import {
   buildScenarioTemplateSpecFromTopologyGraph,
@@ -468,7 +480,7 @@ function validateGraph(graph: ScenarioGraphDraft, metadata: TemplateAuthoringMet
     throw new Error('腾讯云公网 DNAT 入口网段必须显式开启 SNAT，当前云接口无法保证仅 DNAT 的出网隔离。');
   }
   const isOpenStack = metadata.cloudProvider === 'openstack';
-  let parsedVpcCidrs: Array<{ cidr: string; parsed: { network: number; broadcast: number } }> = [];
+  let parsedVpcCidrs: Array<{ cidr: string; parsed: ParsedIpv4CidrRange }> = [];
 
   if (!isOpenStack) {
     const primaryVpcCidr =
@@ -940,75 +952,39 @@ function cloneGraph(graph: ScenarioGraphDraft): ScenarioGraphDraft {
 }
 
 function isIpv4(value: string) {
-  const parts = value.split('.');
-  return parts.length === 4 && parts.every((part) => /^\d+$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
+  return isStrictIpv4(value);
 }
 
 function isCidr(value: string) {
-  return parseCidr(value) !== null;
+  return parseIpv4CidrRange(value) !== null;
 }
 
 function parseCidr(value: string) {
-  const [ip, prefixText, ...extra] = value.split('/');
-  const ipNumber = parseIpv4(ip ?? '');
-  const prefix = Number(prefixText);
-
-  if (extra.length > 0 || ipNumber === null || !/^\d+$/.test(prefixText ?? '') || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    return null;
-  }
-
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  const network = (ipNumber & mask) >>> 0;
-  const addressCount = 2 ** (32 - prefix);
-
-  return { network, broadcast: network + addressCount - 1 };
-}
-
-function parseIpv4(value: string) {
-  if (!isIpv4(value)) {
-    return null;
-  }
-  const [first, second, third, fourth] = value.split('.').map(Number);
-  return (((first! << 24) >>> 0) + ((second! << 16) >>> 0) + ((third! << 8) >>> 0) + fourth!) >>> 0;
+  return parseIpv4CidrRange(value);
 }
 
 function isIpv4InCidr(ip: string, cidr: string) {
-  const ipNumber = parseIpv4(ip);
-  const parsedCidr = parseCidr(cidr);
-  return ipNumber !== null && parsedCidr !== null && ipNumber >= parsedCidr.network && ipNumber <= parsedCidr.broadcast;
+  return isIpv4InCidrRange(ip, cidr);
 }
 
-function isCidrWithin(cidr: string, containingCidr: { network: number; broadcast: number }) {
-  const parsedCidr = parseCidr(cidr);
-  return parsedCidr !== null && parsedCidr.network >= containingCidr.network && parsedCidr.broadcast <= containingCidr.broadcast;
+function isCidrWithin(cidr: string, containingCidr: ParsedIpv4CidrRange) {
+  const parsedCidr = parseIpv4CidrRange(cidr);
+  return parsedCidr !== null && cidrRangeContains(containingCidr, parsedCidr);
 }
-
-const RFC1918_CIDR_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'].map((cidr) => parseCidr(cidr)!);
 
 function isPrivateIpv4Cidr(cidr: string) {
-  return RFC1918_CIDR_RANGES.some((range) => isCidrWithin(cidr, range));
-}
-
-function formatIpv4(ipNumber: number) {
-  return [
-    (ipNumber >>> 24) & 255,
-    (ipNumber >>> 16) & 255,
-    (ipNumber >>> 8) & 255,
-    ipNumber & 255,
-  ].join('.');
+  return isRfc1918Ipv4Cidr(cidr);
 }
 
 function deriveOpenStackSupernetCidr(cidr: string): string {
-  const [, prefixText] = cidr.trim().split('/');
-  const prefix = Number(prefixText);
-  const parsed = parseCidr(cidr);
-  if (!parsed || !Number.isInteger(prefix)) {
+  const parsed = parseIpv4CidrRange(cidr);
+  if (!parsed) {
     return cidr.trim();
   }
-  const targetPrefix = prefix > 16 ? 16 : prefix;
-  const mask = targetPrefix === 0 ? 0 : (0xffffffff << (32 - targetPrefix)) >>> 0;
+  const targetPrefix = parsed.prefixLength > 16 ? 16 : parsed.prefixLength;
+  const mask = prefixLengthToIpv4Mask(targetPrefix);
   const network = (parsed.network & mask) >>> 0;
-  return `${formatIpv4(network)}/${targetPrefix}`;
+  return `${uint32ToIpv4(network)}/${targetPrefix}`;
 }
 
 function resolveEffectiveVpcCidrs(
@@ -1075,20 +1051,13 @@ function resolveEffectiveVpcCidrs(
 }
 
 function cidrsOverlap(left: string, right: string) {
-  const leftRange = parseCidr(left);
-  const rightRange = parseCidr(right);
-  return leftRange !== null && rightRange !== null && leftRange.network <= rightRange.broadcast && rightRange.network <= leftRange.broadcast;
+  const leftRange = parseIpv4CidrRange(left);
+  const rightRange = parseIpv4CidrRange(right);
+  return leftRange !== null && rightRange !== null && cidrRangesOverlap(leftRange, rightRange);
 }
 
 function isUsableHostIp(ip: string, cidr: string) {
-  const parsedCidr = parseCidr(cidr);
-  const ipNumber = parseIpv4(ip);
-
-  if (!parsedCidr || ipNumber === null) {
-    return false;
-  }
-
-  return parsedCidr.broadcast - parsedCidr.network <= 1 || (ipNumber !== parsedCidr.network && ipNumber !== parsedCidr.broadcast);
+  return isUsableHostIpv4InCidr(ip, cidr);
 }
 
 function registerIpUsage(ipUsage: Map<string, string>, switchId: string, ip: string, usage: string) {

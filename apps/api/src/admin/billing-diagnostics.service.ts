@@ -1,5 +1,5 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository } from './admin.repository';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { PrismaService } from '../database/prisma.service';
 import { BillingBssClient, BillingRpcError, BillingSplitBillUnavailableError, type SplitBillingProduct } from './billing-bss-client';
 import { SystemConfigService } from './system-config.service';
 import { currentPlatformBillingProof, readPlatformBillingStartedAt } from './billing-current-scope';
@@ -17,7 +17,7 @@ const rowFields = [...productFields, 'InstanceID', 'SplitItemID', 'Currency', 'P
 
 @Injectable()
 export class BillingDiagnosticsService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository, private readonly bss: BillingBssClient,
+  constructor(private readonly prisma: PrismaService, private readonly bss: BillingBssClient,
     private readonly config: SystemConfigService) {}
 
   async monthly(input: { billingCycle?: string; ledgerIds?: string } & Record<string, unknown>) {
@@ -27,7 +27,7 @@ export class BillingDiagnosticsService {
       throw new BadRequestException('Select 1 to 100 exact ledger IDs and a billing cycle');
     const scope = getCurrentCloudWorkspaceScope();
     if (!scope || 'system' in scope || scope.provider !== 'alibaba_cloud' || !scope.accountUid) throw new ForbiddenException('Verified Alibaba workspace required');
-    const proof = currentPlatformBillingProof(await loadPlatformBillingProof(this.repository), readPlatformBillingStartedAt());
+    const proof = currentPlatformBillingProof(await loadPlatformBillingProof(this.prisma), readPlatformBillingStartedAt());
     const ledgers = ids.map(id => proof.ledgers.find(row => row.id === id));
     if (ledgers.some(row => !row || row.cloudWorkspaceId !== scope.cloudWorkspaceId || row.cloudProvider !== scope.provider
       || row.cloudAccountUid !== scope.accountUid || !isPlatformCreatedLedger(row, proof))) throw new ForbiddenException('Ledger creation source is outside this workspace');

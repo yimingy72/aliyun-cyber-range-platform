@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { RangeInstanceRecord } from '../../admin/admin.repository';
+import type { RangeInstanceRecord } from '../../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../../admin/openstack-types';
 import { buildOpenStackUserData } from '../openstack-user-data';
 

@@ -5,20 +5,20 @@ import {
   BadGatewayException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 
-import { ADMIN_REPOSITORY, AdminRepository, RangeInstanceRecord } from './admin.repository';
+import type { CloudImageSnapshotRecord, PackedImageArtifactRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { getPlatformImageAssetByIdQuery } from '../database/admin-queries';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { PackedImagesService } from './packed-images.service';
 import { cloudItems, imageRpc, AliyunImageRpcError, isAliyunImageSubmissionRejection } from './aliyun-image-rpc';
-import { describeTencentInstances, assertTencentOwnedInstance } from './tencent-cloud-resources';
-import { requestTencentCloud } from './tencent-cloud-client';
 import { encryptPlatformImageDefaultPassword } from './platform-image-password';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { encodePackedImageDiagnostic, packedImageDiagnostic, type PackedImagePhase } from './packed-image-diagnostic';
@@ -51,12 +51,16 @@ type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | '
 @Injectable()
 export class RangeInstanceNodeActionsService {
   private readonly logger = new Logger(RangeInstanceNodeActionsService.name);
+  private readonly adminTx: AdminTransactionsService;
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     private readonly packedImages: PackedImagesService,
     @Optional() private readonly dnsVerification?: RangeDnsVerificationService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async run(
     rangeInstanceId: string,
@@ -67,7 +71,7 @@ export class RangeInstanceNodeActionsService {
     boundAccountContext?: SystemCloudAccountContext,
     packMode?: 'dry-run',
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -79,9 +83,8 @@ export class RangeInstanceNodeActionsService {
     if (action === 'open-vnc') assertPrivateInstanceUse(instance, '从通用入口打开控制台');
     if (action === 'reboot' && instance.instanceMode === 'single') assertPrivateInstanceUse(instance, '从通用入口重启');
     if (action === 'pack-image') assertPrivateInstanceUse(instance, '打包镜像');
-    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');
-    if (packMode && (action !== 'pack-image' || instance.instanceMode !== 'range' || instance.cloudProvider !== 'tencent_cloud' || !currentUser))
-      throw new ConflictException('参数核验只允许已认证 owner/admin 的腾讯云编排节点。');
+    if (!['alibaba_cloud', 'openstack'].includes(instance.cloudProvider)) throw new ConflictException('该云厂商的节点控制与镜像打包尚未开放。');
+    if (packMode) throw new ConflictException('当前云厂商不支持参数核验。');
 
     if (!isNodeActionName(action)) {
       throw new NotFoundException('Unsupported node action');
@@ -90,12 +93,12 @@ export class RangeInstanceNodeActionsService {
 
     if (instance.instanceMode === 'range') {
       if (instance.status !== 'running') throw new ConflictException('Only running ranges can control nodes');
-      const activeOperation = (await this.adminRepository.listProvisionJobs(instance.id)).some(job => ['pending', 'running'].includes(job.status));
+      const activeOperation = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).some(job => ['pending', 'running'].includes(job.status));
       if (activeOperation) throw new ConflictException('Range instance has an active operation');
     }
 
     if (instance.instanceMode === 'single' && instance.singleInstanceConfig?.executionBackend === 'opentofu' && action !== 'open-vnc') {
-      const job = instance.lastJobId ? await this.adminRepository.getProvisionJobById(instance.lastJobId) : null;
+      const job = instance.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) : null;
       if (job && ['create', 'retry'].includes(job.jobType) && ['pending', 'running'].includes(job.status)) {
         throw new ConflictException('实例仍在完成创建，请等待创建任务结束后操作。');
       }
@@ -110,8 +113,8 @@ export class RangeInstanceNodeActionsService {
     const hostInstanceId = this.resolveHostInstanceId(instance, nodeId);
     const hostNode = this.resolveHostTopologyNode(instance, nodeId);
     const source = instance.instanceMode === 'single' ? instance.singleInstanceConfig : instance.resourceSummary?.executionContext;
-    if ((instance.cloudProvider === 'tencent_cloud' || instance.cloudProvider === 'openstack') && (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId))
-      throw new ConflictException(`${instance.cloudProvider === 'openstack' ? 'OpenStack' : '腾讯云'}节点操作需要已冻结并核验的原云账号。`);
+    if (instance.cloudProvider === 'openstack' && (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId))
+      throw new ConflictException('OpenStack 节点操作需要已冻结并核验的原云账号。');
     const accountContext = boundAccountContext ?? (source?.cloudAccountContextId
       ? await this.systemConfigService.getAccountContextById(source.cloudAccountContextId)
       : await this.systemConfigService.getAccountContext());
@@ -129,7 +132,6 @@ export class RangeInstanceNodeActionsService {
       if (!currentUser || !this.dnsVerification || Object.keys(payload).length) throw new ConflictException('DNS 核验需要认证用户且不接受自定义命令。');
       return this.dnsVerification.verify(rangeInstanceId, nodeId, currentUser, undefined, action === 'apply-dns');
     }
-    if (accountContext.provider === 'tencent_cloud' && action !== 'pack-image') return this.runTencentNodeAction(instance, nodeId, hostInstanceId, action, accountContext);
     if (accountContext.provider === 'openstack' && action !== 'pack-image') return this.runOpenStackNodeAction(instance, nodeId, hostInstanceId, action, accountContext);
 
 
@@ -139,15 +141,6 @@ export class RangeInstanceNodeActionsService {
     if (action === 'open-vnc') return this.openAliyunVnc(instance, nodeId, hostInstanceId, accountContext);
 
     const displayName = payload.displayName?.trim() || `${nodeId}-snapshot`;
-    if (packMode === 'dry-run') {
-      const ownerUserId = instance.ownerUserId ?? instance.createdBy;
-      if (!ownerUserId || !accountContext.accountUid || !accountContext.cloudAccountContextId) throw new ConflictException('参数核验需要明确 owner 和已验证原云账号。');
-      return this.packedImages.dryRunTencentImage({ cloudAccountContextId: accountContext.cloudAccountContextId, cloudAccountUid: accountContext.accountUid, regionId: accountContext.defaultRegion,
-        ownerUserId, sourceRangeInstanceId: rangeInstanceId, sourceHostKey: nodeId, sourceInstanceId: hostInstanceId }, {
-        id: accountContext.cloudAccountContextId, provider: accountContext.provider, accountUid: accountContext.accountUid, regionId: accountContext.defaultRegion,
-        zoneId: accountContext.defaultZoneId, accessKeyId: accountContext.accessKeyId, accessKeySecret: accountContext.accessKeySecret, imageImportBucket: accountContext.imageImportBucket, status: 'ready',
-      }, { name: displayName, description: payload.description?.trim() || null });
-    }
     const defaultHostName = payload.defaultHostName?.trim() || (instance.instanceMode === 'single'
       ? instance.singleInstanceConfig?.hostName?.trim() || null : readHostName(hostNode, nodeId));
     const defaultPassword = payload.defaultPassword?.trim() || instance.runtimeCredentials?.[nodeId]?.password?.trim() || null;
@@ -170,7 +163,7 @@ export class RangeInstanceNodeActionsService {
     if (accountContext.provider === 'openstack' && artifact.imageId) {
       await this.packedImages.endSubmission(artifact.id, artifact.submissionToken).catch(() => undefined);
       const platformImageAsset = artifact.platformImageAssetId
-        ? await this.adminRepository.getPlatformImageAssetById(artifact.platformImageAssetId).catch(() => null)
+        ? await getPlatformImageAssetByIdQuery(this.prisma, artifact.platformImageAssetId).catch(() => null)
         : null;
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId: artifact.imageId }));
       return {
@@ -188,9 +181,7 @@ export class RangeInstanceNodeActionsService {
     let packPhase: PackedImagePhase = 'create_image';
     try {
       if (accountContext.provider === 'alibaba_cloud') await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
-      const createImageResponse = accountContext.provider === 'tencent_cloud'
-        ? await this.packedImages.submitTencentImage(artifact, { ...accountCredentials, provider: 'tencent_cloud' }, { name: displayName, description })
-        : accountContext.provider === 'openstack'
+      const createImageResponse = accountContext.provider === 'openstack'
           ? await this.submitOpenStackPackImage(artifact, accountCredentials, {
               instance,
               hostInstanceId,
@@ -240,9 +231,9 @@ export class RangeInstanceNodeActionsService {
       packPhase = 'persist_image';
       await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { imageId, status: 'creating' });
       packPhase = 'persist_asset';
-      const { platformImageAsset, snapshot } = await this.adminRepository.withPackedImageArtifactClaim(artifact.id, artifact.submissionToken, async claimed => {
+      const { platformImageAsset, snapshot } = await this.adminTx.withPackedImageArtifactClaim(artifact.id, artifact.submissionToken, async (claimed, claimedTx) => {
         const syncedAt = new Date();
-        await claimed.upsertImageSnapshots({
+        await claimedTx.upsertImageSnapshots({
           provider: accountContext.provider,
           accountUid: accountContext.accountUid,
           regionId: accountContext.defaultRegion,
@@ -256,25 +247,30 @@ export class RangeInstanceNodeActionsService {
               lastSyncedAt: syncedAt,
             },
           ],
-      });
+        });
 
-      const snapshot = (await claimed.listImageSnapshots({
-        provider: accountContext.provider,
-        accountUid: accountContext.accountUid,
-        regionId: accountContext.defaultRegion,
-        scope: 'custom',
-        imageId,
-      }))[0];
+        const snapshot = (await claimed.cloudImageSnapshot.findMany({
+          where: {
+            provider: accountContext.provider,
+            accountUid: accountContext.accountUid,
+            regionId: accountContext.defaultRegion,
+            scope: 'custom',
+            imageId,
+          },
+          orderBy: { createdAt: 'desc' },
+        }) as unknown as CloudImageSnapshotRecord[])[0];
 
-      if (!snapshot) {
-        throw new Error('Image snapshot was not persisted after CreateImage');
-      }
+        if (!snapshot) {
+          throw new Error('Image snapshot was not persisted after CreateImage');
+        }
 
-      const { platformImageAsset } = await this.packedImages.persistAsset((await claimed.getPackedImageArtifact(artifact.id))!, snapshot.id, claimed, false);
-      await claimed.updatePackedImageArtifact(artifact.id, { imageId, sourceSnapshotId: snapshot.id, platformImageAssetId: platformImageAsset.id, status: 'creating' });
-      await this.packedImages.upsertLedger((await claimed.getPackedImageArtifact(artifact.id))!, imageId, 'image', undefined, claimed);
+        const loadedArtifact = await claimed.packedImageArtifact.findUnique({ where: { id: artifact.id } }) as unknown as PackedImageArtifactRecord;
+        const { platformImageAsset } = await this.packedImages.persistAsset(loadedArtifact, snapshot.id, claimed, false);
+        await claimed.packedImageArtifact.update({ where: { id: artifact.id }, data: { imageId, sourceSnapshotId: snapshot.id, platformImageAssetId: platformImageAsset.id, status: 'creating' } });
+        const refreshedArtifact = await claimed.packedImageArtifact.findUnique({ where: { id: artifact.id } }) as unknown as PackedImageArtifactRecord;
+        await this.packedImages.upsertLedger(refreshedArtifact, imageId, 'image', undefined, claimed);
 
-      return { platformImageAsset, snapshot };
+        return { platformImageAsset, snapshot };
       });
 
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId }));
@@ -333,8 +329,10 @@ export class RangeInstanceNodeActionsService {
     const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: source.cloudAccountContextId });
     if (!account.accountUidResolved || account.provider !== instance.cloudProvider || source.cloudAccountUid !== account.accountUid
       || source.regionId !== account.defaultRegion || source.cloudAccountContextId !== account.cloudAccountContextId) return { facts };
-    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
-    const inventories = await readPatrolInventories(this.adminRepository, [instance], jobs,
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
+    const inventories = await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, [instance], jobs,
       { provider: account.provider, accountUid: source.cloudAccountUid, cloudWorkspaceId: workspaceId });
     const inventory = inventories.find(item => item.context.cloudAccountContextId === source.cloudAccountContextId
       && item.context.regionId === source.regionId && item.context.zoneId === source.zoneId);
@@ -353,16 +351,7 @@ export class RangeInstanceNodeActionsService {
     for (let offset = 0; offset < hosts.length; offset += 50) {
       const batch = hosts.slice(offset, offset + 50);
       const ids = batch.map(host => host.id);
-      if (account.provider === 'tencent_cloud') {
-        const details = await describeTencentInstances(account, { instanceIds: ids });
-        for (const host of batch) {
-          const matches = details.filter(detail => detail.instanceId === host.id);
-          const detail = matches[0];
-          if (matches.length !== 1 || detail.tags.PlatformCreateJobId !== host.origin) continue;
-          try { assertTencentOwnedInstance(instance, account, detail, host.key); } catch { continue; }
-          facts.set(host.key, observation(detail.status, [detail.publicIp, detail.privateIp]));
-        }
-      } else if (account.provider === 'openstack') {
+      if (account.provider === 'openstack') {
         const client = createOpenStackClient(account);
         for (const host of batch) {
           const server = await client.getServer(host.id, account.defaultRegion);
@@ -410,9 +399,7 @@ export class RangeInstanceNodeActionsService {
       throw new ConflictException('原云账号下的节点当前不允许此操作。');
     const hostId = this.resolveHostInstanceId(instance, key);
     return async () => {
-      const result = await (account.provider === 'tencent_cloud'
-        ? this.submitTencentNodeAction(hostId, action, account)
-        : account.provider === 'openstack'
+      const result = await (account.provider === 'openstack'
           ? this.submitOpenStackNodeAction(hostId, action, account)
           : this.submitAliyunNodePower(hostId, action, account));
       const receipt = 'response' in result ? result.response?.RequestId : null;
@@ -581,41 +568,6 @@ export class RangeInstanceNodeActionsService {
     return { ImageId: created.imageId };
   }
 
-  private async verifyTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string,
-    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>, account: SystemCloudAccountContext) {
-    const [detail] = await describeTencentInstances(account, { instanceIds: [instanceId] });
-    if (!detail) throw new NotFoundException('Tencent CVM node was not found');
-    assertTencentOwnedInstance(instance, account, detail, nodeId);
-    if (action === 'start' && detail.status !== 'Stopped' || ['stop', 'reboot'].includes(action) && detail.status !== 'Running')
-      throw new ConflictException('腾讯云节点当前状态不允许此操作。');
-  }
-
-  private async runTencentNodeAction(instance: RangeInstanceRecord, nodeId: string, instanceId: string,
-    action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns'>, account: SystemCloudAccountContext) {
-    if (action === 'pack-image') throw new ConflictException('腾讯云镜像打包需由已绑定来源的镜像服务执行。');
-    await this.verifyTencentNodeAction(instance, nodeId, instanceId, action, account);
-    return this.submitTencentNodeAction(instanceId, action, account);
-  }
-
-  private async submitTencentNodeAction(instanceId: string, action: Exclude<NodeActionName, 'verify-dns' | 'apply-dns' | 'pack-image'>,
-    account: SystemCloudAccountContext) {
-    const cloudAction = { start: 'StartInstances', stop: 'StopInstances', reboot: 'RebootInstances', 'open-vnc': 'DescribeInstanceVncUrl' }[action];
-    const response = await requestTencentCloud<{ RequestId: string; InstanceVncUrl?: string }>({ service: 'cvm', version: '2017-03-12', action: cloudAction,
-      regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
-      parameters: action === 'open-vnc' ? { InstanceId: instanceId } : { InstanceIds: [instanceId],
-        ...(action === 'stop' || action === 'reboot' ? { StopType: 'SOFT' } : {}), ...(action === 'stop' ? { StoppedMode: 'KEEP_CHARGING' } : {}) } });
-    if (action !== 'open-vnc') return { status: 'accepted', action, response: { RequestId: response.RequestId } };
-    const raw = response.InstanceVncUrl?.trim();
-    if (!raw) throw new BadGatewayException('腾讯云 VNC 响应缺少访问地址。');
-    let decoded: string, url: URL;
-    try { decoded = raw.includes('%') ? decodeURIComponent(raw) : raw; url = new URL(decoded); }
-    catch { throw new BadGatewayException('腾讯云 VNC 地址响应格式不完整。'); }
-    if (url.protocol !== 'wss:' || !/(^|\.)qcloud\.com$/i.test(url.hostname) || url.username || url.password)
-      throw new BadGatewayException('腾讯云 VNC 地址响应不受支持。');
-    return { status: 'accepted', action, vncUrl: raw,
-      webTerminalUrl: `https://img.qcloud.com/qcloud/app/active_vnc/index.html?InstanceVncUrl=${encodeURIComponent(decoded)}` };
-  }
-
   private async verifiedRunningSingle(instance: RangeInstanceRecord) {
     assertPowerAllowsMutation(instance);
     const config = instance.singleInstanceConfig;
@@ -624,7 +576,7 @@ export class RangeInstanceNodeActionsService {
       throw new ConflictException('实例缺少已核验的原云账号或单机资源。');
     }
     const hostId = this.resolveHostInstanceId(instance, config.hostKey);
-    const proven = await readProvenSingleInstanceIds(this.adminRepository, instance, { independentOnly: true });
+    const proven = await readProvenSingleInstanceIds(this.prisma, instance, { independentOnly: true });
     if (!proven.has(hostId)) throw new ConflictException('原开通回执或资源账本无法确认这台主机。');
     const account = await this.systemConfigService.getAccountContextById(config.cloudAccountContextId);
     if (account.provider !== instance.cloudProvider || !account.accountUidResolved || account.cloudAccountContextId !== config.cloudAccountContextId
@@ -632,9 +584,7 @@ export class RangeInstanceNodeActionsService {
       || !account.accessKeyId.trim() || !account.accessKeySecret.trim()) {
       throw new ConflictException('实例云账号与创建时绑定不符。');
     }
-    if (account.provider === 'tencent_cloud') {
-      await this.verifyTencentNodeAction(instance, config.hostKey, hostId, 'reboot', account);
-    } else if (account.provider === 'openstack') {
+    if (account.provider === 'openstack') {
       const client = createOpenStackClient(account);
       const server = await client.getServer(hostId, account.defaultRegion);
       if (!server || server.status.toUpperCase() !== 'ACTIVE') {
@@ -668,12 +618,12 @@ export class RangeInstanceNodeActionsService {
 
   async openVerifiedClassVnc(target: { instanceId: string; workspaceId: string; ownerUserId: string; version: string;
     mode: 'single' | 'range'; nodeId: string; hostId: string }) {
-    const instance = await this.adminRepository.getRangeInstanceById(target.instanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: target.instanceId } }) as unknown as RangeInstanceRecord | null;
     if (!instance?.teachingAttemptId || !instance.teachingPaperItemId || instance.cloudWorkspaceId !== target.workspaceId || instance.ownerUserId !== target.ownerUserId
       || instance.instanceMode !== target.mode || instance.status !== 'running' || instance.updatedAt.toISOString() !== target.version
       || this.resolveHostInstanceId(instance, target.nodeId) !== target.hostId) throw new ConflictException('靶机状态已变化，请核对当前实例。');
     assertPowerAllowsMutation(instance);
-    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } });
     if (jobs.some(job => job.status === 'pending' || job.status === 'running')) throw new ConflictException('靶机仍在执行作业，请等待作业结束。');
     let account: SystemCloudAccountContext;
     if (instance.instanceMode === 'single') {
@@ -684,11 +634,9 @@ export class RangeInstanceNodeActionsService {
       if (!cloud.account || cloud.facts.get(target.nodeId)?.state !== 'running') throw new ConflictException('原云账号下未核验到运行中的节点。');
       account = cloud.account;
     }
-    const result = account.provider === 'tencent_cloud'
-      ? await this.submitTencentNodeAction(target.hostId, 'open-vnc', account)
-      : account.provider === 'openstack'
-        ? await this.submitOpenStackNodeAction(target.hostId, 'open-vnc', account)
-        : await this.openAliyunVnc(instance, target.nodeId, target.hostId, account);
+    const result = account.provider === 'openstack'
+      ? await this.submitOpenStackNodeAction(target.hostId, 'open-vnc', account)
+      : await this.openAliyunVnc(instance, target.nodeId, target.hostId, account);
     if (!result.webTerminalUrl) throw new BadGatewayException('云端暂未返回 VNC 控制台地址。');
     return result.webTerminalUrl;
   }
@@ -699,18 +647,16 @@ export class RangeInstanceNodeActionsService {
     ownerUserId: string;
     version: string;
   }) {
-    const instance = await this.adminRepository.getRangeInstanceById(input.instanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: input.instanceId } }) as unknown as RangeInstanceRecord | null;
     if (!instance || instance.cloudWorkspaceId !== input.workspaceId || instance.ownerUserId !== input.ownerUserId
       || instance.instanceMode !== 'single' || instance.status !== 'running' || instance.updatedAt.toISOString() !== input.version) {
       throw new ConflictException('实例状态已变化，请核对当前状态。');
     }
     const { account, hostId } = await this.verifiedRunningSingle(instance);
     return async () => {
-      const { response } = account.provider === 'tencent_cloud'
-        ? await this.submitTencentNodeAction(hostId, 'reboot', account)
-        : account.provider === 'openstack'
-          ? await this.submitOpenStackNodeAction(hostId, 'reboot', account)
-          : await this.rebootAliyunNode(account, hostId);
+      const { response } = account.provider === 'openstack'
+        ? await this.submitOpenStackNodeAction(hostId, 'reboot', account)
+        : await this.rebootAliyunNode(account, hostId);
       if (typeof response?.RequestId !== 'string' || !response.RequestId.trim()) {
         throw new BadGatewayException('重启请求缺少云端受理回执。');
       }
@@ -734,7 +680,7 @@ export class RangeInstanceNodeActionsService {
     payload: Record<string, string>,
     currentUser?: AuthenticatedUser,
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
       throw new NotFoundException('Single instance not found');
@@ -760,8 +706,8 @@ export class RangeInstanceNodeActionsService {
 
     if(instance.status !== 'running') throw new ConflictException('Single instance action requires running status');
     const config=instance.singleInstanceConfig;
-    if ((instance.cloudProvider === 'tencent_cloud' || instance.cloudProvider === 'openstack') && (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId))
-      throw new ConflictException(`${instance.cloudProvider === 'openstack' ? 'OpenStack' : '腾讯云'}节点操作需要已冻结并核验的原云账号。`);
+    if (instance.cloudProvider === 'openstack' && (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId))
+      throw new ConflictException('OpenStack 节点操作需要已冻结并核验的原云账号。');
     const account=config?.cloudAccountContextId?await this.systemConfigService.getAccountContextById(config.cloudAccountContextId):await this.systemConfigService.getAccountContext();
     if((config?.cloudAccountUid && config.cloudAccountUid!==account.accountUid)||(config?.regionId && config.regionId!==account.defaultRegion)) throw new ConflictException('Instance cloud context does not match its launch identity');
     return this.run(rangeInstanceId, hostKey, action, payload, currentUser, account);
@@ -818,9 +764,9 @@ export class RangeInstanceNodeActionsService {
       ?? (typeof runtimeNode?.platformImageAssetId === 'string' ? runtimeNode.platformImageAssetId : undefined);
 
     if (platformImageAssetId) {
-      const asset = await this.adminRepository.getPlatformImageAssetById(platformImageAssetId);
+      const asset = await getPlatformImageAssetByIdQuery(this.prisma, platformImageAssetId);
       const snapshot = asset?.sourceSnapshotId
-        ? await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId)
+        ? await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } })
         : null;
       const snapshotOsHint = `${snapshot?.osType ?? ''} ${snapshot?.platform ?? ''}`.trim();
 

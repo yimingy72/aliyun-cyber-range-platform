@@ -1,5 +1,10 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt } from 'node:crypto';
+import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  openDotEnvelope,
+  parseHexAes256Key,
+  sealDotEnvelope,
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 const RANDOM_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const RANDOM_LOWER = 'abcdefghijkmnopqrstuvwxyz';
@@ -22,9 +27,9 @@ export function generateRandomPassword(length = 16) {
 }
 
 function credentialKey() {
-  const value = process.env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY?.trim();
-  if (!value || !/^[a-fA-F0-9]{64}$/.test(value)) throw new ServiceUnavailableException('初始凭据服务未配置，请联系管理员。');
-  return Buffer.from(value, 'hex');
+  const key = parseHexAes256Key(process.env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY);
+  if (!key) throw new ServiceUnavailableException('初始凭据服务未配置，请联系管理员。');
+  return key;
 }
 
 export function identityPasswordInputIssue(value: string) {
@@ -63,23 +68,12 @@ export function credentialFingerprint(operationId: string, payload: string) {
 }
 
 export function encryptIdentityCredential(operationId: string, password: string) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', credentialKey(), iv);
-  cipher.setAAD(Buffer.from(operationId));
-  const ciphertext = Buffer.concat([cipher.update(password, 'utf8'), cipher.final()]);
-  return [iv, cipher.getAuthTag(), ciphertext].map(value => value.toString('base64url')).join('.');
+  return sealDotEnvelope(credentialKey(), password, { aad: Buffer.from(operationId) });
 }
 
 export function decryptIdentityCredential(operationId: string, encrypted: string) {
   try {
-    const parts = encrypted.split('.');
-    if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) throw new Error();
-    const [iv, tag, ciphertext] = parts.map(value => Buffer.from(value, 'base64url'));
-    if (iv.length !== 12 || tag.length !== 16 || !ciphertext.length) throw new Error();
-    const decipher = createDecipheriv('aes-256-gcm', credentialKey(), iv);
-    decipher.setAAD(Buffer.from(operationId));
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return openDotEnvelope(credentialKey(), encrypted, { aad: Buffer.from(operationId) });
   } catch {
     throw new ServiceUnavailableException('本次初始凭据不可读取，请重新发起密码重置。');
   }

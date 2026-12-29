@@ -1,13 +1,19 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord, type RangeResourceSummary, } from './admin.repository';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
+import { getSingleInstanceNetworkProfileQuery } from '../database/admin-queries';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
+import { type ProvisionJobRecord, type RangeInstanceRecord, type RangeResourceSummary, type SingleInstanceNetworkProfileRecord } from './admin-record.types';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } from './billing-ledger-sync';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { PlatformPortMappingService } from './platform-port-mapping.service';
 import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from './aliyun-error-code';
-import { describeTencentInstances, describeTencentResourceInventory, readTencentAttachedDiskInventory, assertTencentOwnedInstance, terminateTencentInstances } from './tencent-cloud-resources';
+import {
+  buildAliyunArrayParameters,
+  performAliyunRpcRequest as executeAliyunRpcRequest,
+} from './aliyun-rpc-client';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds, type AttachedDiskInventory } from './instance-disk-inventory';
 import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 import type { OpenStackServer } from './openstack-types';
@@ -91,11 +97,15 @@ export class SingleInstanceBatchExecutionService {
   private inFlight = 0;
   private queue: Array<() => void> = [];
   private readonly pendingInstanceDescribes = new Map<string, PendingInstanceDescribe[]>();
+  private readonly adminTx: AdminTransactionsService;
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
   async runWithSlot<T>(work: () => Promise<T>): Promise<T> {
     if (this.inFlight >= this.maxConcurrency) {
       await new Promise<void>((resolve) => {
@@ -115,13 +125,11 @@ export class SingleInstanceBatchExecutionService {
   }
   async findCloudInstanceIdsByRangeInstanceId(rangeInstanceId: string, instance?: RangeInstanceRecord) {
     return this.runWithSlot(async () => {
-      const scopedInstance = instance ?? await this.adminRepository.getRangeInstanceById(rangeInstanceId);
+      const scopedInstance = instance ?? await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
       if (!scopedInstance || scopedInstance.id !== rangeInstanceId) throw new UnverifiedSingleInstanceAccountError('缺少原云账号绑定，需核验实例来源后才能继续。');
       const accountContext = await this.resolveInstanceAccount(scopedInstance);
       const details = accountContext.provider === 'openstack'
         ? await this.describeOpenStackInstancesByRangeTag(accountContext, rangeInstanceId)
-        : accountContext.provider === 'tencent_cloud'
-        ? await describeTencentInstances(accountContext, { tags: { RangeInstanceId: rangeInstanceId } })
         : await this.findSingleInstanceDetailsByRangeInstanceTag({
         accessKeyId: accountContext.accessKeyId,
         accessKeySecret: accountContext.accessKeySecret,
@@ -149,11 +157,10 @@ export class SingleInstanceBatchExecutionService {
           if (!config)
             throw new Error('Single instance config missing');
           const accountContext = await this.resolveInstanceAccount(first);
-          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances must be created by OpenTofu; native creation is disabled');
-          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances must be created by OpenTofu; native creation is disabled');
+          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Only Alibaba Cloud supports legacy native single-instance creation');
           const profile = config.networkProfileId
-            ? await this.adminRepository.getSingleInstanceNetworkProfileById(config.networkProfileId)
-            : await this.adminRepository.getSingleInstanceNetworkProfile({ provider: first.cloudProvider,
+            ? await this.prisma.singleInstanceNetworkProfile.findUnique({ where: { id: config.networkProfileId } }) as unknown as SingleInstanceNetworkProfileRecord | null
+            : await getSingleInstanceNetworkProfileQuery(this.prisma, { provider: first.cloudProvider,
               cloudAccountUid: config.cloudAccountUid ?? undefined, regionId: accountContext.defaultRegion, zoneId: accountContext.defaultZoneId });
           if (!profile || profile.regionId !== accountContext.defaultRegion
             || (config.cloudAccountUid && profile.cloudAccountUid !== config.cloudAccountUid))
@@ -195,7 +202,7 @@ export class SingleInstanceBatchExecutionService {
                 if (deadline && maySubmit) assertCloudReleaseDeadlineCanCreate(deadline);
                 const claimedConfig = { ...frozenConfig, resolvedInstanceType: memberType, nativeCreateJobId: item.job.id,
                   ...(deadline ? { autoReleaseTime: deadline.cloudReleaseAt, cloudReleaseDeadline: structuredClone(deadline) } : {}) };
-                if (!(await this.adminRepository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: claimedConfig }))) throw new LostSingleInstanceClaimError();
+                if (!(await this.adminTx.commitSingleInstanceClaim(item.job, { singleInstanceConfig: claimedConfig }))) throw new LostSingleInstanceClaimError();
                 item.instance.singleInstanceConfig = claimedConfig;
               }
               if (previousRequest && !knownIds.length) {
@@ -225,7 +232,7 @@ export class SingleInstanceBatchExecutionService {
                 if (knownIds.length !== 1)
                   throw new Error(`RunInstances returned ${knownIds.length} instance ids`);
                 await this.assertCurrent(item);
-                const saved = await this.adminRepository.commitSingleInstanceClaim(item.job, {
+                const saved = await this.adminTx.commitSingleInstanceClaim(item.job, {
                   resourceSummary: { mode: 'ecs-native', vpcId: profile.vpcId, hostIds: { [item.instance.singleInstanceConfig!.hostKey]: knownIds[0] }, resolvedInstanceType: memberType },
                 });
                 if (!saved)
@@ -253,7 +260,7 @@ export class SingleInstanceBatchExecutionService {
         }
         catch (error) {
           for (const item of group) {
-            const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+            const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
             const sourceUnverified = error instanceof UnverifiedSingleInstanceAccountError;
             await this.markCreateFailure([item], sourceUnverified ? error.message : current?.errorSummary ?? (error instanceof Error ? error.message : 'Native batch preparation failed'), false, sourceUnverified || Boolean(current?.singleInstanceConfig?.nativeCreateJobId) || current?.status === 'destroy_failed' || Object.values(current?.resourceSummary?.hostIds ?? {}).length > 0);
           }
@@ -268,15 +275,14 @@ export class SingleInstanceBatchExecutionService {
         try {
           await this.assertCurrent(item);
           const accountContext = await this.resolveInstanceAccount(item.instance);
-          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances require their OpenTofu workspace for destruction');
-          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances require their OpenTofu workspace for destruction');
+          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Non-Alibaba instances require their OpenTofu workspace for destruction');
           const taggedIds = await this.findSingleInstanceIdsByRangeInstanceTag({ accessKeyId: accountContext.accessKeyId,
             accessKeySecret: accountContext.accessKeySecret, regionId: accountContext.defaultRegion, rangeInstanceId: item.instance.id });
           const instanceIds = [...new Set([...Object.values(item.instance.resourceSummary?.hostIds ?? {}), ...taggedIds])];
           await this.assertCurrent(item);
           if (instanceIds.length) {
-            const current = await this.adminRepository.getRangeInstanceById(item.instance.id) ?? item.instance;
-            const proven = await readProvenSingleInstanceIds(this.adminRepository, current);
+            const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null) ?? item.instance;
+            const proven = await readProvenSingleInstanceIds(this.prisma, current);
             if (instanceIds.some(id => !proven.has(id))) throw new Error('Tagged native ECS candidate has no independent persisted physical creation identity');
             await this.rememberCleanupResources(item, accountContext, instanceIds);
             await this.deleteInstancesWithRetry({ accessKeyId: accountContext.accessKeyId,
@@ -308,13 +314,13 @@ export class SingleInstanceBatchExecutionService {
         const [detail] = await this.describeInstances({ accountContext, instanceIds: [instanceId] });
         if (!detail) {
           await this.assertCurrent(item);
-          await this.adminRepository.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
+          await this.adminTx.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
           return;
         }
         await this.assertCurrent(item);
         const hostKey = item.instance.singleInstanceConfig?.hostKey ?? 'single-ecs';
         const username = item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root';
-        await this.adminRepository.commitSingleInstanceClaim(item.job, {
+        await this.adminTx.commitSingleInstanceClaim(item.job, {
           status: detail.status === 'Running' && detail.publicIp ? 'running' : 'creating',
           accessEntry: { hostRole: hostKey, publicIp: detail.publicIp, privateIp: detail.privateIp, ssh: detail.publicIp && username !== 'Administrator' ? `ssh ${username}@${detail.publicIp}` : null },
           runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, detail),
@@ -342,17 +348,15 @@ export class SingleInstanceBatchExecutionService {
       catch (error) {
         if (error instanceof LostSingleInstanceClaimError)
           return;
-        await this.adminRepository.commitSingleInstanceClaim(item.job, {}, { status: 'failed', finishedAt: new Date(), errorSummary: error instanceof Error ? error.message : 'Refresh failed' });
+        await this.adminTx.commitSingleInstanceClaim(item.job, {}, { status: 'failed', finishedAt: new Date(), errorSummary: error instanceof Error ? error.message : 'Refresh failed' });
       }
     });
   }
   async resolveInstanceAccount(instance: RangeInstanceRecord) {
-    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(instance.cloudProvider)) {
+    if (!['alibaba_cloud', 'openstack'].includes(instance.cloudProvider)) {
       throw new UnverifiedSingleInstanceAccountError('该云厂商的单实例执行与回收尚未开放；已保留资源材料。');
     }
     const config = instance.singleInstanceConfig;
-    if (instance.cloudProvider === 'tencent_cloud' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim() || !config.zoneId?.trim()))
-      throw new UnverifiedSingleInstanceAccountError('腾讯云实例需要完整冻结的 OpenTofu 来源、地域和可用区；已保留资源材料。');
     if (instance.cloudProvider === 'openstack' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim()))
       throw new UnverifiedSingleInstanceAccountError('OpenStack 实例需要完整冻结的 OpenTofu 来源与区域；已保留资源材料。');
     if (!config?.cloudAccountContextId?.trim() || !config.cloudAccountUid?.trim()) {
@@ -379,13 +383,13 @@ export class SingleInstanceBatchExecutionService {
     summary: RangeResourceSummary, destroying = false, assertLease: () => Promise<void> = async () => {}) {
     await assertLease();
     await this.assertCurrent(item);
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
     summary = { ...current?.resourceSummary, ...summary,
       dataDiskIds: { ...current?.resourceSummary?.dataDiskIds, ...summary.dataDiskIds } };
     await assertLease();
-    if (!await this.adminRepository.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) throw new LostSingleInstanceClaimError();
+    if (!await this.adminTx.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) throw new LostSingleInstanceClaimError();
     await assertLease();
-    await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: item.instance, resourceSummary: summary,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: item.instance, resourceSummary: summary,
       regionId: account.defaultRegion, cloudAccountUid: account.accountUid, sourceProvisionJobId: item.job.id, billingStartAt: item.instance.createdAt });
     const expectedTags: Record<string, string> = { CreatedBy: 'cyber-range-platform', RangeInstanceId: item.instance.id,
       PlatformScope: item.instance.ownerUserId ? 'user' : 'platform',
@@ -401,11 +405,6 @@ export class SingleInstanceBatchExecutionService {
       await this.assertCurrent(item);
       const disks: AttachedDiskInventory = account.provider === 'openstack'
         ? await this.readOpenStackAttachedDiskInventory(account, instanceId)
-        : account.provider === 'tencent_cloud'
-        ? await readTencentAttachedDiskInventory(account, instanceId, {
-          systemDiskIds: knownSystemDiskIds,
-          dataDiskIds: knownDataDiskIds,
-          previouslyInventoried: inventoriedHostIds.has(instanceId) }, expectedTags)
         : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
         accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
         instanceId, knownSystemDiskIds,
@@ -423,9 +422,9 @@ export class SingleInstanceBatchExecutionService {
     await assertLease();
     await this.assertCurrent(item);
     await assertLease();
-    if (!await this.adminRepository.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) throw new LostSingleInstanceClaimError();
+    if (!await this.adminTx.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) throw new LostSingleInstanceClaimError();
     await assertLease();
-    await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: item.instance, resourceSummary: summary,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: item.instance, resourceSummary: summary,
       regionId: account.defaultRegion, cloudAccountUid: account.accountUid, sourceProvisionJobId: item.job.id, billingStartAt: item.instance.createdAt });
     await this.recordInstanceCreationInventory(item, account, summary);
     await assertLease();
@@ -433,10 +432,10 @@ export class SingleInstanceBatchExecutionService {
     return summary;
   }
   private async recordInstanceCreationInventory(item: SingleInstanceExecutionItem, account: SystemCloudAccountContext, summary: RangeResourceSummary) {
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id) ?? item.instance;
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null) ?? item.instance;
     const config = current.singleInstanceConfig;
     const sourceId = config?.opentofuCreateJobId ?? config?.nativeCreateJobId;
-    const source = sourceId ? await this.adminRepository.getProvisionJobById(sourceId) : null;
+    const source = sourceId ? await this.prisma.provisionJob.findUnique({ where: { id: sourceId } }) as unknown as ProvisionJobRecord | null : null;
     if (!source || !source.startedAt || source.rangeInstanceId !== current.id || !['create', 'retry'].includes(source.jobType)
       || (source.cloudWorkspaceId ?? 'legacy-unbound') !== (current.cloudWorkspaceId ?? 'legacy-unbound')) return;
     const message = JSON.stringify({ version: 1, cloudProvider: current.cloudProvider, cloudWorkspaceId: current.cloudWorkspaceId ?? 'legacy-unbound',
@@ -445,13 +444,13 @@ export class SingleInstanceBatchExecutionService {
         regionId: account.defaultRegion, zoneId: config?.zoneId ?? account.defaultZoneId },
       resources: { hostIds: summary.hostIds ?? {}, systemDiskIds: summary.systemDiskIds ?? {}, dataDiskIds: summary.dataDiskIds ?? {},
         diskInventoryHostIds: summary.diskInventoryHostIds ?? {}, diskOwnershipProofs: summary.diskOwnershipProofs ?? {} } });
-    if ((await this.adminRepository.listProvisionJobStepLogs(source.id)).some(log => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) return;
+    if ((await this.prisma.provisionJobStepLog.findMany({ where: { jobId: source.id }, orderBy: { createdAt: 'asc' } })).some(log => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) return;
     const now = new Date();
-    await this.adminRepository.createProvisionJobStepLog({ jobId: source.id, stepName: 'range_resource_inventory', status: 'succeeded',
-      message, startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: source.id, stepName: 'range_resource_inventory', status: 'succeeded',
+      message, startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
   }
   async assertInstanceDisksAbsent(instance: RangeInstanceRecord, account: SystemCloudAccountContext) {
-    const current = await this.adminRepository.getRangeInstanceById(instance.id);
+    const current = await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null;
     if (account.provider === 'openstack') {
       if (!account.providerConfig) {
         throw new Error('OpenStack Cinder volume absence verification requires providerConfig');
@@ -478,26 +477,6 @@ export class SingleInstanceBatchExecutionService {
       }
       return;
     }
-    if (account.provider === 'tencent_cloud') {
-      const summary = current?.resourceSummary ?? instance.resourceSummary;
-      const [byId, byTag] = await Promise.all([
-        describeTencentResourceInventory(account, 'disk', { ids: inventoryDiskIds(summary) }),
-        describeTencentResourceInventory(account, 'disk', { tags: { RangeInstanceId: instance.id } }),
-      ]);
-      if (byId.length || byTag.length) throw new Error('Tencent CBS disks remain after instance deletion; retain billing evidence');
-      const ledgers = (await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: instance.id }))
-        .filter(ledger => !ledger.releasedAt && !['image', 'snapshot'].includes(ledger.cloudResourceType));
-      if (ledgers.some(ledger => ledger.cloudProvider !== 'tencent_cloud' || ledger.cloudAccountUid !== account.accountUid || ledger.regionId !== account.defaultRegion || ledger.ownerUserId !== instance.ownerUserId || ledger.rangeInstanceId !== instance.id))
-        throw new Error('Tencent cleanup billing evidence conflicts with its frozen account; no ledger may be released');
-      for (const [ledgerKind, cloudKind] of [['ecs', 'ecs'], ['disk', 'disk'], ['eip', 'eip'], ['nat_gateway', 'nat']] as const) {
-        const ids = ledgers.filter(ledger => ledger.cloudResourceType === ledgerKind).map(ledger => ledger.cloudResourceId);
-        if ((await describeTencentResourceInventory(account, cloudKind, { ids })).length)
-          throw new Error('Tencent member billing resources remain; retain billing evidence');
-      }
-      if (ledgers.some(ledger => !['ecs', 'disk', 'eip', 'nat_gateway'].includes(ledger.cloudResourceType)))
-        throw new Error('Tencent member contains an unsupported billable resource; preserve recovery material');
-      return;
-    }
     const remaining = await findExistingInventoryDiskIds((action, parameters) => this.performAliyunRpcRequest({
       accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
       inventoryDiskIds(current?.resourceSummary ?? instance.resourceSummary));
@@ -510,7 +489,6 @@ export class SingleInstanceBatchExecutionService {
     return this.runWithSlot(async () => {
       const account = await this.resolveInstanceAccount(instance);
       if (account.provider === 'openstack') return this.describeOpenStackInstancesByRangeTag(account, instance.id);
-      if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { tags: { RangeInstanceId: instance.id } });
       return this.findSingleInstanceDetailsByRangeInstanceTag({ accessKeyId: account.accessKeyId,
         accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, rangeInstanceId: instance.id }, true);
     });
@@ -522,7 +500,6 @@ export class SingleInstanceBatchExecutionService {
     const account = await this.resolveInstanceAccount(item.instance);
     const ids = [...new Set(instanceIds)];
     if (account.provider === 'openstack') return this.deleteOwnedOpenStackOpenTofuInstances(item, account, ids, assertLease);
-    if (account.provider === 'tencent_cloud') return this.deleteOwnedTencentOpenTofuInstances(item, account, ids, assertLease);
     const matches = (detail: NormalizedInstanceDetail) => ids.includes(detail.instanceId)
       && detail.tags.RangeInstanceId === item.instance.id && detail.tags.SingleInstanceBatchId === item.instance.singleInstanceBatchId
       && detail.tags.CloudAccountUid === item.instance.singleInstanceConfig?.cloudAccountUid
@@ -534,8 +511,8 @@ export class SingleInstanceBatchExecutionService {
     await this.assertCurrent(item);
     const before = await this.describeInstances({ accountContext: account, instanceIds: ids });
     if (before.some((detail) => !matches(detail))) throw new Error('Emergency cleanup ownership could not be verified');
-    const original = await this.adminRepository.getRangeInstanceById(item.instance.id) ?? item.instance;
-    const proven = await readProvenSingleInstanceIds(this.adminRepository, original);
+    const original = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null) ?? item.instance;
+    const proven = await readProvenSingleInstanceIds(this.prisma, original);
     if (ids.some(id => !proven.has(id))) throw new Error('Emergency cleanup ownership has no independent persisted physical creation identity');
     await assertLease();
     await this.assertCurrent(item);
@@ -555,56 +532,10 @@ export class SingleInstanceBatchExecutionService {
     }
     throw new Error('Emergency cleanup absence could not be confirmed');
   }
-  private async deleteOwnedTencentOpenTofuInstances(item: SingleInstanceExecutionItem, account: SystemCloudAccountContext, ids: string[], assertLease: () => Promise<void>) {
-    if (!ids.length) throw new Error('Tencent emergency cleanup requires a recorded physical creation identity; empty tag queries cannot prove no unknown submission');
-    const config = item.instance.singleInstanceConfig!;
-    const sourceJobId = config.opentofuCreateJobId;
-    const sourceJob = sourceJobId ? await this.adminRepository.getProvisionJobById(sourceJobId) : null;
-    if (!sourceJobId || !sourceJob || sourceJob.rangeInstanceId !== item.instance.id || !['create', 'retry'].includes(sourceJob.jobType))
-      throw new Error('Tencent emergency cleanup requires a durable original creation job');
-    const intent = createHash('sha256').update(JSON.stringify(['tencent_cloud', config.cloudAccountContextId, config.cloudAccountUid,
-      config.regionId, config.zoneId, item.instance.singleInstanceBatchId, item.instance.id, sourceJobId])).digest('hex').slice(0, 32);
-    const matches = (detail: NormalizedInstanceDetail) => {
-      assertTencentOwnedInstance(item.instance, account, detail, config.hostKey);
-      if (!ids.includes(detail.instanceId) || detail.tags.PlatformCreateJobId !== sourceJobId || detail.tags.CreationIntentId !== intent)
-        throw new Error('Tencent emergency cleanup resource has no exact creation intent proof');
-    };
-    await assertLease(); await this.assertCurrent(item);
-    const resources = await describeTencentResourceInventory(account, 'ecs', { ids });
-    for (const resource of resources) {
-      matches(resource.detail!);
-      if (resource.chargeType !== 'POSTPAID_BY_HOUR') throw new Error('Tencent fallback cleanup supports only proven pay-as-you-go CVM');
-    }
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
-    if (resources.some(resource => !Object.values(current?.resourceSummary?.diskInventoryHostIds ?? {}).includes(resource.id)))
-      throw new Error('Tencent fallback cleanup requires persisted complete disk inventory');
-    for (const resource of resources) {
-      const disks = await describeTencentResourceInventory(account, 'disk', { instanceId: resource.id });
-      const known = new Set(inventoryDiskIds(current?.resourceSummary));
-      if (!disks.some(disk => disk.diskUsage === 'SYSTEM_DISK' && known.has(disk.id))
-        || disks.some(disk => disk.shared || (known.has(disk.id) ? disk.deleteWithInstance !== true : disk.deleteWithInstance !== false)))
-        throw new Error('Tencent fallback cleanup cannot prove automatic CBS deletion or safe external attachments; use the frozen OpenTofu state');
-    }
-    await assertLease(); await this.assertCurrent(item);
-    const toTerminate = resources.filter(resource => !['Terminating', 'Terminated'].includes(resource.detail?.status ?? ''));
-    if (toTerminate.length) await terminateTencentInstances(account, toTerminate.map(resource => resource.id));
-    let empty = 0;
-    for (let attempt = 0; attempt < DESTROY_RETRY_ATTEMPTS; attempt++) {
-      await assertLease(); await this.assertCurrent(item);
-      const [byId, byTag] = await Promise.all([describeTencentInstances(account, { instanceIds: ids }),
-        describeTencentInstances(account, { tags: { RangeInstanceId: item.instance.id } })]);
-      [...byId, ...byTag].forEach(matches);
-      if (!byId.length && !byTag.length) {
-        if (++empty >= 2) { await this.assertInstanceDisksAbsent(item.instance, account); return; }
-      } else empty = 0;
-      if (attempt < DESTROY_RETRY_ATTEMPTS - 1) await sleep(readDestroyRetryIntervalMs());
-    }
-    throw new Error('Tencent CVM disappearance has not been verified; preserve recovery and billing evidence');
-  }
   private async isCurrent(item: SingleInstanceExecutionItem) {
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
     return current?.instanceMode === 'single' && !['destroyed', 'create_failed'].includes(current.status) && current.lastJobId === item.job.id && Boolean(item.job.startedAt)
-      && await this.adminRepository.heartbeatProvisionJob(item.job.id, item.job.startedAt!, new Date());
+      && await this.adminTx.heartbeatProvisionJob(item.job.id, item.job.startedAt!, new Date());
   }
   private async assertCurrent(item: SingleInstanceExecutionItem) {
     if (!(await this.isCurrent(item)))
@@ -641,7 +572,7 @@ export class SingleInstanceBatchExecutionService {
       if (!byId.length && !byTag.length) {
         consecutiveEmpty += 1;
         if (consecutiveEmpty >= (knownIds.length ? 2 : DESTROY_RETRY_ATTEMPTS)) {
-          const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+          const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
           if (!knownIds.length && current?.singleInstanceConfig?.nativeCreateJobId) throw new Error('ECS creation outcome is unknown; empty queries do not prove cleanup');
           await this.assertInstanceDisksAbsent(item.instance, account);
           return;
@@ -658,7 +589,7 @@ export class SingleInstanceBatchExecutionService {
     }
     throw new Error('ECS deletion could not be confirmed');
   }
-  async assertNetworkUnused(profile: NonNullable<Awaited<ReturnType<AdminRepository['getSingleInstanceNetworkProfileById']>>>, account: SystemCloudAccountContext) {
+  async assertNetworkUnused(profile: SingleInstanceNetworkProfileRecord, account: SystemCloudAccountContext) {
     if (!profile.vpcId)
       return;
     if (account.provider === 'openstack') {
@@ -671,10 +602,6 @@ export class SingleInstanceBatchExecutionService {
       if (computePorts.length) {
         throw new Error('Default network still contains OpenStack Nova instances');
       }
-      return;
-    }
-    if (account.provider === 'tencent_cloud') {
-      if ((await describeTencentInstances(account, { vpcId: profile.vpcId })).length) throw new Error('Default network still contains Tencent CVM instances');
       return;
     }
     const response = await this.performAliyunRpcRequest<AliyunDescribeInstancesResponse>({ accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action: 'DescribeInstances', parameters: { VpcId: profile.vpcId, PageSize: '100' } });
@@ -799,7 +726,6 @@ export class SingleInstanceBatchExecutionService {
   private async requestInstanceDetails(input: InstanceDescribeInput) {
     const account = input.accountContext;
     if (account.provider === 'openstack') return this.describeOpenStackInstancesByIds(account, input.instanceIds);
-    if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { instanceIds: input.instanceIds });
     const response = await this.performAliyunRpcRequest<AliyunDescribeInstancesResponse>({ accessKeyId: account.accessKeyId,
       accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify(input.instanceIds), PageSize: '100' } });
     const raw = response.Instances?.Instance;
@@ -826,7 +752,7 @@ export class SingleInstanceBatchExecutionService {
     item: SingleInstanceExecutionItem;
     instanceId: string;
     systemDiskIds: string[];
-    profile: Awaited<ReturnType<AdminRepository['getSingleInstanceNetworkProfile']>>;
+    profile: SingleInstanceNetworkProfileRecord | null;
     resolvedInstanceType: string;
     accountContext: SystemCloudAccountContext;
   }) {
@@ -845,7 +771,7 @@ export class SingleInstanceBatchExecutionService {
       resolvedImageId: input.item.instance.singleInstanceConfig?.imageId ?? null,
     };
     resourceSummary = await this.captureInstanceDisks(input.item, input.accountContext, resourceSummary);
-    if (!(await this.adminRepository.commitSingleInstanceClaim(input.item.job, {
+    if (!(await this.adminTx.commitSingleInstanceClaim(input.item.job, {
       status: 'creating',
       accessEntry: {
         hostRole: hostKey,
@@ -859,7 +785,8 @@ export class SingleInstanceBatchExecutionService {
       throw new LostSingleInstanceClaimError();
     await this.assertCurrent(input.item);
     await syncRangeInstanceBillingLedger({
-      repository: this.adminRepository,
+      prisma: this.prisma,
+      adminTx: this.adminTx,
       instance: input.item.instance,
       regionId: input.accountContext.defaultRegion,
       cloudAccountUid: input.accountContext.accountUid,
@@ -867,7 +794,7 @@ export class SingleInstanceBatchExecutionService {
       sourceProvisionJobId: input.item.job.id,
       billingStartAt: new Date(),
     });
-    await this.adminRepository.commitSingleInstanceClaim(input.item.job, {}, {
+    await this.adminTx.commitSingleInstanceClaim(input.item.job, {}, {
       status: 'succeeded',
       finishedAt: new Date(),
       errorSummary: null,
@@ -879,7 +806,7 @@ export class SingleInstanceBatchExecutionService {
       const clearedConfig = { ...item.instance.singleInstanceConfig! };
       delete clearedConfig.nativeCreateJobId;
       if (clearRecoveredResourceState) {
-        await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
+        await releaseRangeInstanceBillingLedger(this.prisma, item.instance, new Date());
         if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
           const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
           if (wsId) {
@@ -889,7 +816,7 @@ export class SingleInstanceBatchExecutionService {
       }
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          await this.adminRepository.commitSingleInstanceClaim(item.job, { status: cleanupFailed ? 'destroy_failed' : 'create_failed', errorSummary: message,
+          await this.adminTx.commitSingleInstanceClaim(item.job, { status: cleanupFailed ? 'destroy_failed' : 'create_failed', errorSummary: message,
             ...(clearRecoveredResourceState ? { accessEntry: null, resourceSummary: null, singleInstanceConfig: clearedConfig } : {}) }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
           break;
         }
@@ -922,11 +849,11 @@ export class SingleInstanceBatchExecutionService {
   }
   private async hasUnresolvedNativeCreate(item: SingleInstanceExecutionItem) {
     const createJobId = item.instance.singleInstanceConfig?.nativeCreateJobId;
-    return Boolean(createJobId && (await this.adminRepository.getProvisionJobById(createJobId))?.status !== 'succeeded');
+    return Boolean(createJobId && (await this.prisma.provisionJob.findUnique({ where: { id: createJobId } }))?.status !== 'succeeded');
   }
   private async rememberCleanupResources(item: SingleInstanceExecutionItem, account: SystemCloudAccountContext, ids: string[]) {
     await this.assertCurrent(item);
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
     const summary = { ...(current?.resourceSummary ?? item.instance.resourceSummary ?? {}), mode: 'ecs-native' as const,
       hostIds: Object.fromEntries(ids.map((id, index) => [index === 0 ? item.instance.singleInstanceConfig!.hostKey : `cleanup-${index}`, id])) };
     await this.captureInstanceDisks(item, account, summary, true);
@@ -961,7 +888,7 @@ export class SingleInstanceBatchExecutionService {
     return details;
   }
   private async findSingleInstanceIdsByRangeInstanceTag(input:{accessKeyId:string;accessKeySecret:string;regionId:string;rangeInstanceId:string}) {
-    const instance = await this.adminRepository.getRangeInstanceById(input.rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: input.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!instance) throw new Error('Native cloud lookup requires its bound platform instance');
     const details = await this.findSingleInstanceDetailsByRangeInstanceTag(input, true);
     if (details.some(detail => detail.tags.CreatedBy !== 'cyber-range-platform'
@@ -973,19 +900,19 @@ export class SingleInstanceBatchExecutionService {
 
   private async markDestroyFailure(items: SingleInstanceExecutionItem[], message: string) {
     for (const item of items)
-      await this.adminRepository.commitSingleInstanceClaim(item.job, { status: 'destroy_failed', errorSummary: message }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
+      await this.adminTx.commitSingleInstanceClaim(item.job, { status: 'destroy_failed', errorSummary: message }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
   }
   private async markDestroySucceeded(items: SingleInstanceExecutionItem[]) {
     for (const item of items) {
       await this.assertCurrent(item);
-      await releaseRangeInstanceBillingLedger(this.adminRepository, item.instance, new Date());
+      await releaseRangeInstanceBillingLedger(this.prisma, item.instance, new Date());
       if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
         const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
         if (wsId) {
           await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
         }
       }
-      await this.adminRepository.commitSingleInstanceClaim(item.job, { status: 'destroyed', errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
+      await this.adminTx.commitSingleInstanceClaim(item.job, { status: 'destroyed', errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     }
   }
   private async tagAliyunResources(input: {
@@ -1018,84 +945,15 @@ export class SingleInstanceBatchExecutionService {
     method?: 'GET' | 'POST';
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
-    const execute = async (): Promise<ResponsePayload> => {
-      const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-      const method = input.method ?? 'GET';
-      const signedQuery = signAliyunRpcRequest({
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        RegionId: input.regionId,
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: ALICLOUD_ECS_API_VERSION,
-        ...(input.parameters ?? {}),
-      }, input.accessKeySecret, method);
-      let response: Response;
-      try {
-        response = await fetch(method === 'GET' ? `${endpoint}?${signedQuery}` : endpoint, {
-          method,
-          headers: {
-            Accept: 'application/json',
-            ...(method === 'POST'
-              ? {
-                'Content-Type': 'application/x-www-form-urlencoded',
-              }
-              : {}),
-          },
-          signal: AbortSignal.timeout(30_000),
-          redirect: 'error',
-          ...(method === 'POST'
-            ? {
-              body: signedQuery,
-            }
-            : {}),
-        });
-      } catch (error) {
-        throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-      }
-      const sensitiveValues = [input.accessKeyId, input.accessKeySecret];
-      if (!response.ok) {
-        const code = await readAliyunErrorCode(response, sensitiveValues);
-        const error = new Error(`Aliyun ${input.action} request failed with status ${response.status}${code ? ` (${code})` : ''}`);
-        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code, response.status)) {
-          throw new RetryableNativeAliyunReadError(error.message);
-        }
-        throw error;
-      }
-      let payload: ResponsePayload & {
-        Code?: string;
-      };
-      try {
-        payload = await response.json() as ResponsePayload & {
-          Code?: string;
-        };
-      } catch (error) {
-        if (isAliyunRequestTimeout(error)) {
-          throw new Error(`Aliyun ${input.action} request timed out`);
-        }
-        // The parse error itself can echo response bytes; never surface it.
-        throw new Error(`Aliyun ${input.action} returned an invalid response`);
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-        throw new Error(`Aliyun ${input.action} returned an invalid response`);
-      if (payload.Code !== undefined) {
-        const sanitizedCode = sanitizeAliyunErrorCode(payload.Code, sensitiveValues);
-        const error = new Error(`Aliyun ${input.action} rejected: ${sanitizedCode ?? 'UNCLASSIFIED'}`);
-        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(sanitizedCode)) {
-          throw new RetryableNativeAliyunReadError(error.message);
-        }
-        throw error;
-      }
-      return payload;
-    };
-    if ((input.method ?? 'GET') !== 'GET' || !input.action.startsWith('Describe')) {
-      return execute();
-    }
-    return retryReadOnlyCloudRequest(execute, {
-      isRetryable: (error) => error instanceof RetryableNativeAliyunReadError,
+    return executeAliyunRpcRequest<ResponsePayload>({
+      service: 'ecs',
+      accessKeyId: input.accessKeyId,
+      accessKeySecret: input.accessKeySecret,
+      regionId: input.regionId,
+      action: input.action,
+      method: input.method,
+      parameters: input.parameters,
+      errorStyle: 'native',
     });
   }
 
@@ -1167,8 +1025,8 @@ export class SingleInstanceBatchExecutionService {
       throw new Error('OpenStack emergency cleanup requires a recorded physical creation identity');
     }
     const client = createOpenStackClientForProvisioning(account);
-    const original = (await this.adminRepository.getRangeInstanceById(item.instance.id)) ?? item.instance;
-    const proven = await readProvenSingleInstanceIds(this.adminRepository, original);
+    const original = ((await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null)) ?? item.instance;
+    const proven = await readProvenSingleInstanceIds(this.prisma, original);
     if (ids.some((id) => !proven.has(id))) {
       throw new Error('OpenStack emergency cleanup ownership has no independent persisted physical creation identity');
     }
@@ -1271,23 +1129,6 @@ class RetryableNativeAliyunReadError extends Error {
 function singleExecutionGroupKey(instance: RangeInstanceRecord) {
   const config = instance.singleInstanceConfig;
   return JSON.stringify([instance.ownerUserId, instance.singleInstanceBatchId, config?.cloudAccountContextId, config?.cloudAccountUid, config?.regionId, config?.zoneId, config?.networkProfileId, config?.cpu, config?.memory]);
-}
-function signAliyunRpcRequest(parameters: Record<string, string>, accessKeySecret: string, method: 'GET' | 'POST') {
-  const canonicalizedQuery = Object.entries(parameters)
-    .sort(([leftKey], [rightKey]) => compareAliyunRpcKeys(leftKey, rightKey))
-    .map(([key, value]) => `${percentEncode(key)}=${percentEncode(value)}`)
-    .join('&');
-  const stringToSign = `${method}&${percentEncode('/')}&${percentEncode(canonicalizedQuery)}`;
-  const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
-  return `${canonicalizedQuery}&Signature=${percentEncode(signature)}`;
-}
-function percentEncode(value: string) {
-  return encodeURIComponent(value)
-    .replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%7E/g, '~');
-}
-function compareAliyunRpcKeys(leftKey: string, rightKey: string) {
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
 }
 export type NormalizedInstanceDetail = {
   systemDiskId?: string;
@@ -1449,9 +1290,6 @@ function readInternetMaxBandwidthOut() {
 }
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function buildAliyunArrayParameters(prefix: string, values: string[]) {
-  return Object.fromEntries(values.map((value, index) => [`${prefix}.${index + 1}`, value]));
 }
 function isRetryableDestroyError(message: string) {
   return message.includes(DESTROY_RETRYABLE_ERROR_CODE);

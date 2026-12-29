@@ -1,14 +1,15 @@
-import type { AdminRepository, RangeInstanceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import type { PrismaDb } from '../database/admin-transactions.service';
 import { isOpenStackIdentifier } from './openstack-types';
 
 const object = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 // Cloud tags only locate candidates. Read these independent, already persisted
 // identities before a candidate can be written into a summary or billing ledger.
-export async function readProvenSingleInstanceIds(repository: AdminRepository, instance: RangeInstanceRecord, options?: { independentOnly: boolean }) {
+export async function readProvenSingleInstanceIds(prisma: PrismaDb, instance: RangeInstanceRecord, options?: { independentOnly: boolean }) {
   const config = instance.singleInstanceConfig;
   const sourceId = config?.opentofuCreateJobId ?? config?.nativeCreateJobId;
-  const source = sourceId ? await repository.getProvisionJobById(sourceId) : null;
+  const source = sourceId ? await prisma.provisionJob.findUnique({ where: { id: sourceId } }) as unknown as ProvisionJobRecord | null : null;
   if (instance.instanceMode !== 'single' || !config || config.executionBackend === 'opentofu' && !instance.singleInstanceBatchId
     || !config.cloudAccountContextId || !config.cloudAccountUid || !config.regionId || !source?.startedAt
     || source.rangeInstanceId !== instance.id || !['create', 'retry'].includes(source.jobType)
@@ -28,13 +29,15 @@ export async function readProvenSingleInstanceIds(repository: AdminRepository, i
     || config.executionBackend !== 'opentofu' && config.nativeCreateJobId === source.id && instance.resourceSummary?.mode === 'ecs-native')) {
     for (const id of Object.values(instance.resourceSummary?.hostIds ?? {})) if (validId(id)) proven.add(id);
   }
-  for (const row of await repository.listBillingLedgerResources({ rangeInstanceId: instance.id })) {
+  const ledgers = await prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+  for (const row of ledgers) {
     if (row.cloudProvider === instance.cloudProvider && row.cloudAccountUid === config.cloudAccountUid && row.regionId === config.regionId
       && row.rangeInstanceId === instance.id && row.singleInstanceBatchId === instance.singleInstanceBatchId
       && row.ownerUserId === instance.ownerUserId && row.sourceProvisionJobId === source.id && row.cloudResourceType === 'ecs'
       && (row.cloudWorkspaceId ?? 'legacy-unbound') === (instance.cloudWorkspaceId ?? 'legacy-unbound') && validId(row.cloudResourceId)) proven.add(row.cloudResourceId);
   }
-  for (const log of await repository.listProvisionJobStepLogs(source.id)) {
+  const stepLogs = await prisma.provisionJobStepLog.findMany({ where: { jobId: source.id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
+  for (const log of stepLogs) {
     if (log.jobId !== source.id || log.status !== 'succeeded' || !['range_resource_inventory', 'platform_billing_creation_inventory', 'single_instance_creation_receipt'].includes(log.stepName)
       || !log.message || log.message.length > 1024 * 1024
       || (log.cloudWorkspaceId ?? 'legacy-unbound') !== (instance.cloudWorkspaceId ?? 'legacy-unbound')) continue;

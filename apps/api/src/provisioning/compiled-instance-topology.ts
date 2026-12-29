@@ -1,4 +1,4 @@
-import type { RangeTemplateCompiledSpec, RangeTemplateTopologySpec } from '../admin/admin.repository';
+import type { RangeTemplateCompiledSpec, RangeTemplateTopologySpec } from '../admin/admin-record.types';
 
 export function compiledInstanceTopology(provision: Record<string, unknown> | null | undefined, compiled: RangeTemplateCompiledSpec | null | undefined) {
   return fromProvisionSpec(provision) ?? fromResourceSpec(compiled);

@@ -1,7 +1,7 @@
 import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
-import type { SessionUserProfile } from '../admin/admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CloudWorkspacesService } from '../admin/cloud-workspaces.service';
 import { resolveCreatorDisplay } from '../admin/creator-display';
 import { instanceListSource } from '../admin/instance-list-source';

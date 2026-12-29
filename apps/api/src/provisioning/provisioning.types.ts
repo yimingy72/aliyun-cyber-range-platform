@@ -8,7 +8,7 @@ import type {
   RangeResourceSummary,
   RangeTemplateTopologySpec,
   HostCloudReleaseDeadline,
-} from '../admin/admin.repository';
+} from '../admin/admin-record.types';
 import type { OpenStackProviderConfig } from '../admin/openstack-types';
 import type { RangeChangeApproval } from './range-update-plan-safety';
 import type { PatrolResourceType } from '../admin/resource-alert-types';

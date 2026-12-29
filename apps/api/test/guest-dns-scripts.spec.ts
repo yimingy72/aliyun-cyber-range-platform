@@ -1,14 +1,14 @@
-import { buildWindowsDnsUserData, buildWindowsDnsVerificationScript, WINDOWS_DNS_RESULT_PREFIX } from '../src/provisioning/renderers/guest-dns-scripts';
+import { buildWindowsDnsConfigurationScript, buildWindowsDnsUserData, buildWindowsDnsVerificationScript, WINDOWS_DNS_RESULT_PREFIX } from '../src/provisioning/renderers/guest-dns-scripts';
 import { AlibabaCloudOpenTofuRenderer } from '../src/provisioning/renderers/alibaba-cloud-opentofu-renderer';
 import type { EnterpriseProvisionPlan } from '../src/provisioning/enterprise-provision-plan';
-import { renderTencentRangeVariables } from '../src/provisioning/renderers/tencent-cloud-range-renderer';
 
 const base = { dns: { servers: ['10.0.1.10','10.0.2.10'], nicIds: ['nic-secondary'], domain: 'lab.example' }, interfaces: [{ nicId: 'nic-primary', privateIp: '10.0.1.20' },{ nicId: 'nic-secondary', privateIp: '10.0.2.20' }] };
 describe('Windows host DNS startup and independent verification scripts', () => {
-  it.each(['alicloud','tencent_cloud'] as const)('uses %s official wrapper once and runs DNS before user initialization', provider => {
+  it('uses alicloud official wrapper once and runs DNS before user initialization', () => {
+    const provider = 'alicloud' as const;
     const content = buildWindowsDnsUserData({ ...base, provider, scripts: [{ type: 'shell', content: '[powershell]\nWrite-Output "USER_INITIALIZATION"' },{ type: 'powershell', content: '<powershell>\nWrite-Output "SECOND_SCRIPT"\n</powershell>' }] });
-    expect(content.startsWith(provider === 'alicloud' ? '[powershell]\n' : '<powershell>\n')).toBe(true);
-    expect(content.match(provider === 'alicloud' ? /\[powershell\]/g : /<powershell>/g)).toHaveLength(1);
+    expect(content.startsWith('[powershell]\n')).toBe(true);
+    expect(content.match(/\[powershell\]/g)).toHaveLength(1);
     expect(content).toContain("nicId='nic-secondary';privateIp='10.0.2.20'");
     expect(content).toContain("nicId='nic-primary';privateIp='10.0.1.20'");
     expect(content.indexOf('Write-DnsBaseline $dnsResult.observedInterfaces')).toBeLessThan(content.indexOf('Set-DnsClientServerAddress -InterfaceIndex $adapter.index'));
@@ -45,7 +45,6 @@ describe('Windows host DNS startup and independent verification scripts', () => 
   ])('rejects invalid configuration before creating a guest payload: %j', dns => expect(() => buildWindowsDnsUserData({ ...base, dns, provider: 'alicloud', scripts: [] })).toThrow());
   it.each(['#!/bin/bash\necho bad','#cloud-config\nruncmd: []','[bat]\necho bad','[powershell]\nWrite-Output ok\n[powershell]\nWrite-Output duplicate','<powershell>\nWrite-Output bad'])('rejects unsupported and mixed Windows user script %s', content => expect(() => buildWindowsDnsUserData({ ...base, provider: 'alicloud', scripts: [{ type: 'shell', content }] })).toThrow());
   it('rejects oversized UTF-8 userdata using the vendor limit', () => {
-    expect(() => buildWindowsDnsUserData({ ...base, provider: 'tencent_cloud', scripts: [{ type: 'powershell', content: '# ' + '中'.repeat(6000) }] })).toThrow('16 KiB');
     expect(() => buildWindowsDnsUserData({ ...base, provider: 'alicloud', scripts: [{ type: 'powershell', content: '# ' + '中'.repeat(12000) }] })).toThrow('32 KiB');
   });
   it('merges per-host DNS with shared initialization without changing a non-DNS host payload', () => {
@@ -59,14 +58,21 @@ describe('Windows host DNS startup and independent verification scripts', () => 
     expect(result.bootstrap_scripts[0]).toEqual({ key: 'init', name: 'Init', type: 'shell', content: '[powershell]\nWrite-Output ok', target_host_keys: ['h2'] });
     expect(result.bootstrap_scripts[1]).toMatchObject({ type: 'powershell', target_host_keys: ['h1'] });
   });
-  it('renders the Tencent per-host PowerShell payload against explicitly selected Windows NICs', () => {
-    const plan = { resourceNamePrefix: 'fixture', entryHostKey: 'member', network: { vpcCidr: '10.0.0.0/16', secondaryVpcCidrs: [] }, networkZones: [{ key: 'z', name: 'LAN', cidr: '10.0.2.0/24' }],
-      hostDefinitions: [{ key: 'member', name: 'Member', hostName: 'member', zoneKey: 'z', privateIp: '10.0.2.20', dns: base.dns }],
-      hostNetworkInterfaces: [{ hostKey: 'member', interfaces: [{ nicId: 'nic-secondary', deviceIndex: 0, zoneKey: 'z', privateIp: '10.0.2.20' }] }], bootstrapScripts: [], natGateways: [], eipDefinitions: [], securityGroupRules: [], aclDefinitions: [], snatEntries: [], dnatEntries: [] } as unknown as EnterpriseProvisionPlan;
-    const input = { plan, rangeInstanceId: 'r', account: { provider: 'tencent_cloud' as const, accountUid: '100000000001', cloudAccountContextId: 'ctx', defaultRegion: 'ap-shanghai', defaultZoneId: 'ap-shanghai-2', accessKeyId: 'fixture', accessKeySecret: 'fixture' }, hostInstanceTypes: { member: { instanceType: 'S5.MEDIUM4', cpu: 2 } }, hostImageIds: { member: 'img-fixture' }, hostPasswords: { member: 'FixturePassword123!' }, tags: { PlatformCreateJobId: 'job-fixture' }, expiresAt: '2100-01-01T00:00:00Z' };
-    expect(() => renderTencentRangeVariables(input)).toThrow('verified Windows');
-    const result = renderTencentRangeVariables({ ...input, hostWindows: { member: true } });
-    expect(result.hosts[0].user_data).toMatch(/^<powershell>\n/);
-    expect(result.hosts[0].user_data).toContain("nicId='nic-secondary';privateIp='10.0.2.20'");
+
+  it('rejects NIC IDs containing quotes, Unicode curly quotes, semicolons, or whitespace and accepts safe ASCII NIC IDs', () => {
+    for (const badId of ["nic'1;whoami", 'nic\u2018;whoami', 'nic\u2019;whoami', 'nic\u201a;whoami', 'nic\u201b;whoami', 'nic with space', '-leading-dash']) {
+      expect(() =>
+        buildWindowsDnsConfigurationScript({
+          dns: { servers: ['10.0.1.10'], nicIds: [badId] },
+          interfaces: [{ nicId: badId, privateIp: '10.0.1.20' }],
+        }),
+      ).toThrow();
+    }
+    const ok = buildWindowsDnsVerificationScript({
+      dns: { servers: ['10.0.1.10'], nicIds: ['nic_01:eth0.1'], domain: 'corp.local' },
+      interfaces: [{ nicId: 'nic_01:eth0.1', privateIp: '10.0.1.20' }],
+      verificationNonce: 'nonce-1234',
+    });
+    expect(ok).toContain("nicId='nic_01:eth0.1'");
   });
 });

@@ -1,5 +1,4 @@
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import type { CloudAccountContextCredentials, CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import { ImageCatalogService } from '../src/admin/image-catalog.service';
@@ -19,7 +18,8 @@ import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth
 import { CloudWorkspaceInterceptor } from '../src/auth/cloud-workspace.interceptor';
 import { KeycloakIdentityService } from '../src/auth/keycloak-identity.service';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import { collectPlatformImageAssetQuery } from '../src/database/admin-queries';
+import { listPlatformImageAssetsQuery } from '../src/database/admin-transactions.service';
 import { PrismaService } from '../src/database/prisma.service';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
@@ -88,12 +88,11 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
     db = new PrismaService({ datasources: { db: { url: databaseUrl! } } });
     const access = new PlatformAccessService(db);
     await access.ensurePresetRoles();
-    const repository = new PrismaAdminRepository(db);
     const config = { getAccountContext: async () => ({ provider: 'alibaba_cloud', accountUid: id('account-b'), defaultRegion: 'cn-test', accountUidResolved: false }) };
-    singles = new SingleInstancesService(repository, config as never, {} as never, {} as never, {} as never, {} as never);
-    templates = new RangeTemplatesService(repository);
-    ranges = new RangeInstancesService(repository, templates, config as never, {} as never, {} as never);
-    images = new ImageCatalogService(repository, config as never);
+    singles = new SingleInstancesService(db, config as never, {} as never, {} as never, {} as never, {} as never);
+    templates = new RangeTemplatesService(db);
+    ranges = new RangeInstancesService(db, templates, config as never, {} as never, {} as never);
+    images = new ImageCatalogService(db, config as never);
     const module = await Test.createTestingModule({ controllers: [WorkbenchHomeController, TeachingController, SingleInstancesController, PlatformImagesController, ScenariosController], providers: [AdminAuthGuard, OidcPrincipalResolver,
       CloudWorkspacesService, WorkbenchHomeService, TeachingClassService,
       { provide: APP_INTERCEPTOR, useClass: CloudWorkspaceInterceptor },
@@ -106,7 +105,6 @@ const databaseUrl = process.env.R05_TEST_DATABASE_URL;
         if (user?.status !== 'active') throw new UnauthorizedException('Inactive test identity');
         return { username: user.username };
       } } },
-      { provide: ADMIN_REPOSITORY, useValue: repository },
     ] }).compile();
     app = module.createNestApplication(); await app.init();
   });
@@ -486,7 +484,6 @@ const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).
 
 (databaseUrl ? describe : describe.skip)('R0.5 persisted async creator write chains against PostgreSQL and cloud substitutes', () => {
   let db: PrismaService;
-  let repository: PrismaAdminRepository;
   let prefix: string;
   let context: CloudAccountContextCredentials;
   let imageTags: Record<string, string>;
@@ -500,7 +497,6 @@ const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).
 
   beforeAll(() => {
     db = new PrismaService({ datasources: { db: { url: databaseUrl! } } });
-    repository = new PrismaAdminRepository(db);
     process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = 'ab'.repeat(32);
   });
   beforeEach(async () => {
@@ -557,8 +553,8 @@ const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).
     it.each(['known', 'legacy-null'] as const)(`${kind} refresh propagates frozen %s creator through completion and retry upserts without claiming the owner`, async mode => run(async () => {
       const creatorUserId = mode === 'known' ? id('admin') : null;
       const credentials = { getCredentials: jest.fn(async () => context) } as unknown as CloudAccountContextsService;
-      const imports = new ImageImportsService(repository, db, credentials);
-      const packed = new PackedImagesService(repository, credentials);
+      const imports = new ImageImportsService(db, credentials);
+      const packed = new PackedImagesService(db, credentials);
       let refresh: () => Promise<unknown>;
       if (kind === 'import') {
         await db.imageImportJob.create({ data: { id: id('job'), creatorUserId, ownerUserId: id('owner'), cloudAccountContextId: context.id,
@@ -572,33 +568,32 @@ const tags = (values: Record<string, string>) => ({ Tag: Object.entries(values).
         const identity = { id: id('job'), cloudProvider: 'alibaba_cloud' as const, cloudWorkspaceId: id('workspace'),
           cloudAccountContextId: context.id, cloudAccountUid: context.accountUid, regionId: context.regionId, ownerUserId: id('owner'),
           sourceRangeInstanceId: id('source'), sourceHostKey: 'host', sourceInstanceId: 'i-source', sourceDiskIds: ['d-source'] };
-        await repository.createPackedImageArtifact({ ...identity, creatorUserId, assetConfigCiphertext: encryptPackedImageAssetConfig(identity,
-          { displayName: 'Packed asset', defaultHostName: 'packed-host', defaultPassword: null, description: null }) });
-        await repository.updatePackedImageArtifact(id('job'), { imageId: `m-${prefix}`, status: 'creating' });
+        await db.packedImageArtifact.create({ data: { ...identity, creatorUserId, assetConfigCiphertext: encryptPackedImageAssetConfig(identity,
+          { displayName: 'Packed asset', defaultHostName: 'packed-host', defaultPassword: null, description: null }) } });
+        await db.packedImageArtifact.update({ where: { id: id('job') }, data: { imageId: `m-${prefix}`, status: 'creating' } });
         imageTags = { CreatedBy: 'cyber-range-platform', PlatformPackedImageArtifactId: id('job'), PlatformImageOrigin: 'instance_pack', PlatformUserId: id('owner') };
         refresh = () => packed.refresh(id('job'));
       }
       const firstResult = await refresh();
       expect(firstResult).toMatchObject({ errorMessage: null, platformImageAssetId: expect.any(String) });
-      const [first] = await repository.listPlatformImageAssets({ imageId: `m-${prefix}` });
+      const [first] = await listPlatformImageAssetsQuery(db, { imageId: `m-${prefix}` });
       expect(first).toMatchObject({ creatorUserId, ownerUserId: id('owner'), enabled: false });
       expect(first.id).toBeTruthy();
-      // Recreate the persisted-link gap after asset insertion, as on a partially committed earlier attempt.
       if (kind === 'import') await db.imageImportJob.update({ where: { id: id('job') }, data: { sourceSnapshotId: null, platformImageAssetId: null } });
-      else await repository.updatePackedImageArtifact(id('job'), { sourceSnapshotId: null, platformImageAssetId: null });
+      else await db.packedImageArtifact.update({ where: { id: id('job') }, data: { sourceSnapshotId: null, platformImageAssetId: null } });
       available = true;
       await refresh();
-      const [completed] = await repository.listPlatformImageAssets({ imageId: `m-${prefix}` });
+      const [completed] = await listPlatformImageAssetsQuery(db, { imageId: `m-${prefix}` });
       expect(completed).toMatchObject({ id: first.id, creatorUserId, ownerUserId: id('owner'), enabled: true });
-      const job = kind === 'import' ? await db.imageImportJob.findUniqueOrThrow({ where: { id: id('job') } }) : await repository.getPackedImageArtifact(id('job'));
+      const job = kind === 'import' ? await db.imageImportJob.findUniqueOrThrow({ where: { id: id('job') } }) : await db.packedImageArtifact.findUnique({ where: { id: id('job') } });
       expect(job).toMatchObject({ creatorUserId, ownerUserId: id('owner'), status: 'available', platformImageAssetId: first.id });
       for (const preserveExisting of [true, false]) {
-        const retried = await repository.collectPlatformImageAsset({ snapshotId: completed.sourceSnapshotId!, displayName: completed.displayName,
+        const retried = await collectPlatformImageAssetQuery(db, { snapshotId: completed.sourceSnapshotId!, displayName: completed.displayName,
           creatorUserId: id('later-operator'), ownerUserId: id('owner'), preserveExisting });
         expect(retried).toMatchObject({ id: first.id, creatorUserId, ownerUserId: id('owner') });
       }
-      expect((await repository.getRangeInstanceById(id('source')))?.ownerUserId).toBe(id('owner'));
-      const ledgers = await repository.listBillingLedgerResources();
+      expect((await db.rangeInstance.findUnique({ where: { id: id('source') } }))?.ownerUserId).toBe(id('owner'));
+      const ledgers = await db.billingLedgerResource.findMany();
       expect(ledgers).toHaveLength(2);
       if (kind === 'pack') expect(ledgers.every(row => row.ownerUserId === id('owner') && row.rangeInstanceId === id('source'))).toBe(true);
       else expect(ledgers.every(row => row.billingScope === 'platform' && row.ownerUserId === null)).toBe(true);

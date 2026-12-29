@@ -1,7 +1,9 @@
 import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
 import { CloudPatrolReadError, ResourcePatrolCloudClient } from '../src/admin/resource-patrol-cloud-client';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createBillingLedgerResourceQuery, updateBillingLedgerResourceQuery, upsertSingleInstanceNetworkProfileQuery } from '../src/database/admin-queries';
+import { rangeInstanceUpdateData } from '../src/database/admin-transactions.service';
+import { createPrismaStub } from './support/prisma-stub';
 import { createMemoryResourcePatrolRepository } from './support/create-memory-resource-patrol-repository';
 
 const scope = { cloudWorkspaceId:'space-a',provider:'alibaba_cloud' as const,accountUid:'uid-a' };
@@ -12,25 +14,25 @@ async function fixture(provider: 'alibaba_cloud'|'tencent_cloud' = 'alibaba_clou
   const workspaceScope={...scope,provider,accountUid:provider==='tencent_cloud'?'uid-t':'uid-a'};
   const frozenContext={...context,provider,cloudAccountUid:workspaceScope.accountUid,
     regionId:provider==='tencent_cloud'?'ap-nanjing':context.regionId,zoneId:provider==='tencent_cloud'?'ap-nanjing-1':context.zoneId};
-  const repository = createMemoryAdminRepository();
-  const store = createMemoryResourcePatrolRepository(repository,{ managerUserId:'admin',managerUsername:'admin',...workspaceScope,cloudAccountContextId:'ctx-a' });
+  const { prisma, adminTx } = createPrismaStub();
+  const store = createMemoryResourcePatrolRepository(prisma,{ managerUserId:'admin',managerUsername:'admin',...workspaceScope,cloudAccountContextId:'ctx-a' });
   const account = { provider,cloudAccountContextId:'ctx-a',accountUid:workspaceScope.accountUid,accountUidResolved:true,
     defaultRegion:frozenContext.regionId,defaultZoneId:frozenContext.zoneId,accessKeyId:'fixture',accessKeySecret:'fixture',imageImportBucket:'' };
   const config = { runInWorkspace: async (id: string,work: () => Promise<any>) => runInCloudWorkspace({...workspaceScope,cloudWorkspaceId:id},work),
     getExecutionAccountContext: jest.fn(async () => account) };
   const cloud = {verifyAccount:jest.fn(async (_account: any) => undefined),inspect:jest.fn(async (_account: any,_known: any,_candidateIds?:any): Promise<any[]> => []),
     exact:jest.fn(async (_account:any,_ids:any,_parents?:any):Promise<any[]>=>[])};
-  const service = new ResourceAlertsService(repository,config as any,store,cloud as unknown as ResourcePatrolCloudClient);
+  const service = new ResourceAlertsService(prisma,config as any,store,cloud as unknown as ResourcePatrolCloudClient);
   const instance = await runInCloudWorkspace(workspaceScope,async () => {
-    const row = await repository.createRangeInstance({name:'historical',status:'destroyed',instanceMode:'range',cloudProvider:provider});
-    const source = await repository.createProvisionJob({rangeInstanceId:row.id,jobType:'create',triggeredBy:'admin'});
-    await repository.updateProvisionJob(source.id,{status:'failed',startedAt:new Date('2026-10-13T00:00:00Z')});
+    const row = await adminTx.createRangeInstance({name:'historical',status:'destroyed',instanceMode:'range',cloudProvider:provider});
+    const source = await prisma.provisionJob.create({data:{rangeInstanceId:row.id,jobType:'create',triggeredBy:'admin'}});
+    await prisma.provisionJob.update({where:{id:source.id},data:{status:'failed',startedAt:new Date('2026-10-13T00:00:00Z')}});
     const summary = { mode:'opentofu',executionContext:frozenContext,hostIds:{node:'i-real'},systemDiskIds:{node:'d-real'},vpcId:'vpc-real',natGatewayIds:{main:'ngw-real'} };
-    await repository.createProvisionJobStepLog({jobId:source.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
-      version:1,rangeInstanceId:row.id,executionContext:frozenContext,resources:summary})});
-    return repository.updateRangeInstance(row.id,{lastJobId:source.id,resourceSummary:null});
+    await prisma.provisionJobStepLog.create({data:{jobId:source.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
+      version:1,rangeInstanceId:row.id,executionContext:frozenContext,resources:summary})}});
+    return prisma.rangeInstance.update({where:{id:row.id},data:rangeInstanceUpdateData({lastJobId:source.id,resourceSummary:null})});
   });
-  return {repository,store,config,cloud,service,instance,workspaceScope,frozenContext};
+  return {prisma,adminTx,store,config,cloud,service,instance,workspaceScope,frozenContext};
 }
 
 describe('current-account residual patrol',() => {
@@ -48,7 +50,7 @@ describe('current-account residual patrol',() => {
     expect(f.store.alerts.find(row => row.resourceId==='i-real')).toMatchObject({status:'pending',rangeInstanceId:f.instance.id});
     expect(f.store.alerts.find(row => row.resourceId==='eip-forged')).toBeUndefined();
     await runInCloudWorkspace(scope,async () => expect((await f.service.list(manager)).map(row => row.resourceId)).toEqual(['i-real']));
-    expect(await runInCloudWorkspace(scope,() => f.repository.getRangeInstanceById(f.instance.id))).toMatchObject({status:'destroyed',resourceSummary:null});
+    expect(await runInCloudWorkspace(scope,() => f.prisma.rangeInstance.findUnique({where:{id:f.instance.id}}))).toMatchObject({status:'destroyed',resourceSummary:null});
   });
   it('does not close existing alerts when cloud pagination or permissions fail',async () => {
     const f=await fixture(); f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]); await f.service.scanCurrent();
@@ -90,7 +92,7 @@ describe('current-account residual patrol',() => {
     expect(f.store.settingsValue.lastScanError).toContain('已尝试 6 次');
     expect(f.store.settingsValue.lastScanError).not.toContain('检查账号权限');
     expect(f.store.alerts[0].status).toBe('pending');
-    expect(await runInCloudWorkspace(scope,()=>f.repository.getRangeInstanceById(f.instance.id))).toMatchObject({status:'destroyed',resourceSummary:null});
+    expect(await runInCloudWorkspace(scope,()=>f.prisma.rangeInstance.findUnique({where:{id:f.instance.id}}))).toMatchObject({status:'destroyed',resourceSummary:null});
   });
   it('merges repeat discoveries and rejects non-manager and cross-workspace access',async () => {
     const f=await fixture(); f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]); await f.service.scanCurrent(); await f.service.scanCurrent();
@@ -121,16 +123,16 @@ describe('current-account residual patrol',() => {
       const one=await f.service.reclaim(manager,alert.id,{planDigest:plan.planDigest,idempotencyKey:'first'});
       const two=await f.service.reclaim(manager,alert.id,{planDigest:plan.planDigest,idempotencyKey:'different'});
       expect(one.jobId).toBe(two.jobId);
-      expect((await f.repository.listProvisionJobs()).filter(job=>job.jobType==='destroy')).toHaveLength(1);
-      expect(await f.repository.getRangeInstanceById(f.instance.id)).toMatchObject({status:'pending_destroy',resourceSummary:{executionContext:context}});
+      expect((await f.prisma.provisionJob.findMany()).filter((job: any)=>job.jobType==='destroy')).toHaveLength(1);
+      expect(await f.prisma.rangeInstance.findUnique({where:{id:f.instance.id}})).toMatchObject({status:'pending_destroy',resourceSummary:{executionContext:context}});
     });
   });
   it('blocks active instances and foreign dependants in an owned VPC',async () => {
     const f=await fixture(); f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]); await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>{
-      await f.repository.updateRangeInstance(f.instance.id,{status:'running'});
+      await f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:'running'}});
       expect((await f.service.preview(manager,f.store.alerts[0].id)).reclaimable).toBe(false);
-      await f.repository.updateRangeInstance(f.instance.id,{status:'destroyed'});
+      await f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:'destroyed'}});
       f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real'),cloudRow('ecs','i-foreign','vpc-real')] as never[]);
       expect((await f.service.preview(manager,f.store.alerts[0].id)).reason).toContain('关联资源');
     });
@@ -139,14 +141,14 @@ describe('current-account residual patrol',() => {
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>{
       const plan=await f.service.preview(manager,f.store.alerts[0].id);const result=await f.service.reclaim(manager,plan.alertId,{planDigest:plan.planDigest,idempotencyKey:'cleanup'});
-      await f.repository.updateProvisionJob(result.jobId,{status:'failed'});await f.repository.updateRangeInstance(f.instance.id,{status:'destroy_failed'});
+      await f.prisma.provisionJob.update({where:{id:result.jobId},data:{status:'failed'}});await f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:'destroy_failed'}});
     });
     await f.service.scanCurrent();expect(f.store.alerts[0].status).toBe('failed');expect(f.store.alerts[0].remainingResources).toEqual([{type:'ecs',id:'i-real'}]);
     f.cloud.inspect.mockResolvedValue([]);await f.service.scanCurrent();expect(f.store.alerts[0].status).toBe('resolved');
   });
   it('does not classify a reusable shared network pool as an orphan',async()=>{
     const f=await fixture();
-    await runInCloudWorkspace(scope,()=>f.repository.upsertSingleInstanceNetworkProfile({provider:'alibaba_cloud',cloudAccountUid:'uid-a',
+    await runInCloudWorkspace(scope,()=>upsertSingleInstanceNetworkProfileQuery(f.prisma,{provider:'alibaba_cloud',cloudAccountUid:'uid-a',
       regionId:'cn-hangzhou',zoneId:'cn-hangzhou-j',vpcId:'vpc-pool',vpcCidr:'10.42.0.0/16',vswitchIds:['vsw-pool'],vswitchCidrs:['10.42.0.0/24'],
       securityGroupId:'sg-pool',securityGroupName:'pool'}));
     f.cloud.inspect.mockResolvedValue([cloudRow('vpc','vpc-pool'),cloudRow('vswitch','vsw-pool','vpc-pool')] as never[]);
@@ -155,57 +157,44 @@ describe('current-account residual patrol',() => {
   it('rechecks lifecycle after a slow cloud read and preserves alerts while a job begins',async()=>{
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     f.cloud.inspect.mockImplementation(async()=>{
-      await runInCloudWorkspace(scope,()=>f.repository.updateRangeInstance(f.instance.id,{status:'pending_destroy'}));return [];
+      await runInCloudWorkspace(scope,()=>f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:'pending_destroy'}}));return [];
     });
     await f.service.scanCurrent();expect(f.store.alerts[0].status).toBe('pending');
   });
   it('preserves proven failed-creation costs and reopens an incorrectly released ledger without adopting a tagged copy',async()=>{
     const f=await fixture();
     await runInCloudWorkspace(scope,async()=>{
-      const row=await f.repository.createBillingLedgerResource({cloudProvider:'alibaba_cloud',cloudAccountUid:'uid-a',regionId:'cn-hangzhou',
+      const row=await createBillingLedgerResourceQuery(f.prisma,{cloudProvider:'alibaba_cloud',cloudAccountUid:'uid-a',regionId:'cn-hangzhou',
         cloudResourceId:'i-real',cloudResourceType:'ecs',billingScope:'platform',ownerUserId:null,rangeInstanceId:f.instance.id,singleInstanceBatchId:null,
         sourceProvisionJobId:f.instance.lastJobId,billingStartAt:new Date('2026-10-13T00:00:00Z')});
-      await f.repository.updateBillingLedgerResource(row.id,{releasedAt:new Date('2026-10-13T00:05:00Z')});
+      await updateBillingLedgerResourceQuery(f.prisma,row.id,{releasedAt:new Date('2026-10-13T00:05:00Z')});
     });
     f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real'),cloudRow('eip','eip-external')] as never[]);await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>{
-      const ledgers=await f.repository.listBillingLedgerResources();expect(ledgers).toHaveLength(1);
+      const ledgers=await f.prisma.billingLedgerResource.findMany();expect(ledgers).toHaveLength(1);
       expect(ledgers[0]).toMatchObject({cloudResourceId:'i-real',releasedAt:null,sourceProvisionJobId:f.instance.lastJobId});
-      const logs=await f.repository.listProvisionJobStepLogs(f.instance.lastJobId!);
-      expect(logs.find(log=>log.stepName==='resource_patrol_billing_continues')?.message).toContain('previousReleasedAt');
+      const logs=await f.prisma.provisionJobStepLog.findMany({where:{jobId:f.instance.lastJobId!}});
+      expect(logs.find((log: any)=>log.stepName==='resource_patrol_billing_continues')?.message).toContain('previousReleasedAt');
     });
-  });
-  it('keeps Tencent source identity and deletion jobs separate from Alibaba account resources',async()=>{
-    const f=await fixture('tencent_cloud');
-    f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
-    expect(f.store.alerts[0]).toMatchObject({provider:'tencent_cloud',accountUid:'uid-t',regionId:'ap-nanjing'});
-    await runInCloudWorkspace(f.workspaceScope,async()=>{
-      const plan=await f.service.preview(manager,f.store.alerts[0].id);
-      expect(plan.reclaimable).toBe(true);
-      const reclaimed=await f.service.reclaim(manager,plan.alertId,{planDigest:plan.planDigest,idempotencyKey:'tencent'});
-      expect((await f.repository.getRangeInstanceById(f.instance.id))?.resourceSummary?.executionContext).toEqual(f.frozenContext);
-      expect(await f.repository.getProvisionJobById(reclaimed.jobId)).toMatchObject({jobType:'destroy',cloudWorkspaceId:f.workspaceScope.cloudWorkspaceId});
-    });
-    await runInCloudWorkspace(scope,()=>expect(f.service.preview(manager,f.store.alerts[0].id)).rejects.toThrow('身份'));
   });
   it('rejects an originally owned network interface now attached to a different cloud host',async()=>{
     const f=await fixture();
     await runInCloudWorkspace(scope,async()=>{
-      await f.repository.createProvisionJobStepLog({jobId:f.instance.lastJobId!,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
-        version:1,rangeInstanceId:f.instance.id,executionContext:context,resources:{secondaryNetworkInterfaceIds:{aux:'eni-original'}}})});
+      await f.prisma.provisionJobStepLog.create({data:{jobId:f.instance.lastJobId!,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
+        version:1,rangeInstanceId:f.instance.id,executionContext:context,resources:{secondaryNetworkInterfaceIds:{aux:'eni-original'}}})}});
     });
     f.cloud.inspect.mockResolvedValue([{...cloudRow('eni','eni-original','vpc-real'),attachedInstanceId:'i-external'}] as never[]);await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>expect((await f.service.preview(manager,f.store.alerts[0].id)).reason).toContain('其他云主机'));
   });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('ignores %s tag-only assets while retaining a tagless platform resource',async provider=>{
-    const f=await fixture(provider);
+  it('ignores alibaba_cloud tag-only assets while retaining a tagless platform resource',async()=>{
+    const f=await fixture('alibaba_cloud');
     f.cloud.inspect.mockResolvedValue([{...cloudRow('ecs','i-real'),tags:{}},cloudRow('eip','eip-external'),
       cloudRow('vpc','vpc-external'),cloudRow('ecs','i-external','vpc-real')] as never[]);
     await f.service.scanCurrent();
     expect(f.store.alerts.map(row=>row.resourceId)).toEqual(['i-real']);
     await runInCloudWorkspace(f.workspaceScope,async()=>{
       expect((await f.service.list(manager)).map(row=>row.resourceId)).toEqual(['i-real']);
-      expect((await f.repository.listBillingLedgerResources()).map(row=>row.cloudResourceId)).toEqual(['i-real']);
+      expect((await f.prisma.billingLedgerResource.findMany()).map((row: any)=>row.cloudResourceId)).toEqual(['i-real']);
     });
   });
   it.each(['pending','unverified','reclaiming','failed','resolved'] as const)('hides legacy tag-only %s candidates without changing their history',async status=>{
@@ -220,8 +209,8 @@ describe('current-account residual patrol',() => {
       expect(await f.service.list(manager)).toEqual([]);
       expect(await f.service.list(manager,{status})).toEqual([]);
       expect((await f.service.preview(manager,f.store.alerts[0].id)).reclaimable).toBe(false);
-      expect(await f.repository.listBillingLedgerResources()).toEqual([]);
-      expect(await f.repository.listProvisionJobs()).toHaveLength(1);
+      expect(await f.prisma.billingLedgerResource.findMany()).toEqual([]);
+      expect(await f.prisma.provisionJob.findMany()).toHaveLength(1);
     });
     expect(f.store.alerts[0].status).toBe(status);
     expect(f.cloud.exact).not.toHaveBeenCalled();
@@ -231,7 +220,7 @@ describe('current-account residual patrol',() => {
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     Object.assign(f.store.alerts[0],{status,remainingResources:[{type:'ecs',id:'i-real'},{type:'eip',id:'eip-external'}]});
     await runInCloudWorkspace(scope,async()=>{
-      await f.repository.updateRangeInstance(f.instance.id,{status:status==='reclaiming'?'pending_destroy':'destroyed'});
+      await f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:status==='reclaiming'?'pending_destroy':'destroyed'}});
       expect(await f.service.list(manager,{status})).toMatchObject([{resourceId:'i-real',status,remainingResources:[{type:'ecs',id:'i-real'}]}]);
     });
   });
@@ -243,23 +232,23 @@ describe('current-account residual patrol',() => {
   });
   it('fails the list when creation proof cannot be read instead of claiming zero alerts',async()=>{
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
-    jest.spyOn(f.repository,'listProvisionJobs').mockRejectedValueOnce(new Error('proof read failed'));
+    jest.spyOn(f.prisma.provisionJob,'findMany').mockRejectedValueOnce(new Error('proof read failed'));
     await runInCloudWorkspace(scope,()=>expect(f.service.list(manager)).rejects.toThrow('proof read failed'));
   });
   it.each(['missing-source','ambiguous-owner'] as const)('hides a formerly owned alert when proof becomes %s',async situation=>{
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>{
-      if(situation==='missing-source') jest.spyOn(f.repository,'listProvisionJobStepLogs').mockResolvedValue([]);
+      if(situation==='missing-source') jest.spyOn(f.prisma.provisionJobStepLog,'findMany').mockResolvedValue([]);
       else {
-        const second=await f.repository.createRangeInstance({name:'conflicting history',status:'destroyed',instanceMode:'range',cloudProvider:'alibaba_cloud'});
-        const job=await f.repository.createProvisionJob({rangeInstanceId:second.id,jobType:'create',triggeredBy:'admin'});
-        await f.repository.updateProvisionJob(job.id,{status:'failed',startedAt:new Date()});
-        await f.repository.createProvisionJobStepLog({jobId:job.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
-          version:1,rangeInstanceId:second.id,executionContext:context,resources:{mode:'opentofu',hostIds:{node:'i-real'}}})});
+        const second=await f.adminTx.createRangeInstance({name:'conflicting history',status:'destroyed',instanceMode:'range',cloudProvider:'alibaba_cloud'});
+        const job=await f.prisma.provisionJob.create({data:{rangeInstanceId:second.id,jobType:'create',triggeredBy:'admin'}});
+        await f.prisma.provisionJob.update({where:{id:job.id},data:{status:'failed',startedAt:new Date()}});
+        await f.prisma.provisionJobStepLog.create({data:{jobId:job.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
+          version:1,rangeInstanceId:second.id,executionContext:context,resources:{mode:'opentofu',hostIds:{node:'i-real'}}})}});
       }
       expect(await f.service.list(manager)).toEqual([]);
       expect((await f.service.preview(manager,f.store.alerts[0].id)).reclaimable).toBe(false);
-      expect((await f.repository.listBillingLedgerResources()).map(row=>row.cloudResourceId)).toEqual(['i-real']);
+      expect((await f.prisma.billingLedgerResource.findMany()).map((row: any)=>row.cloudResourceId)).toEqual(['i-real']);
     });
     expect(f.store.alerts[0].status).toBe('pending');
   });
@@ -268,14 +257,14 @@ describe('current-account residual patrol',() => {
     jest.spyOn(f.store,'observe').mockImplementation(async input=>{await record(input);f.store.targetValue.cloudWorkspaceId='space-b';});
     f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     expect(f.store.settingsValue.lastScanError).toBeTruthy();
-    await runInCloudWorkspace(scope,()=>expect(f.repository.listBillingLedgerResources()).resolves.toEqual([]));
+    await runInCloudWorkspace(scope,()=>expect(f.prisma.billingLedgerResource.findMany()).resolves.toEqual([]));
   });
   it('records verified absence after the cloud read, never at the earlier scan scheduling time',async()=>{
     const f=await fixture();f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
     const readCompletedAt=new Date();f.cloud.inspect.mockResolvedValue([]);
     await f.service.scanCurrent(new Date('2025-01-01T00:00:00Z'));
     await runInCloudWorkspace(scope,async()=>{
-      const row=(await f.repository.listBillingLedgerResources())[0];expect(row.releasedAt!.getTime()).toBeGreaterThanOrEqual(readCompletedAt.getTime());
+      const row: any=(await f.prisma.billingLedgerResource.findMany())[0];expect(row.releasedAt!.getTime()).toBeGreaterThanOrEqual(readCompletedAt.getTime());
     });
   });
 });

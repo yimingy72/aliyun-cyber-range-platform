@@ -5,28 +5,35 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { describeAliyunEcsPasswordFailure, validateAliyunEcsPassword } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  getPlatformImageAssetByIdQuery,
+  listSingleInstanceBatchesWithInstancesQuery,
+  listStandaloneSingleInstancesQuery,
+} from '../database/admin-queries';
+import { AdminTransactionsService, rangeInstanceUpdateData } from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
 
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { loadCreatorDisplay, matchesCreatorFilter } from './creator-display';
 import { generateAliyunEcsPassword } from './ecs-password-generator';
 import {
-  ADMIN_REPOSITORY,
-  type AdminRepository,
+  type CloudImageSnapshotRecord,
   type CreateRangeInstanceInput,
+  type PackedImageArtifactRecord,
+  type ProvisionJobRecord,
   type RangeInstanceRecord,
   type PlatformImageAssetRecord,
-} from './admin.repository';
+  type SingleInstanceBatchRecord,
+} from './admin-record.types';
 import { RangeInstanceNodeActionsService } from './range-instance-node-actions.service';
 import { SingleInstanceBatchExecutionService } from './single-instance-batch-execution.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
-import { assertTencentImagesAvailable } from '../provisioning/tencent-cloud-zone-instance-scheduler';
 import {
   assertOpenStackImagesAvailable,
   assertOpenStackNetworkAndVolumeQuotas,
@@ -43,12 +50,8 @@ import { isPowerJob, publicPowerControl } from './instance-power-types';
 import type { LaunchSingleInstanceDto } from './dto/single-instance.dto';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
 import { buildSingleInstanceBlueprint } from './single-instance-blueprint';
-import {
-  readOpenStackSingleRecordedResourceStatus,
-  readTencentSingleRecordedResourceStatus,
-} from './single-instance-recorded-resource-status';
+import { readOpenStackSingleRecordedResourceStatus } from './single-instance-recorded-resource-status';
 import { packedImageArtifactSummaries } from './packed-image-diagnostic';
-import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { readAliyunImageSystemDisk } from './aliyun-image-capacity';
 import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -70,8 +73,10 @@ export type TeachingSingleInstanceIntake = {
 
 @Injectable()
 export class SingleInstancesService {
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     private readonly singleInstanceNetworkService: SingleInstanceNetworkService,
     private readonly singleInstanceBatchExecutionService: SingleInstanceBatchExecutionService,
@@ -79,14 +84,17 @@ export class SingleInstancesService {
     private readonly rangeInstanceNodeActionsService: RangeInstanceNodeActionsService,
     @Optional() private readonly teaching?: TeachingInstancesService,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async list(currentUser: SessionUserProfile, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
     const filter = instanceListFilter(filterInput, currentUser.id);
     const requestedAllOwners = listAllReadableInstanceOwners(currentUser, 'single', owner);
     const allOwners = requestedAllOwners || Boolean(filter.creatorUserId && canAccessAllInstanceOwners(currentUser));
     const [instances, batches] = await Promise.all([
-      this.adminRepository.listStandaloneSingleInstances(), this.adminRepository.listSingleInstanceBatchesWithInstances(),
+      listStandaloneSingleInstancesQuery(this.prisma), listSingleInstanceBatchesWithInstancesQuery(this.prisma),
     ]);
     const canSee = (instance: { ownerUserId: string | null; createdBy: string | null }) =>
       allOwners || this.isOwnedBy(instance.ownerUserId, instance.createdBy, currentUser.id);
@@ -111,8 +119,8 @@ export class SingleInstancesService {
     const rows = [...standaloneInstances, ...matchingBatches.flatMap(entry => entry.instances)];
     const [toListItem, withCreator, jobs] = await Promise.all([
       this.listItemMapper(rows, currentUser),
-      loadCreatorDisplay(this.adminRepository, [...rows, ...matchingBatches.map(entry => entry.batch)]),
-      instanceHistoryJobs(this.adminRepository, 'single', currentUser, rows, view === 'history' && filterInput.historyJobs === true),
+      loadCreatorDisplay(this.prisma, [...rows, ...matchingBatches.map(entry => entry.batch)]),
+      instanceHistoryJobs(this.prisma, 'single', currentUser, rows, view === 'history' && filterInput.historyJobs === true),
     ]);
     const item = (instance: RangeInstanceRecord) => withCreator({ ...toListItem(instance), ...(jobs ? { historyJobs: jobs.get(instance.id) ?? [] } : {}) });
     return {
@@ -126,14 +134,19 @@ export class SingleInstancesService {
     const readOnly = this.isForeignRead(instance, currentUser);
     if (readOnly && !hasWorkspaceInstanceReadAll(currentUser, 'single')) throw new ForbiddenException('Single instance access denied');
     const [toListItem, withCreator] = await Promise.all([
-      this.listItemMapper([instance], currentUser), loadCreatorDisplay(this.adminRepository, [instance]),
+      this.listItemMapper([instance], currentUser), loadCreatorDisplay(this.prisma, [instance]),
     ]);
     const detail = withCreator(toListItem(instance));
     if (readOnly) return { ...detail, packedImageArtifacts: [], packSourceSnapshots: [] };
-    const packedImageArtifacts = packedImageArtifactSummaries(instance, await this.adminRepository.listPackedImageArtifacts({ sourceRangeInstanceId: id, cloudAccountUid: instance.singleInstanceConfig?.cloudAccountUid ?? undefined,
-      regionId: instance.singleInstanceConfig?.regionId }));
-    const packSourceSnapshots = await readPackedImageSourceSnapshots(packedImageArtifacts, this.systemConfigService);
-    return { ...detail, packedImageArtifacts, packSourceSnapshots };
+    const packedImageArtifacts = packedImageArtifactSummaries(instance, await this.prisma.packedImageArtifact.findMany({
+      where: {
+        sourceRangeInstanceId: id,
+        ...(instance.singleInstanceConfig?.cloudAccountUid ? { cloudAccountUid: instance.singleInstanceConfig.cloudAccountUid } : {}),
+        ...(instance.singleInstanceConfig?.regionId ? { regionId: instance.singleInstanceConfig.regionId } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+    }) as unknown as PackedImageArtifactRecord[]);
+    return { ...detail, packedImageArtifacts, packSourceSnapshots: [] };
   }
 
   private async listItemMapper(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
@@ -141,7 +154,7 @@ export class SingleInstancesService {
     const openStackRows = rows.filter((row) => row.cloudProvider === 'openstack');
     const workspaceId = openStackRows[0]?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? null;
     const [contexts, powerActions, managed, portMappingState] = await Promise.all([
-      instanceTeachingContexts(this.adminRepository, rows, canAccessAllInstanceOwners(actor) || hasWorkspaceInstanceReadAll(actor, 'single')),
+      instanceTeachingContexts(this.prisma, rows, canAccessAllInstanceOwners(actor) || hasWorkspaceInstanceReadAll(actor, 'single')),
       this.teachingPowerActions(rows, actor),
       this.teaching?.workspaceSingleActions(actor, managedIds),
       openStackRows.length > 0 && workspaceId && this.portMappings
@@ -268,11 +281,9 @@ export class SingleInstancesService {
 
   async getCloudResourceStatus(id: string, currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
-    const recordedResourceStatus = instance.cloudProvider === 'tencent_cloud'
-      ? await readTencentSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
-      : instance.cloudProvider === 'openstack'
-        ? await readOpenStackSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
-        : undefined;
+    const recordedResourceStatus = instance.cloudProvider === 'openstack'
+      ? await readOpenStackSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.prisma)
+      : undefined;
     const result = await this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(instance.id, instance);
 
     return {
@@ -455,16 +466,16 @@ export class SingleInstancesService {
       ]);
       if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
       const offered = availabilityResult.value;
-      const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
+      const matches = offered.matches;
       availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
       if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
       if (diskSizeResult.status === 'rejected') throw diskSizeResult.reason;
       diskSize = diskSizeResult.value;
     }
 
-    const { batch, created } = await this.adminRepository.withSingleInstanceControlLock(() =>
+    const { batch, created } = await this.adminTx.withSingleInstanceControlLock(() =>
       this.launchLocked(resolvedInput, currentUserId, accountContext, availability, launchImage.imageId, diskSize, teaching));
-    const withCreator = await loadCreatorDisplay(this.adminRepository, [batch, ...created]);
+    const withCreator = await loadCreatorDisplay(this.prisma, [batch, ...created]);
     return { batch: withCreator(batch), instances: created.map(withCreator) };
   }
 
@@ -472,17 +483,12 @@ export class SingleInstancesService {
     accountContext: SystemCloudAccountContext, availability: InstanceTypeAvailabilitySnapshot, checkedImageId: string,
     systemDiskSize: number, teaching?: TeachingSingleInstanceIntake) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    if (accountContext.provider === 'tencent_cloud' && availability.matches[0]?.architecture !== 'X86_64') throw new ConflictException('腾讯云实例需要已核验的 x86_64 可售机型。');
 
     if (accountContextFingerprint(accountContext) !== accountContextFingerprint(await this.systemConfigService.getExecutionAccountContext({ regionId: accountContext.defaultRegion,
       ...(teaching ? { cloudAccountContextId: teaching.imageSource.cloudAccountContextId } : {}) })))
       throw new ConflictException('云账号配置在规格检查期间发生变化，请重新提交。');
     const selectedImageForCapacity = await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
     if (selectedImageForCapacity.imageId !== checkedImageId) throw new ConflictException('镜像来源在规格检查期间发生变化，请重新提交。');
-    if (accountContext.provider === 'tencent_cloud') {
-      const metadata = await assertTencentImagesAvailable(accountContext,[selectedImageForCapacity.imageId]);
-      if (systemDiskSize < metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize} GiB 系统盘。`);
-    }
     let resolvedOpenStackBootFromVolume: boolean | undefined;
     if (accountContext.provider === 'openstack') {
       const osClient = createOpenStackClientForProvisioning(accountContext);
@@ -540,7 +546,7 @@ export class SingleInstancesService {
         throw new ConflictException(error instanceof Error ? error.message : 'OpenStack 配额或规格校验失败。');
       }
     }
-    const admissionDeadline = teaching ? await this.adminRepository.withSingleInstanceTransaction(async (_repository, tx) => {
+    const admissionDeadline = teaching ? await this.adminTx.withSingleInstanceTransaction(async (_txPrisma, _txAdmin, tx) => {
       if (!tx) throw new Error('Teaching single-instance intake requires its database transaction');
       const expiresAt = await teaching.verify(tx);
       this.assertTeachingLaunchDeadline(accountContext, expiresAt);
@@ -550,13 +556,9 @@ export class SingleInstancesService {
     this.assertFutureInstanceExpiration(input.expiresAt);
     const [image, activeCount] = await Promise.all([
       this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching),
-      this.adminRepository.countCurrentSingleInstances(),
+      this.prisma.rangeInstance.count({ where: { instanceMode: 'single', status: { notIn: ['destroyed', 'create_failed'] } } }),
     ]);
     if (image.imageId !== checkedImageId) throw new ConflictException('镜像来源在网络准备期间发生变化，请重新提交。');
-    if (accountContext.provider === 'tencent_cloud') {
-      const metadata = await assertTencentImagesAvailable(accountContext,[image.imageId]);
-      if (systemDiskSize < metadata[image.imageId].minimumSystemDiskSize) throw new ConflictException('腾讯云镜像系统盘要求已变化，请重新提交。');
-    }
     if (accountContext.provider === 'openstack') {
       const metadata = await assertOpenStackImagesAvailable(accountContext, [image.imageId]);
       const minDisk = metadata[image.imageId]?.minimumSystemDiskSize ?? 0;
@@ -641,27 +643,29 @@ export class SingleInstancesService {
       });
     }
 
-    return this.adminRepository.withSingleInstanceTransaction(async (repository, tx) => {
+    return this.adminTx.withSingleInstanceTransaction(async (txPrisma, txAdmin, tx) => {
       if (teaching && (!tx || preparedMembers.length !== 1)) throw new Error('Teaching single-instance intake requires its database transaction');
       const expiresAt = teaching ? new Date(Math.min(admissionDeadline.valueOf(), (await teaching.verify(tx!, preparedMembers[0])).valueOf())) : admissionDeadline;
       if (teaching) this.assertTeachingLaunchDeadline(accountContext, expiresAt);
-      const batch = await repository.createSingleInstanceBatch({
-        name: input.name,
-        platformImageAssetId: image.id,
-        imageId: image.imageId,
-        imageDisplayName: image.displayName,
-        cpu: input.cpu,
-        memory: input.memory,
-        systemDiskSize,
-        quantity,
-        remark: input.remark?.trim() || null,
-        creatorUserId: currentUserId,
-        createdBy: currentUserId,
-        ownerUserId: teaching?.learnerId ?? currentUserId,
-        expiresAt,
-      });
-      if (!teaching && preparedMembers.length > 1 && typeof repository.createSingleInstanceBatchMembers === 'function') {
-        const created = await repository.createSingleInstanceBatchMembers({
+      const batch = await txPrisma.singleInstanceBatch.create({
+        data: {
+          name: input.name,
+          platformImageAssetId: image.id,
+          imageId: image.imageId,
+          imageDisplayName: image.displayName,
+          cpu: input.cpu,
+          memory: input.memory,
+          systemDiskSize,
+          quantity,
+          remark: input.remark?.trim() || null,
+          creatorUserId: currentUserId,
+          createdBy: currentUserId,
+          ownerUserId: teaching?.learnerId ?? currentUserId,
+          expiresAt,
+        },
+      }) as SingleInstanceBatchRecord;
+      if (!teaching && preparedMembers.length > 1) {
+        const created = await txAdmin.createSingleInstanceBatchMembers({
           batchId: batch.id,
           members: preparedMembers,
           triggeredBy: currentUserId,
@@ -672,9 +676,9 @@ export class SingleInstancesService {
       for (const member of preparedMembers) {
         const origin = teaching ? { id: teaching.replacementId, teachingAttemptId: teaching.attemptId, teachingPaperItemId: teaching.paperItemId,
           singleInstanceConfig: { ...member.singleInstanceConfig!, teachingLaunchRequestId: teaching.requestId }, expiresAt: expiresAt.toISOString() } : {};
-        const instance = await repository.createRangeInstance({ ...member, ...origin, singleInstanceBatchId: batch.id });
-        const job = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'create', triggeredBy: currentUserId });
-        const saved = await repository.updateRangeInstance(instance.id, { lastJobId: job.id });
+        const instance = await txAdmin.createRangeInstance({ ...member, ...origin, singleInstanceBatchId: batch.id });
+        const job = await txPrisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'create', triggeredBy: currentUserId } }) as unknown as ProvisionJobRecord;
+        const saved = await txPrisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ lastJobId: job.id }) }) as unknown as RangeInstanceRecord;
         if (teaching) await teaching.record(tx!, saved);
         created.push(saved);
       }
@@ -691,11 +695,11 @@ export class SingleInstancesService {
   }
 
   async destroyBatch(batchId: string, currentUser: SessionUserProfile) {
-    return this.adminRepository.withSingleInstanceControlLock(() => this.destroyBatchLocked(batchId, currentUser));
+    return this.adminTx.withSingleInstanceControlLock(() => this.destroyBatchLocked(batchId, currentUser));
   }
 
   private async requireOwnedBatch(batchId: string, currentUser: SessionUserProfile) {
-    const group = await this.adminRepository.getSingleInstanceBatchWithInstancesById(batchId);
+    const [group] = batchId ? await listSingleInstanceBatchesWithInstancesQuery(this.prisma, batchId) : [];
     if (!group) throw new NotFoundException('Single instance batch not found');
     this.assertBatchAccess(group.batch.ownerUserId, group.batch.createdBy, currentUser);
     return group;
@@ -709,15 +713,20 @@ export class SingleInstancesService {
     const targetInstances = group.instances.filter((instance) => ['running','destroy_failed'].includes(instance.status));
 
     for (const instance of targetInstances) {
-      const job = await this.adminRepository.createProvisionJob({
-        rangeInstanceId: instance.id,
-        jobType: 'destroy',
-        triggeredBy: currentUser.id,
+      const job = await this.prisma.provisionJob.create({
+        data: {
+          rangeInstanceId: instance.id,
+          jobType: 'destroy',
+          triggeredBy: currentUser.id,
+        },
       });
 
-      await this.adminRepository.updateRangeInstance(instance.id, {
-        status: 'pending_destroy',
-        lastJobId: job.id,
+      await this.prisma.rangeInstance.update({
+        where: { id: instance.id },
+        data: rangeInstanceUpdateData({
+          status: 'pending_destroy',
+          lastJobId: job.id,
+        }),
       });
     }
 
@@ -728,15 +737,15 @@ export class SingleInstancesService {
   }
 
   async destroy(id: string, currentUser: SessionUserProfile) {
-    return this.adminRepository.withSingleInstanceControlLock(() => this.destroyLocked(id, currentUser));
+    return this.adminTx.withSingleInstanceControlLock(() => this.destroyLocked(id, currentUser));
   }
 
   private async destroyLocked(id: string, currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
-    const power = instance.lastJobId ? await this.adminRepository.getProvisionJobById(instance.lastJobId) : null;
+    const power = instance.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null : null;
     if (isPowerJob(power) && power && ['pending', 'running'].includes(power.status)) throw new ConflictException('电源任务正在执行或核验，请等待结束后销毁。');
     if (instance.singleInstanceConfig?.executionBackend === 'opentofu' && instance.singleInstanceBatchId) {
-      const group = await this.adminRepository.getSingleInstanceBatchWithInstancesById(instance.singleInstanceBatchId);
+      const [group] = await listSingleInstanceBatchesWithInstancesQuery(this.prisma, instance.singleInstanceBatchId);
       if (!group) throw new ConflictException('OpenTofu 批次记录缺失，暂不能销毁。');
       await this.assertOpenTofuBatchCreationFinished(group.instances);
     }
@@ -745,22 +754,27 @@ export class SingleInstancesService {
       throw new ConflictException('Single instance cannot start a destroy job from the current status');
     }
 
-    const job = await this.adminRepository.createProvisionJob({
-      rangeInstanceId: id,
-      jobType: 'destroy',
-      triggeredBy: currentUser.id,
-    });
+    const job = await this.prisma.provisionJob.create({
+      data: {
+        rangeInstanceId: id,
+        jobType: 'destroy',
+        triggeredBy: currentUser.id,
+      },
+    }) as unknown as ProvisionJobRecord;
 
-    await this.adminRepository.updateRangeInstance(id, {
-      status: 'pending_destroy',
-      lastJobId: job.id,
+    await this.prisma.rangeInstance.update({
+      where: { id },
+      data: rangeInstanceUpdateData({
+        status: 'pending_destroy',
+        lastJobId: job.id,
+      }),
     });
 
     return job;
   }
 
   async retry(id: string, currentUser: SessionUserProfile) {
-    return this.adminRepository.withSingleInstanceControlLock(() => this.retryLocked(id, currentUser));
+    return this.adminTx.withSingleInstanceControlLock(() => this.retryLocked(id, currentUser));
   }
 
   private async retryLocked(id: string, currentUser: SessionUserProfile) {
@@ -771,35 +785,38 @@ export class SingleInstancesService {
       throw new ConflictException('Single instance cannot start a retry job from the current status');
     }
 
-    if (instance.singleInstanceConfig?.networkProfileId && !(await this.adminRepository.getSingleInstanceNetworkProfileById(instance.singleInstanceConfig.networkProfileId))) throw new ConflictException('实例来源网络已回收，请创建新的实例。');
+    if (instance.singleInstanceConfig?.networkProfileId && !(await this.prisma.singleInstanceNetworkProfile.findUnique({ where: { id: instance.singleInstanceConfig.networkProfileId } }))) throw new ConflictException('实例来源网络已回收，请创建新的实例。');
     await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance);
     const previousJob = instance.lastJobId
-      ? await this.adminRepository.getProvisionJobById(instance.lastJobId)
+      ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null
       : null;
-    const job = await this.adminRepository.createProvisionJob({
-      rangeInstanceId: id,
-      jobType: 'retry',
-      triggeredBy: currentUser.id,
-      retryCount: (previousJob?.retryCount ?? 0) + 1,
-      topologySnapshot: {
-        operation: instance.status === 'create_failed' ? 'create' : 'destroy', draftRevision: 0,
-        // Single-instance definitions stay on the instance; only retry intent belongs in this snapshot.
-        topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {},
-        templateModulePath: instance.templateModulePathSnapshot ?? instance.resourceSummary?.modulePath
-          ?? (instance.singleInstanceConfig?.executionBackend === 'opentofu'
-            ? instance.cloudProvider === 'openstack'
-              ? 'infra/opentofu/modules/openstack-single-instance-batch'
-              : instance.cloudProvider === 'tencent_cloud'
-                ? 'infra/opentofu/modules/tencentcloud-single-instance-batch'
+    const job = await this.prisma.provisionJob.create({
+      data: {
+        rangeInstanceId: id,
+        jobType: 'retry',
+        triggeredBy: currentUser.id,
+        retryCount: (previousJob?.retryCount ?? 0) + 1,
+        topologySnapshot: {
+          operation: instance.status === 'create_failed' ? 'create' : 'destroy', draftRevision: 0,
+          // Single-instance definitions stay on the instance; only retry intent belongs in this snapshot.
+          topologyGraph: {}, topologySpec: {}, scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {},
+          templateModulePath: instance.templateModulePathSnapshot ?? instance.resourceSummary?.modulePath
+            ?? (instance.singleInstanceConfig?.executionBackend === 'opentofu'
+              ? instance.cloudProvider === 'openstack'
+                ? 'infra/opentofu/modules/openstack-single-instance-batch'
                 : 'infra/opentofu/modules/alicloud-single-instance-batch'
-            : ''),
+              : ''),
+        } as Prisma.InputJsonValue,
       },
-    });
+    }) as unknown as ProvisionJobRecord;
 
-    await this.adminRepository.updateRangeInstance(id, {
-      status: instance.status === 'create_failed' ? 'pending_create' : 'pending_destroy',
-      errorSummary: null,
-      lastJobId: job.id,
+    await this.prisma.rangeInstance.update({
+      where: { id },
+      data: rangeInstanceUpdateData({
+        status: instance.status === 'create_failed' ? 'pending_create' : 'pending_destroy',
+        errorSummary: null,
+        lastJobId: job.id,
+      }),
     });
 
     return job;
@@ -822,7 +839,7 @@ export class SingleInstancesService {
     const members = instances.filter(instance => instance.singleInstanceConfig?.executionBackend === 'opentofu');
     if (members.some(instance => ['pending_create', 'creating'].includes(instance.status))) throw new ConflictException('批次仍在创建，请等待创建完成后销毁。');
     const jobs = await Promise.all(members.map(instance => instance.lastJobId
-      ? this.adminRepository.getProvisionJobById(instance.lastJobId) : Promise.resolve(null)));
+      ? this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null> : Promise.resolve(null)));
     if (jobs.some(job => job && ['create', 'retry'].includes(job.jobType) && ['pending', 'running'].includes(job.status))) {
       throw new ConflictException('批次仍在创建，请等待创建完成后销毁。');
     }
@@ -830,7 +847,7 @@ export class SingleInstancesService {
 
   private async launchUsername(image: { runtimeUsername?: string; sourceSnapshotId: string | null }) {
     if (image.runtimeUsername) return image.runtimeUsername;
-    const snapshot = image.sourceSnapshotId ? await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId) : null;
+    const snapshot = image.sourceSnapshotId ? await this.prisma.cloudImageSnapshot.findUnique({ where: { id: image.sourceSnapshotId } }) as CloudImageSnapshotRecord | null : null;
     return imageUsername(snapshot);
   }
 
@@ -973,7 +990,7 @@ export class SingleInstancesService {
   }
 
   private async requireSingleInstance(id: string, currentUser?: SessionUserProfile) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
       throw new NotFoundException('Single instance not found');
@@ -1011,7 +1028,7 @@ export class SingleInstancesService {
   }
 
   private async requireEnabledPlatformImage(id: string, currentUserId: string, preparedContext?: SystemCloudAccountContext) {
-    const image = await this.adminRepository.getPlatformImageAssetById(id);
+    const image = await getPlatformImageAssetByIdQuery(this.prisma, id);
     const scope = getCurrentCloudWorkspaceScope();
 
     if (
@@ -1025,7 +1042,7 @@ export class SingleInstancesService {
     }
 
     if (!image.sourceSnapshotId) throw new ConflictException('Platform image source is unavailable; sync the catalog before launching.');
-    const sourceSnapshot = await this.adminRepository.getImageSnapshotById(image.sourceSnapshotId);
+    const sourceSnapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: image.sourceSnapshotId } }) as CloudImageSnapshotRecord | null;
     if (!sourceSnapshot || !sourceSnapshot.isAvailable || sourceSnapshot.imageId !== image.imageId || sourceSnapshot.provider !== image.provider
       || sourceSnapshot.accountUid !== image.accountUid || sourceSnapshot.regionId !== image.regionId) {
       throw new ConflictException('Platform image asset source snapshot is still exporting');

@@ -25,22 +25,22 @@ isolated('cloud account removal (isolated PostgreSQL)', () => {
     await db.systemCloudConfig.deleteMany();
     await db.cloudWorkspace.createMany({ data: [
       { id: scope.cloudWorkspaceId, provider: scope.provider, accountUid: scope.accountUid, displayName: 'Account A', activeCloudAccountContextId: 'removal-context-a' },
-      { id: target, provider: 'tencent_cloud', accountUid: '222', displayName: 'Account B', activeCloudAccountContextId: 'removal-context-b' },
+      { id: target, provider: 'alibaba_cloud', accountUid: '222', displayName: 'Account B', activeCloudAccountContextId: 'removal-context-b' },
       { id: 'legacy-unbound', provider: 'alibaba_cloud', displayName: 'History', isReadOnly: true },
     ] });
     await db.cloudAccountContext.createMany({ data: [
       { id: 'removal-context-a', cloudWorkspaceId: scope.cloudWorkspaceId, provider: 'alibaba_cloud', accountUid: '111', displayName: 'Ali', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', accessKeyId: 'fixture-a-key', accessKeySecret: 'fixture-a-secret', imageImportBucket: '', status: 'ready', isActive: true },
-      { id: 'removal-context-b', cloudWorkspaceId: target, provider: 'tencent_cloud', accountUid: '222', displayName: 'TC', regionId: 'ap-nanjing', zoneId: 'ap-nanjing-1', accessKeyId: 'fixture-b-key', accessKeySecret: 'fixture-b-secret', imageImportBucket: '', status: 'ready' },
+      { id: 'removal-context-b', cloudWorkspaceId: target, provider: 'alibaba_cloud', accountUid: '222', displayName: 'Ali B', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'fixture-b-key', accessKeySecret: 'fixture-b-secret', imageImportBucket: '', status: 'ready' },
     ] });
     await db.platformUser.createMany({ data: [
       { ...manager, loginUsername: manager.id, passwordHash: 'fixture-hash', selectedCloudWorkspaceId: scope.cloudWorkspaceId },
       { id: 'removal-other-manager', username: 'other', loginUsername: 'other', isPlatformManager: true, passwordHash: 'fixture-hash', selectedCloudWorkspaceId: target },
       { id: 'removal-member', username: 'member', loginUsername: 'member', cloudWorkspaceId: target, passwordHash: 'fixture-hash' },
     ] });
-    await db.rangeTemplate.create({ data: { id: 'removal-template', cloudWorkspaceId: target, name: 'Saved template', slug: 'saved', version: '1', cloudProvider: 'tencent_cloud', modulePathOrRef: 'fixture', variableSchema: {}, outputSchema: {} } });
-    await db.rangeInstance.create({ data: { id: 'removal-history', cloudWorkspaceId: target, name: 'Closed instance', cloudProvider: 'tencent_cloud', status: 'destroyed' } });
-    await db.billingLedgerResource.create({ data: { id: 'removal-ledger', cloudWorkspaceId: target, cloudProvider: 'tencent_cloud', cloudAccountUid: '222', cloudResourceId: 'fixture-closed-id', cloudResourceType: 'ecs', regionId: 'ap-nanjing', billingScope: 'platform', billingStartAt: new Date(), releasedAt: new Date() } });
-    await db.billingLineItem.create({ data: { id: 'removal-bill', cloudWorkspaceId: target, cloudProvider: 'tencent_cloud', cloudAccountUid: '222', syncBatchId: 'fixture-sync', sourceFingerprint: 'fixture-bill', billCycle: '2026-10', billingDate: new Date(), productCode: 'cvm', billItem: 'compute', cloudResourceId: 'fixture-closed-id', cloudResourceType: 'ecs', pretaxAmount: '0.12', currency: 'CNY', billingScope: 'platform' } });
+    await db.rangeTemplate.create({ data: { id: 'removal-template', cloudWorkspaceId: target, name: 'Saved template', slug: 'saved', version: '1', cloudProvider: 'alibaba_cloud', modulePathOrRef: 'fixture', variableSchema: {}, outputSchema: {} } });
+    await db.rangeInstance.create({ data: { id: 'removal-history', cloudWorkspaceId: target, name: 'Closed instance', cloudProvider: 'alibaba_cloud', status: 'destroyed' } });
+    await db.billingLedgerResource.create({ data: { id: 'removal-ledger', cloudWorkspaceId: target, cloudProvider: 'alibaba_cloud', cloudAccountUid: '222', cloudResourceId: 'fixture-closed-id', cloudResourceType: 'ecs', regionId: 'cn-beijing', billingScope: 'platform', billingStartAt: new Date(), releasedAt: new Date() } });
+    await db.billingLineItem.create({ data: { id: 'removal-bill', cloudWorkspaceId: target, cloudProvider: 'alibaba_cloud', cloudAccountUid: '222', syncBatchId: 'fixture-sync', sourceFingerprint: 'fixture-bill', billCycle: '2026-10', billingDate: new Date(), productCode: 'ecs', billItem: 'compute', cloudResourceId: 'fixture-closed-id', cloudResourceType: 'ecs', pretaxAmount: '0.12', currency: 'CNY', billingScope: 'platform' } });
   }));
   const remove = () => runInCloudWorkspace(scope, () => spaces.remove(manager, target));
   const assertKeysRetained = async () => expect(await db.cloudAccountContext.findUniqueOrThrow({ where: { id: 'removal-context-b' } })).toMatchObject({ accessKeyId: 'fixture-b-key', accessKeySecret: 'fixture-b-secret', status: 'ready' });
@@ -140,10 +140,9 @@ isolated('cloud account removal (isolated PostgreSQL)', () => {
   });
   it('rebinds the same provider/UID/region into the original namespace and context identity', async () => {
     await remove();
-    const cloud = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ Response: { RequestId: 'identity', AccountId: '222' } })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ Response: { RequestId: 'zones', TotalCount: 1, ZoneSet: [{ Zone: 'ap-nanjing-1', ZoneState: 'AVAILABLE' }] } })));
+    const cloud = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: '222' })));
     try {
-      const restored = await new CloudAccountContextsService(db).saveAccountBinding({ provider: 'tencent_cloud', regionId: 'ap-nanjing', zoneId: 'ap-nanjing-1', accessKeyId: 'fixture-new-id', accessKeySecret: 'fixture-new-secret' });
+      const restored = await new CloudAccountContextsService(db).saveAccountBinding({ provider: 'alibaba_cloud', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'fixture-new-id', accessKeySecret: 'fixture-new-secret' });
       expect(restored).toMatchObject({ id: 'removal-context-b', cloudWorkspaceId: target });
       expect((await spaces.switch(manager, target)).id).toBe(target);
       expect(await db.rangeTemplate.count({ where: { cloudWorkspaceId: target } })).toBe(1);
@@ -160,9 +159,8 @@ isolated('cloud account removal (isolated PostgreSQL)', () => {
     resolved.mockImplementation(async (...args: unknown[]) => {
       const workspace = await original(...args); paused(); await gate; return workspace;
     });
-    const cloud = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ Response: { RequestId: 'identity', AccountId: '222' } })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ Response: { RequestId: 'zones', TotalCount: 1, ZoneSet: [{ Zone: 'ap-nanjing-1', ZoneState: 'AVAILABLE' }] } })));
-    const save = accounts.saveAccountBinding({ ...(explicitEdit ? { cloudWorkspaceId: target } : {}), provider: 'tencent_cloud', regionId: 'ap-nanjing', zoneId: 'ap-nanjing-1', accessKeyId: 'stale-edit-id', accessKeySecret: 'stale-edit-secret' }).catch(error => error);
+    const cloud = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: '222' })));
+    const save = accounts.saveAccountBinding({ ...(explicitEdit ? { cloudWorkspaceId: target } : {}), provider: 'alibaba_cloud', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'stale-edit-id', accessKeySecret: 'stale-edit-secret' }).catch(error => error);
     try {
       await pause; await remove(); resume();
       expect(await save).toMatchObject({ message: expect.stringContaining('绑定已删除或变化') });

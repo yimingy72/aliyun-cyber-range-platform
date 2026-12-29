@@ -15,29 +15,46 @@ import { PlatformPortMappingService } from '../admin/platform-port-mapping.servi
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  appendOperationAuditEventQuery,
+  getRangeTemplateByIdQuery,
+  listPendingProvisionJobsQuery,
+  listSingleInstanceBatchesWithInstancesQuery,
+  updateBillingLedgerResourceQuery,
+} from '../database/admin-queries';
+import {
+  AdminTransactionsService,
+  findVisiblePlatformUserById,
+  rangeInstanceUpdateData,
+  SCHEDULING_INSTANCE_SELECT,
+  toIdempotentOperationRecord,
+  toOperationAuditEventRecord,
+  toOperationJson,
+} from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
 
 import {
-  ADMIN_REPOSITORY,
-  AdminRepository,
   ProvisionJobRecord,
+  ProvisionJobStepLogRecord,
   ProvisionJobTopologySnapshot,
   RangeInstanceRecord,
   RangeResourceSummary,
   RangeTemplateCompiledSpec,
+  RangeTemplateRecord,
   RangeTemplateTopologySpec,
-} from '../admin/admin.repository';
+  RangeTemplateVersionRecord,
+  UpdateRangeInstanceInput,
+} from '../admin/admin-record.types';
 import { buildBillingTags } from '../admin/billing-tagging';
 import { RangeTemplatesService } from '../admin/range-templates.service';
 import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } from '../admin/billing-ledger-sync';
 import { isProvisionResourceCreationJob } from '../admin/provision-job-intent';
 import { retiredResourceInventory, retiredBillableIds } from './retired-resource-inventory';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, inventoryDiskIds, verifyCloudReleaseSystemDiskPolicies } from '../admin/instance-disk-inventory';
-import { describeTencentResourceInventory, readTencentAttachedDiskInventory } from '../admin/tencent-cloud-resources';
 import { createOpenStackClientForProvisioning } from './openstack-flavor-scheduler';
 import { OpenStackRequestError } from '../admin/openstack-client';
 import type { AttachedDiskInventory } from '../admin/instance-disk-inventory';
-import { TencentCloudRequestError } from '../admin/tencent-cloud-client';
-import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from '../admin/aliyun-rpc-client';
 import { SingleInstanceBatchExecutionService } from '../admin/single-instance-batch-execution.service';
 import { SystemConfigService, type SystemCloudAccountContext } from '../admin/system-config.service';
 import { SingleInstanceOpenTofuExecutionService, type SingleInstanceOpenTofuBatchLease } from '../admin/single-instance-opentofu-execution.service';
@@ -124,8 +141,10 @@ export class ProvisioningWorkerService {
   private teachingCloseCursor?: string;
   private queueWakeup?: ProvisionQueueWakeup;
 
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     @Inject(RANGE_PROVISIONER) private readonly rangeProvisioner: RangeProvisioner,
     private readonly systemConfigService: SystemConfigService,
     singleInstanceBatchExecutionService?: SingleInstanceBatchExecutionService,
@@ -139,16 +158,18 @@ export class ProvisioningWorkerService {
     @Optional() private readonly instanceExpiry?: InstanceExpiryService,
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
+    @Optional() adminTx?: AdminTransactionsService,
   ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
     this.singleInstanceBatchExecutionService =
       singleInstanceBatchExecutionService ??
-      new SingleInstanceBatchExecutionService(this.adminRepository, this.systemConfigService, this.portMappings);
+      new SingleInstanceBatchExecutionService(this.prisma, this.systemConfigService, this.portMappings, this.adminTx);
     this.singleInstanceOpenTofuExecutionService = singleInstanceOpenTofuExecutionService
-      ?? new SingleInstanceOpenTofuExecutionService(this.adminRepository, this.systemConfigService, this.singleInstanceBatchExecutionService, { portMappings: this.portMappings });
+      ?? new SingleInstanceOpenTofuExecutionService(this.prisma, this.systemConfigService, this.singleInstanceBatchExecutionService, { portMappings: this.portMappings, adminTx: this.adminTx });
     this.platformResourceReconciliationService =
       platformResourceReconciliationService ??
       new PlatformResourceReconciliationService(
-        this.adminRepository,
+        this.prisma,
         new AliyunEcsResourceClient(this.systemConfigService),
       );
   }
@@ -197,7 +218,7 @@ export class ProvisioningWorkerService {
   }
 
   async recoverInterruptedJobs(now: Date): Promise<number> {
-    return runInSystemCloudWorkspaceScope(() => this.adminRepository.requeueInterruptedProvisionJobs(
+    return runInSystemCloudWorkspaceScope(() => this.adminTx.requeueInterruptedProvisionJobs(
       new Date(now.getTime() - readInterruptedJobStaleAfterMs()),
     ));
   }
@@ -231,11 +252,8 @@ export class ProvisioningWorkerService {
   }
 
   private logReconciliationFailure(space: { id: string; provider: string }, contextId: string | null, error: unknown) {
-    // The TC3 client already strips credentials and vendor messages from its typed code.
-    let code = error instanceof TencentCloudRequestError && /^[A-Za-z][A-Za-z0-9_.]{0,100}$/.test(error.code)
-      ? error.code : 'UNCLASSIFIED_RECONCILIATION_ERROR';
-    let request: { service?: string; action?: string; httpStatus?: number; regionId?: string } = error instanceof TencentCloudRequestError
-      ? { ...(error.service ? { service: error.service } : {}), ...(error.action ? { action: error.action } : {}) } : {};
+    let code = 'UNCLASSIFIED_RECONCILIATION_ERROR';
+    let request: { service?: string; action?: string; httpStatus?: number; regionId?: string } = {};
     const http = space.provider === 'alibaba_cloud' && error instanceof Error
       ? /^Aliyun (DescribeInstances|DescribeDisks|TagResources) request failed with status ([1-5][0-9]{2})$/.exec(error.message) : null;
     if (space.provider === 'alibaba_cloud' && error instanceof AliyunResourceRequestError) {
@@ -275,7 +293,15 @@ export class ProvisioningWorkerService {
   }
 
   async processExpiredInstances(now: Date) {
-    const instances = await runInSystemCloudWorkspaceScope(() => this.adminRepository.listExpiredRangeInstances(now));
+    const instances = await runInSystemCloudWorkspaceScope(() => this.prisma.rangeInstance.findMany({
+      where: {
+        expiresAt: { lte: now },
+        OR: [{ instanceMode: 'single', status: { in: ['running', 'creating', 'destroy_failed'] } },
+          { instanceMode: 'range', status: { in: ['running', 'destroy_failed'] } }],
+      },
+      select: SCHEDULING_INSTANCE_SELECT,
+      orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+    }));
     if (!instances.length) return;
     const spaces = await runInSystemCloudWorkspaceScope(() => listExecutionCloudWorkspaces(this.systemConfigService));
     const allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
@@ -283,7 +309,7 @@ export class ProvisioningWorkerService {
     for (const listed of instances) {
       if (allowed && (!listed.cloudWorkspaceId || !allowed.has(listed.cloudWorkspaceId))) continue;
       try {
-        const instance = await runInSystemCloudWorkspaceScope(() => this.adminRepository.getRangeInstanceById(listed.id));
+        const instance = await runInSystemCloudWorkspaceScope(() => this.prisma.rangeInstance.findUnique({ where: { id: listed.id } }) as unknown as Promise<RangeInstanceRecord | null>);
         if (!instance || instance.cloudWorkspaceId !== listed.cloudWorkspaceId) continue;
         await runInExecutionCloudWorkspace(this.systemConfigService, instance.cloudWorkspaceId,
           () => this.processExpiredInstance(instance, now), this.executionSource(instance));
@@ -312,7 +338,7 @@ export class ProvisioningWorkerService {
       return;
     }
     if (instance.instanceMode === 'single' && instance.expiresAt && instance.expiresAt <= now && ['running','creating'].includes(instance.status)) {
-      await this.adminRepository.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now });
+      await this.adminTx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now });
       return;
     }
     if (instance.status !== 'running' || !instance.expiresAt || instance.expiresAt > now) {
@@ -320,26 +346,31 @@ export class ProvisioningWorkerService {
     }
 
     if (instance.instanceMode === 'range') {
-      await this.adminRepository.queueRangeInstanceJob({
+      await this.adminTx.queueRangeInstanceJob({
         rangeInstanceId: instance.id, jobType: 'destroy', triggeredBy: 'system:auto-expire',
         expectedStatus: instance.status, expectedOwnerUserId: instance.ownerUserId, expectedUpdatedAt: instance.updatedAt, nextStatus: 'pending_destroy',
       });
       return;
     }
-    const job = await this.adminRepository.createProvisionJob({
-      rangeInstanceId: instance.id,
-      jobType: 'destroy',
-      triggeredBy: 'system:auto-expire',
+    const job = await this.prisma.provisionJob.create({
+      data: {
+        rangeInstanceId: instance.id,
+        jobType: 'destroy',
+        triggeredBy: 'system:auto-expire',
+      },
     });
 
-    await this.adminRepository.updateRangeInstance(instance.id, {
-      status: 'pending_destroy',
-      lastJobId: job.id,
+    await this.prisma.rangeInstance.update({
+      where: { id: instance.id },
+      data: rangeInstanceUpdateData({
+        status: 'pending_destroy',
+        lastJobId: job.id,
+      }),
     });
   }
 
   private async retryExpiredDestroy(instance: RangeInstanceRecord, now: Date) {
-    const previous = instance.lastJobId ? await this.adminRepository.getProvisionJobById(instance.lastJobId) : null;
+    const previous = instance.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null : null;
     const binding = instance.instanceMode === 'single' ? instance.singleInstanceConfig : instance.resourceSummary?.executionContext;
     const error = previous?.errorSummary ?? '';
     // Only bounded, known transient failures of an automatic destroy may retry.
@@ -360,22 +391,22 @@ export class ProvisioningWorkerService {
     const retryAt = previous.finishedAt.getTime() + 60_000 * 2 ** previous.retryCount;
     if (now.getTime() < retryAt) return;
     const queue = async () => {
-      const current = await this.adminRepository.getRangeInstanceById(instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
       if (!current || current.status !== 'destroy_failed' || current.lastJobId !== previous.id) return;
       if (current.instanceMode !== 'range') return;
-      await this.adminRepository.queueRangeInstanceJob({ rangeInstanceId: current.id, jobType: 'destroy',
+      await this.adminTx.queueRangeInstanceJob({ rangeInstanceId: current.id, jobType: 'destroy',
         triggeredBy: 'system:auto-expire', retryCount: previous.retryCount + 1,
         expectedStatus: 'destroy_failed', expectedOwnerUserId: current.ownerUserId, nextStatus: 'pending_destroy' });
     };
     if (instance.instanceMode === 'single') {
-      await this.adminRepository.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now });
+      await this.adminTx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: instance.id, now });
     } else await queue();
   }
 
   async process(jobId: string) {
     const source = await runInSystemCloudWorkspaceScope(async () => {
-      const job = await this.adminRepository.getProvisionJobById(jobId);
-      const instance = job ? await this.adminRepository.getRangeInstanceById(job.rangeInstanceId) : null;
+      const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
+      const instance = job ? await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null : null;
       return { job, instance };
     });
     if (!source.job) return;
@@ -387,8 +418,8 @@ export class ProvisioningWorkerService {
   }
 
   private async processInWorkspace(jobId: string) {
-    const pendingJob = await this.adminRepository.getProvisionJobById(jobId);
-    const instance = pendingJob ? await this.adminRepository.getRangeInstanceById(pendingJob.rangeInstanceId) : null;
+    const pendingJob = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
+    const instance = pendingJob ? await this.prisma.rangeInstance.findUnique({ where: { id: pendingJob.rangeInstanceId } }) as unknown as RangeInstanceRecord | null : null;
     if (instance && pendingJob?.cloudWorkspaceId !== instance.cloudWorkspaceId) {
       throw new Error('Provision job and target instance belong to different cloud workspaces');
     }
@@ -396,7 +427,7 @@ export class ProvisioningWorkerService {
       && pendingJob?.jobType !== 'refresh_status' && pendingJob?.jobType !== 'change_expiry' && !isPowerJob(pendingJob)) {
       const batchId = instance.singleInstanceBatchId;
       if (!batchId) throw new Error('OpenTofu single-instance job has no batch identity');
-      const result = await this.adminRepository.tryWithSingleInstanceBatchProvisionLock(batchId, async lease => {
+      const result = await this.adminTx.tryWithSingleInstanceBatchProvisionLock(batchId, async lease => {
         await this.processPendingJob(jobId, instance, { batchId, assertCurrent: () => lease.assertHeld(), signal: lease.signal });
       });
       if (!result.acquired) this.failedTaskRetryAfter.set(`single-batch:${batchId}`, Date.now() + readWorkerPollIntervalMs());
@@ -409,8 +440,8 @@ export class ProvisioningWorkerService {
     await batchLease?.assertCurrent();
     const claimedAt = new Date();
     const job = instance?.instanceMode === 'range'
-      ? await this.adminRepository.claimRangeProvisionJob(jobId, claimedAt)
-      : await this.adminRepository.claimProvisionJob(jobId, claimedAt);
+      ? await this.adminTx.claimRangeProvisionJob(jobId, claimedAt)
+      : await this.adminTx.claimProvisionJob(jobId, claimedAt);
     if (!job) return;
     if (instance && job.cloudWorkspaceId !== instance.cloudWorkspaceId) throw new Error('Claimed job changed its source cloud workspace');
     const controller = new AbortController();
@@ -444,8 +475,8 @@ export class ProvisioningWorkerService {
 
     try {
       return mode === 'range'
-        ? await this.adminRepository.heartbeatRangeProvisionJob(job.id, job.startedAt, new Date())
-        : await this.adminRepository.heartbeatProvisionJob(job.id, job.startedAt, new Date());
+        ? await this.adminTx.heartbeatRangeProvisionJob(job.id, job.startedAt, new Date())
+        : await this.adminTx.heartbeatProvisionJob(job.id, job.startedAt, new Date());
     } catch (error) {
       this.logger.error(`Provision job heartbeat failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
@@ -453,13 +484,12 @@ export class ProvisioningWorkerService {
   }
 
   private async processClaimedJob(job: ProvisionJobRecord, batchLease?: SingleInstanceOpenTofuBatchLease, signal?: AbortSignal) {
-    const instance = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
-      await this.adminRepository.updateProvisionJob(job.id, {
-        status: 'failed',
-        finishedAt: new Date(),
-        errorSummary: 'Range instance not found',
+      await this.prisma.provisionJob.update({
+        where: { id: job.id },
+        data: { status: 'failed', finishedAt: new Date(), errorSummary: 'Range instance not found' },
       });
       return;
     }
@@ -480,7 +510,7 @@ export class ProvisioningWorkerService {
       } catch (error) {
         await assertClaim();
         if (this.instanceExpiry) await this.instanceExpiry.fail(job, error);
-        else await this.adminRepository.updateProvisionJob(job.id, { status: 'failed', finishedAt: new Date(), errorSummary: '回收时间执行器不可用，未修改云端时间。' });
+        else await this.prisma.provisionJob.update({ where: { id: job.id }, data: { status: 'failed', finishedAt: new Date(), errorSummary: '回收时间执行器不可用，未修改云端时间。' } });
       }
       await this.finalizeDispatchedOperation(job);
       return;
@@ -489,7 +519,7 @@ export class ProvisioningWorkerService {
       const assertPowerClaim = async () => {
         signal?.throwIfAborted();
         if (!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('POWER_CLAIM_LOST');
-        const current = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+        const current = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
         if (!current || current.lastJobId !== job.id || current.status !== 'running' || current.powerControl?.jobId !== job.id) throw new Error('POWER_SOURCE_CHANGED');
       };
       try {
@@ -497,7 +527,7 @@ export class ProvisioningWorkerService {
         await this.instancePower.execute(job, assertPowerClaim, job.topologySnapshot?.powerObserveOnly === true);
       } catch (error) {
         if (this.instancePower) await this.instancePower.fail(job, error, () => this.ownsProvisionJobClaim(job, instance.instanceMode).then(owned => { if (!owned) throw new Error('POWER_CLAIM_LOST'); }));
-        else await this.adminRepository.updateProvisionJob(job.id, { status: 'failed', finishedAt: new Date(), errorSummary: '节省停机执行器不可用，未执行任何云端电源操作。' });
+        else await this.prisma.provisionJob.update({ where: { id: job.id }, data: { status: 'failed', finishedAt: new Date(), errorSummary: '节省停机执行器不可用，未执行任何云端电源操作。' } });
       }
       await this.finalizeDispatchedOperation(job);
       return;
@@ -508,13 +538,13 @@ export class ProvisioningWorkerService {
         await this.nodeReset.execute(job,async()=>{signal?.throwIfAborted();if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('Node reset claim was lost');});
         if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) return;
         await this.updateRangeForClaim(job,{errorSummary:null});
-        if(await this.adminRepository.updateRangeProvisionJob(job.id,job.startedAt!,{status:'succeeded',finishedAt:new Date(),errorSummary:null}))
+        if(await this.adminTx.updateRangeProvisionJob(job.id,job.startedAt!,{status:'succeeded',finishedAt:new Date(),errorSummary:null}))
           await this.finalizeDispatchedOperation(job,'succeeded');
       } catch(error) {
         if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) return;
         const message=error instanceof ConflictException?error.message:'节点重置未完成或结果待核验；不会重建实例或自动再次恢复系统盘。';
         await this.updateRangeForClaim(job,{errorSummary:message});
-        if(await this.adminRepository.updateRangeProvisionJob(job.id,job.startedAt!,{status:'failed',finishedAt:new Date(),errorSummary:message}))
+        if(await this.adminTx.updateRangeProvisionJob(job.id,job.startedAt!,{status:'failed',finishedAt:new Date(),errorSummary:message}))
           await this.finalizeDispatchedOperation(job,'failed','NODE_RESET_FAILED');
       }
       return;
@@ -534,7 +564,7 @@ export class ProvisioningWorkerService {
         if(effectiveJobType!=='destroy'||!this.resourceAlertReclaimer) throw new Error('Confirmed inventory cleanup executor is unavailable');
         const assertCurrent=async()=>{signal?.throwIfAborted();await batchLease?.assertCurrent();if(!await this.ownsProvisionJobClaim(job, instance.instanceMode)) throw new Error('Confirmed cleanup claim was lost');};
         if(instance.instanceMode==='range') await this.updateRangeForClaim(job,{status:'destroying'});
-        else if(!await this.adminRepository.commitSingleInstanceClaim(job,{status:'destroying'})) return;
+        else if(!await this.adminTx.commitSingleInstanceClaim(job,{status:'destroying'})) return;
         await this.runWorkerStep(reportStep,'verify_destroy',async()=>{await this.resourceAlertReclaimer!.execute(job,instance,assertCurrent);});
         await assertCurrent();
         if (instance.cloudProvider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
@@ -544,8 +574,8 @@ export class ProvisioningWorkerService {
           cloudReleaseDeadlines:instance.resourceSummary.cloudReleaseDeadlines,executionContext:instance.resourceSummary.executionContext}:null;
         if(instance.instanceMode==='range') {
           await this.updateRangeForClaim(job,{status:'destroyed',resourceSummary:summary,accessEntry:null,errorSummary:null});
-          if(!await this.adminRepository.updateRangeProvisionJob(job.id,job.startedAt!,{status:'succeeded',finishedAt:new Date(),errorSummary:null})) return;
-        } else if(!await this.adminRepository.commitSingleInstanceClaim(job,{status:'destroyed',resourceSummary:summary,accessEntry:null,errorSummary:null,
+          if(!await this.adminTx.updateRangeProvisionJob(job.id,job.startedAt!,{status:'succeeded',finishedAt:new Date(),errorSummary:null})) return;
+        } else if(!await this.adminTx.commitSingleInstanceClaim(job,{status:'destroyed',resourceSummary:summary,accessEntry:null,errorSummary:null,
           singleInstanceConfig: instance.singleInstanceConfig ? { ...instance.singleInstanceConfig, opentofuCreateJobId: null } : null},
           {status:'succeeded',finishedAt:new Date(),errorSummary:null})) return;
         await this.finalizeDispatchedOperation(job,'succeeded');return;
@@ -554,17 +584,17 @@ export class ProvisioningWorkerService {
       const runtimeConfig = rangeContext!;
 
       if (instance.instanceMode === 'single') {
-        const current = await this.adminRepository.withSingleInstanceControlLock(async () => {
-          let latest = await this.adminRepository.getRangeInstanceById(instance.id);
+        const current = await this.adminTx.withSingleInstanceControlLock(async () => {
+          let latest = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
           if (latest && !latest.lastJobId) {
-            const active = (await this.adminRepository.listProvisionJobs(instance.id)).filter(value => ['pending', 'running'].includes(value.status));
-            if (active.length === 1 && active[0].id === job.id) latest = await this.adminRepository.updateRangeInstance(instance.id,{lastJobId:job.id});
+            const active = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).filter(value => ['pending', 'running'].includes(value.status));
+            if (active.length === 1 && active[0].id === job.id) latest = await this.prisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ lastJobId: job.id }) }) as unknown as RangeInstanceRecord;
           }
           return latest;
         });
         if (!current || current.lastJobId !== job.id || !(await this.ownsProvisionJobClaim(job, instance.instanceMode))
           || ['destroyed','create_failed'].includes(current.status) && job.jobType !== 'retry') {
-          if (await this.ownsProvisionJobClaim(job, instance.instanceMode)) await this.adminRepository.updateProvisionJob(job.id,{status:'failed',finishedAt:new Date(),errorSummary:'Superseded single-instance job'});
+          if (await this.ownsProvisionJobClaim(job, instance.instanceMode)) await this.prisma.provisionJob.update({ where: { id: job.id }, data: { status: 'failed', finishedAt: new Date(), errorSummary: 'Superseded single-instance job' } });
           return;
         }
         await this.processSingleInstanceJob({
@@ -580,7 +610,7 @@ export class ProvisioningWorkerService {
       if (effectiveJobType === 'update') {
         // A restarted worker cannot infer that an earlier submitted apply made no changes.
         // Recover its native inventory and billing instead of running the saved plan again.
-        if (job.retryCount > 0 && (await this.adminRepository.listProvisionJobStepLogs(job.id))
+        if (job.retryCount > 0 && (await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } }))
           .some(log => log.stepName === 'tofu_apply' && log.startedAt && !log.message?.startsWith('Dry-run'))) {
           rangeApplyStarted = true;
           throw new Error('Interrupted runtime topology update requires resource inventory recovery before another apply');
@@ -597,7 +627,7 @@ export class ProvisioningWorkerService {
         if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
           return;
         }
-        if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
+        if (!(await this.adminTx.updateRangeProvisionJob(job.id, job.startedAt!, {
           status: 'succeeded', finishedAt: new Date(), errorSummary: null,
         }))) return;
         await this.finalizeDispatchedOperation(job, 'succeeded');
@@ -616,7 +646,7 @@ export class ProvisioningWorkerService {
         return;
       }
 
-      const template = !frozen && instance.templateId ? await this.adminRepository.getRangeTemplateById(instance.templateId) : null;
+      const template = !frozen && instance.templateId ? await getRangeTemplateByIdQuery(this.prisma, instance.templateId) : null;
 
       if (!frozen && !template) {
         await this.failJob(job, instance, 'Template not found');
@@ -624,7 +654,7 @@ export class ProvisioningWorkerService {
       }
 
       const sourceVersion = frozen ? null : instance.sourceTemplateVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
+        ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as RangeTemplateVersionRecord | null
         : template?.currentDraftVersion ?? template?.currentPublishedVersion;
 
       if (!frozen && instance.sourceTemplateVersionId && !sourceVersion) {
@@ -714,7 +744,7 @@ export class ProvisioningWorkerService {
           : null;
         const result = await this.rangeProvisioner.create({
           ...failedCreateCleanupInput,
-          knownResourceSummary: (await this.adminRepository.getRangeInstanceById(instance.id))?.resourceSummary ?? undefined,
+          knownResourceSummary: ((await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null))?.resourceSummary ?? undefined,
           preserveWorkspaceState: job.jobType === 'retry' || job.retryCount > 0,
           ...(replayApproval ? { changeApproval: replayApproval } : {}),
           onExecutionZoneSelected: zoneId => this.freezeRangeExecutionZone(job, accountContext, zoneId, signal),
@@ -739,7 +769,7 @@ export class ProvisioningWorkerService {
         }
 
         await this.runWorkerStep(reportStep, 'persist_access_entry', async () => {
-          const current = await this.adminRepository.getRangeInstanceById(instance.id);
+          const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
           const mergedSummary: RangeResourceSummary = { ...result.resourceSummary,
             creationAttempted: current?.resourceSummary?.creationAttempted, executionContext: current?.resourceSummary?.executionContext };
           const capturedDisks = mergedSummary.mode !== 'dry-run' && Object.keys(mergedSummary.hostIds ?? {}).length > 0;
@@ -768,7 +798,8 @@ export class ProvisioningWorkerService {
             });
             await this.recordRangeResourceInventory(job, resourceSummary);
             await syncRangeInstanceBillingLedger({
-              repository: this.adminRepository,
+              prisma: this.prisma,
+              adminTx: this.adminTx,
               instance,
               regionId: accountContext.defaultRegion,
               cloudAccountUid: accountContext.accountUid,
@@ -828,7 +859,7 @@ export class ProvisioningWorkerService {
       if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
         return;
       }
-      if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
+      if (!(await this.adminTx.updateRangeProvisionJob(job.id, job.startedAt!, {
         status: 'succeeded', finishedAt: new Date(), errorSummary: null,
       }))) return;
       await this.finalizeDispatchedOperation(job, 'succeeded');
@@ -837,10 +868,10 @@ export class ProvisioningWorkerService {
       if (!(await this.ownsProvisionJobClaim(job, instance.instanceMode))) {
         return;
       }
-      const current = await this.adminRepository.getRangeInstanceById(instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
       if (instance.instanceMode === 'single' && (instance.singleInstanceConfig?.executionBackend === 'opentofu'
         || current?.singleInstanceConfig?.nativeCreateJobId || current?.singleInstanceConfig?.opentofuCreateJobId)) {
-        const committed = await this.adminRepository.commitSingleInstanceClaim(job, {
+        const committed = await this.adminTx.commitSingleInstanceClaim(job, {
           status: 'destroy_failed', errorSummary: 'Instance execution was interrupted after cloud creation may have started; recovery is required before retry',
         }, { status: 'failed', finishedAt: new Date(), errorSummary: 'Instance execution requires state recovery' });
         if (committed) await this.finalizeDispatchedOperation(job, 'failed', 'PROVISIONING_FAILED');
@@ -880,15 +911,15 @@ export class ProvisioningWorkerService {
     }
   }
 
-  private async updateRangeForClaim(job: ProvisionJobRecord, input: Parameters<AdminRepository['updateRangeInstance']>[1]) {
-    const updated = job.startedAt && await this.adminRepository.updateRangeInstanceForProvisionJob(job.id, job.startedAt, input);
+  private async updateRangeForClaim(job: ProvisionJobRecord, input: UpdateRangeInstanceInput) {
+    const updated = job.startedAt && await this.adminTx.updateRangeInstanceForProvisionJob(job.id, job.startedAt, input);
     if (!updated) throw new Error('Range operation claim is no longer active');
     return updated;
   }
 
   private async assertRangeSnapshotImages(instance: RangeInstanceRecord, snapshot: ProvisionJobTopologySnapshot, onlyHostKeys?: string[]) {
-    const owner = instance.ownerUserId ? await this.adminRepository.getPlatformUserById(instance.ownerUserId) : undefined;
-    const templates = new RangeTemplatesService(this.adminRepository, this.systemConfigService);
+    const owner = instance.ownerUserId ? await findVisiblePlatformUserById(this.prisma, instance.ownerUserId) : undefined;
+    const templates = new RangeTemplatesService(this.prisma, this.systemConfigService, this.adminTx);
     if (onlyHostKeys) {
       await templates.assertTopologyGraphEcsImageSelections({ nodes: (snapshot.topologyGraph.nodes as any[]).filter(node => node.kind === 'ecs' && onlyHostKeys.includes(node.id)) }, owner ?? undefined);
       return;
@@ -915,7 +946,7 @@ export class ProvisioningWorkerService {
     await this.rangeProvisioner.destroy(cleanupInput);
     await this.runWorkerStep(reportStep, 'verify_destroy', async () => { await this.verifyDestroyCompletion(evidence, accountContext); });
     if (!(await this.ownsProvisionJobClaim(job))) return;
-    await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+    await releaseRangeInstanceBillingLedger(this.prisma, evidence, new Date());
     if (accountContext.provider === 'openstack' && instance.cloudWorkspaceId && this.portMappings) {
       await this.portMappings
         .releaseMappingsForResource(instance.cloudWorkspaceId, ['range_dnat', 'range_vm', 'single_vm'], instance.id)
@@ -925,7 +956,7 @@ export class ProvisioningWorkerService {
       resourceSummary: evidence.resourceSummary?.executionContext ? { mode: 'opentofu', creationAttempted: false,
         cloudReleaseDeadlines: evidence.resourceSummary.cloudReleaseDeadlines,
         executionContext: evidence.resourceSummary.executionContext } : null, errorSummary: null });
-    if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
+    if (!(await this.adminTx.updateRangeProvisionJob(job.id, job.startedAt!, {
       status: 'succeeded', finishedAt: new Date(), errorSummary: null,
     }))) return;
     await this.finalizeDispatchedOperation(job, 'succeeded');
@@ -960,10 +991,10 @@ export class ProvisioningWorkerService {
     if (!(await this.ownsProvisionJobClaim(input.job))) {
       return;
     }
-    const beforeUpdate = await this.adminRepository.getRangeInstanceById(input.instance.id);
+    const beforeUpdate = (await this.prisma.rangeInstance.findUnique({ where: { id: input.instance.id } }) as unknown as RangeInstanceRecord | null);
     if (!beforeUpdate) throw new Error('Range instance disappeared before topology update');
     if (beforeUpdate.expiresAt && beforeUpdate.expiresAt <= new Date()) throw new Error('Range expired before runtime topology update');
-    await verifiedExpiryEdit(this.adminRepository, beforeUpdate);
+    await verifiedExpiryEdit(this.prisma, beforeUpdate);
     const approval = (topologySnapshot as ProvisionJobTopologySnapshot & { changeApproval?: RangeChangeApproval }).changeApproval;
     assertExistingHostBootstrapUnchanged(beforeUpdate, topologySnapshot.topologyGraph);
     if (this.rangeProvisioner.mode === 'opentofu' && !approval) throw new Error('Runtime topology update requires its confirmed preview');
@@ -986,7 +1017,7 @@ export class ProvisioningWorkerService {
       signal: input.signal,
       onApplyStart: async () => {
         await checkTeaching();
-        const current = await this.adminRepository.getRangeInstanceById(input.instance.id);
+        const current = (await this.prisma.rangeInstance.findUnique({ where: { id: input.instance.id } }) as unknown as RangeInstanceRecord | null);
         if (!current || current.expiresAt && current.expiresAt <= new Date() || approval && rangeChangeDigest(approval) !== rangeChangeDigest(buildRangeChangeApproval(current, topologySnapshot))) throw new Error('Runtime topology identity or expiry changed before cloud apply');
         await this.recordRangeApplyStart(input.instance, input.job, input.accountContext, input.signal); input.onApplyStart();
       },
@@ -1011,7 +1042,7 @@ export class ProvisioningWorkerService {
       return;
     }
     await this.runWorkerStep(input.reportStep, 'persist_update_result', async () => {
-      const current = await this.adminRepository.getRangeInstanceById(input.instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: input.instance.id } }) as unknown as RangeInstanceRecord | null);
       let resourceSummary = await this.captureRangeDisks(input.job, input.instance, { ...result.resourceSummary,
         retiredResources: retiredResourceInventory(beforeResources, result.resourceSummary),
         diskInventoryHostIds: beforeResources?.diskInventoryHostIds,
@@ -1020,23 +1051,23 @@ export class ProvisioningWorkerService {
       resourceSummary = { ...resourceSummary, retiredResources: retiredResourceInventory(beforeResources, resourceSummary) };
       await this.updateRangeForClaim(input.job, { resourceSummary });
       await this.recordRangeResourceInventory(input.job, resourceSummary);
-      await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: input.instance,
+      await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: input.instance,
         regionId: input.accountContext.defaultRegion, cloudAccountUid: input.accountContext.accountUid,
         resourceSummary, previousResourceSummary: beforeResources, sourceProvisionJobId: input.job.id, billingStartAt: input.instance.createdAt });
       if (resourceSummary.retiredResources) {
         const remaining = await this.findResidualCloudResources(resourceSummary.retiredResources, input.runtimeConfig);
         if (remaining.length) throw new Error(`Replaced range resources remain after update: ${remaining.join(', ')}`);
         const retiredIds = retiredBillableIds(resourceSummary.retiredResources);
-        for (const ledger of await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: input.instance.id })) {
+        for (const ledger of await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: input.instance.id }, orderBy: { createdAt: 'desc' } })) {
           if (retiredIds.has(ledger.cloudResourceId) && ledger.regionId === input.accountContext.defaultRegion
             && ledger.cloudAccountUid === input.accountContext.accountUid && ledger.ownerUserId === input.instance.ownerUserId && !ledger.releasedAt) {
             if (!(await this.ownsProvisionJobClaim(input.job))) throw new Error('Range operation claim is no longer active');
-            await this.adminRepository.updateBillingLedgerResource(ledger.id, { releasedAt: new Date() });
+            await updateBillingLedgerResourceQuery(this.prisma, ledger.id, { releasedAt: new Date() });
           }
         }
         resourceSummary = { ...resourceSummary, retiredResources: null };
       }
-      await this.adminRepository.completeRangeInstanceDraftApply(input.instance.id, {
+      await this.adminTx.completeRangeInstanceDraftApply(input.instance.id, {
         runtimeTopologyGraph: topologySnapshot.topologyGraph,
         runtimeScenarioTemplateSpec: topologySnapshot.scenarioTemplateSpec,
         runtimeCompiledProvisionSpec: topologySnapshot.compiledProvisionSpec,
@@ -1147,14 +1178,17 @@ export class ProvisioningWorkerService {
       const singleSlotAvailable = this.activeSingleBatchIds.size < this.singleBatchConcurrency;
       if (!rangeSlotAvailable && !singleSlotAvailable) break;
       const instanceMode = rangeSlotAvailable && singleSlotAvailable ? undefined : rangeSlotAvailable ? 'range' : 'single';
-      const pendingJobs = await this.adminRepository.listPendingProvisionJobs({ limit: 100, now, after, instanceMode });
+      const pendingJobs = await listPendingProvisionJobsQuery(this.prisma, { limit: 100, now, after, instanceMode });
       if (!pendingJobs.length) break;
       if (allowed === undefined) {
         const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
         allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
         spaceProviderById = spaces ? new Map(spaces.map(space => [space.id, space.provider])) : new Map();
       }
-      const instances = await this.adminRepository.listProvisioningInstancesByIds([...new Set(pendingJobs.map(job => job.rangeInstanceId))]);
+      const pendingInstanceIds = [...new Set(pendingJobs.map(job => job.rangeInstanceId))];
+      const instances = pendingInstanceIds.length
+        ? await this.prisma.rangeInstance.findMany({ where: { id: { in: pendingInstanceIds } }, select: SCHEDULING_INSTANCE_SELECT })
+        : [];
       const instancesById = new Map(instances.map(instance => [instance.id, instance]));
       for (const job of pendingJobs) {
         if (this.activeRangeInstanceIds.size >= this.rangeConcurrency && this.activeSingleBatchIds.size >= this.singleBatchConcurrency) break;
@@ -1193,9 +1227,9 @@ export class ProvisioningWorkerService {
   private async rangeHasApplyEvidence(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
     if (instance.resourceSummary?.mode === 'dry-run') return false;
     if (instance.resourceSummary?.creationAttempted || this.rangeSummaryHasIds(instance.resourceSummary)) return true;
-    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
     const logsByJob = new Map(await Promise.all(jobs.map(async previous =>
-      [previous.id, await this.adminRepository.listProvisionJobStepLogs(previous.id)] as const)));
+      [previous.id, await this.prisma.provisionJobStepLog.findMany({ where: { jobId: previous.id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[]] as const)));
     const destroyedThrough = Math.max(0, ...jobs.filter(previous => previous.status === 'succeeded'
       && ['destroy', 'retry'].includes(previous.jobType) && previous.finishedAt
       && logsByJob.get(previous.id)!.some(log => log.stepName === 'verify_destroy' && log.status === 'succeeded'))
@@ -1219,7 +1253,7 @@ export class ProvisioningWorkerService {
   }
 
   private async resolveRangeAccountContext(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
-    if (!['alibaba_cloud','tencent_cloud','openstack'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
+    if (!['alibaba_cloud', 'openstack'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
     const bound = instance.resourceSummary?.executionContext;
     if (this.rangeProvisioner.mode === 'dry-run') {
       if (instance.resourceSummary?.creationAttempted || bound || (instance.resourceSummary?.mode !== 'dry-run' && this.rangeSummaryHasIds(instance.resourceSummary)))
@@ -1252,7 +1286,7 @@ export class ProvisioningWorkerService {
     context: Awaited<ReturnType<ProvisioningWorkerService['resolveAccountContext']>>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range operation claim is no longer active');
-    const current = await this.adminRepository.getRangeInstanceById(instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
     if (!current || current.expiresAt && current.expiresAt <= new Date()) throw new Error('Range expired before cloud creation started');
     if (!context.cloudAccountContextId || !context.accountUid) throw new Error('Range execution account is not verified');
     await this.updateRangeForClaim(job, { resourceSummary: { ...current.resourceSummary, mode: 'opentofu', creationAttempted: true,
@@ -1267,7 +1301,7 @@ export class ProvisioningWorkerService {
     if (typeof zoneId !== 'string' || !zoneId.startsWith(`${context.defaultRegion}-`)
       || !/^[a-z0-9-]+$/.test(zoneId) || !await this.ownsProvisionJobClaim(job))
       throw new Error('Range execution zone requires its original region and active claim');
-    const current = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+    const current = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     const bound = current?.resourceSummary?.executionContext;
     if (!current || !bound || bound.cloudAccountUid !== context.accountUid
       || bound.cloudAccountContextId !== context.cloudAccountContextId || bound.regionId !== context.defaultRegion
@@ -1292,7 +1326,7 @@ export class ProvisioningWorkerService {
       || !validRangeResourceCreatedEvent(event, context.provider) || !context.accountUid || !context.cloudAccountContextId
       || !context.defaultRegion || !context.defaultZoneId || !await this.ownsProvisionJobClaim(job))
       throw new Error('Range creation receipt requires its original active creation claim');
-    const current = await this.adminRepository.getRangeInstanceById(instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
     const workspaceId = job.cloudWorkspaceId ?? 'legacy-unbound';
     const bound = current?.resourceSummary?.executionContext;
     if (!current || current.id !== job.rangeInstanceId || current.instanceMode !== 'range' || current.ownerUserId !== instance.ownerUserId
@@ -1302,18 +1336,18 @@ export class ProvisioningWorkerService {
       throw new Error('Range creation receipt differs from its frozen workspace or cloud account');
     signal?.throwIfAborted();
     const now = new Date();
-    await this.adminRepository.createProvisionJobStepLog({ jobId: job.id, cloudWorkspaceId: workspaceId,
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, cloudWorkspaceId: workspaceId,
       stepName: 'range_resource_creation_receipt', status: 'succeeded', startedAt: now, finishedAt: now,
       stdoutExcerpt: null, stderrExcerpt: null, message: JSON.stringify({ version: 1, cloudProvider: context.provider,
         cloudWorkspaceId: workspaceId, rangeInstanceId: instance.id, sourceJobId: job.id, ownerUserId: instance.ownerUserId,
         executionContext: { provider: context.provider, cloudAccountUid: context.accountUid, cloudAccountContextId: context.cloudAccountContextId,
-          regionId: context.defaultRegion, zoneId: bound.zoneId }, resources: [event] }) });
+          regionId: context.defaultRegion, zoneId: bound.zoneId }, resources: [event] }) } });
   }
 
   private async persistHostCloudReleaseDeadlines(job: ProvisionJobRecord, deadlines: NonNullable<RangeResourceSummary['cloudReleaseDeadlines']>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range operation claim is no longer active');
-    const current = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+    const current = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!current?.expiresAt || current.expiresAt <= new Date()) throw new Error('Range expired before host creation');
     for (const [key, record] of Object.entries(deadlines)) {
       const previous = current.resourceSummary?.cloudReleaseDeadlines?.[key];
@@ -1323,8 +1357,8 @@ export class ProvisioningWorkerService {
     }
     await this.updateRangeForClaim(job, { resourceSummary: { ...current.resourceSummary, mode: 'opentofu', cloudReleaseDeadlines: deadlines } });
     const now = new Date();
-    await this.adminRepository.createProvisionJobStepLog({ jobId: job.id, stepName: 'host_cloud_release_deadlines', status: 'succeeded',
-      message: JSON.stringify({ version: 1, deadlines }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, stepName: 'host_cloud_release_deadlines', status: 'succeeded',
+      message: JSON.stringify({ version: 1, deadlines }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
   }
 
   private async recordRangeResourceInventory(job: ProvisionJobRecord, summary: RangeResourceSummary) {
@@ -1332,23 +1366,23 @@ export class ProvisioningWorkerService {
       'secondaryNetworkInterfaceIds','natGatewayIds','snatEntryIds','dnatEntryIds','eipAllocationId','eipAllocationIds']
       .filter(key => (summary as any)[key] != null).map(key => [key, (summary as any)[key]]));
     const now = new Date();
-    await this.adminRepository.createProvisionJobStepLog({ jobId: job.id, stepName: 'range_resource_inventory', status: 'succeeded',
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, stepName: 'range_resource_inventory', status: 'succeeded',
       message: JSON.stringify({ version: 1, rangeInstanceId: job.rangeInstanceId, executionContext: summary.executionContext, resources: inventory }),
-      startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+      startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
   }
 
   private async captureRangeResources(job: ProvisionJobRecord, instance: RangeInstanceRecord,
     input: RangeProvisionDestroyInput, context: ResolvedProvisioningRuntimeConfig & { accountUid: string | null }) {
     input.signal?.throwIfAborted();
     if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range operation claim is no longer active');
-    let current = await this.adminRepository.getRangeInstanceById(instance.id) ?? instance;
+    let current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null) ?? instance;
     if (this.rangeProvisioner.mode === 'dry-run') return current;
     if (!this.rangeProvisioner.inspectResources) throw new Error('Range provider cannot inspect persisted resource identities before cleanup');
     const bound = current.resourceSummary?.executionContext;
     const inspectedInput = { ...input, ...this.rangeRecoveryAssertions(job, instance, input.signal, context),
       billingTags: { ...input.billingTags, ...(bound ? { CloudAccountContextId: bound.cloudAccountContextId, CloudAccountUid: bound.cloudAccountUid } : {}) } };
     const observed = await this.rangeProvisioner.inspectResources(inspectedInput);
-    current = await this.adminRepository.getRangeInstanceById(instance.id) ?? current;
+    current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null) ?? current;
     if (!observed && input.requirePersistedState) throw new Error('Range persisted state is missing; cleanup cannot be proven');
     const previousResourceSummary = current.resourceSummary;
     let summary: RangeResourceSummary = { ...current.resourceSummary, mode: 'opentofu' };
@@ -1362,27 +1396,6 @@ export class ProvisioningWorkerService {
         (summary as any)[field] = value;
       }
     }
-    let recoverySourceJobId: string | undefined;
-    if (context.provider === 'tencent_cloud' && this.rangeProvisioner.recoverUntrackedResources) {
-      const assertions = this.rangeRecoveryAssertions(job, instance, input.signal);
-      // A failed first apply can have owned resources in its fenced state before
-      // the initial output was persisted. Recovery must include those inspected
-      // identities, while retaining the original account and ledger fences.
-      await this.rangeProvisioner.recoverUntrackedResources({ ...inspectedInput, knownResourceSummary: await this.tencentCleanupLedgerInventory({ ...current, resourceSummary: summary },context as SystemCloudAccountContext),
-        ...assertions },assertions.assertRecoveryClaim!,async (recovered,sourceJobId) => {
-        const sourceJob = await this.adminRepository.getProvisionJobById(sourceJobId);
-        if (!sourceJob || sourceJob.rangeInstanceId !== instance.id || !isProvisionResourceCreationJob(sourceJob) || !sourceJob.startedAt) throw new Error('Tencent recovery has no original submitted platform job');
-        recoverySourceJobId = sourceJobId;
-        const beforeRecovery = summary;
-        summary = { ...summary, natGatewayIds: { ...summary.natGatewayIds, ...recovered.natGatewayIds },
-          eipAllocationIds: { ...summary.eipAllocationIds, ...recovered.eipAllocationIds } };
-        const saved = await this.updateRangeForClaim(job,{ resourceSummary: summary });
-        await this.recordRangeResourceInventory(job,summary);
-        await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: saved, resourceSummary: summary,
-          previousResourceSummary: beforeRecovery, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
-          sourceProvisionJobId: sourceJobId, billingStartAt: instance.createdAt });
-      });
-    }
     const billingOptions: RangeBillingOptions = { previousResourceSummary };
     if (input.requirePersistedState && observed && this.isFrozenAliyunInventory(summary, context)) {
       const reported = new Set<string>();
@@ -1390,16 +1403,16 @@ export class ProvisioningWorkerService {
         const key = `${spec.cloudResourceType}:${spec.cloudResourceId}`;
         if (reported.has(key)) return;
         reported.add(key);
-        await this.adminRepository.createProvisionJobStepLog({ jobId: job.id, stepName: 'billing_ownership_conflict',
-          status: 'failed', message: `Billing ownership requires review for ${key}.` });
+        await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, stepName: 'billing_ownership_conflict',
+          status: 'failed', message: `Billing ownership requires review for ${key}.` } });
       };
     }
     summary = await this.captureRangeDisks(job, instance, summary, context, true, billingOptions);
     const persisted = await this.updateRangeForClaim(job, { resourceSummary: summary });
     await this.recordRangeResourceInventory(job, summary);
-    await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: persisted,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: persisted,
       resourceSummary: summary, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
-      sourceProvisionJobId: recoverySourceJobId ?? job.id, billingStartAt: instance.createdAt, ...billingOptions });
+      sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     return persisted;
   }
 
@@ -1414,7 +1427,7 @@ export class ProvisioningWorkerService {
         if (!(await this.ownsProvisionJobClaim(job))) throw new Error('Range recovery claim is no longer active');
       },
       assertRecoverySourceJob: async sourceJobId => {
-        const sourceJob = await this.adminRepository.getProvisionJobById(sourceJobId);
+        const sourceJob = await this.prisma.provisionJob.findUnique({ where: { id: sourceJobId } }) as unknown as ProvisionJobRecord | null;
         if (!sourceJob || sourceJob.rangeInstanceId !== instance.id
           || (sourceJob.cloudWorkspaceId ?? 'legacy-unbound') !== (instance.cloudWorkspaceId ?? 'legacy-unbound')
           || !isProvisionResourceCreationJob(sourceJob) || !sourceJob.startedAt
@@ -1432,7 +1445,7 @@ export class ProvisioningWorkerService {
     if (!bound || !context.accountUid || bound.cloudAccountUid !== context.accountUid || bound.regionId !== context.defaultRegion)
       throw new Error('Disk inventory requires the range frozen account identity');
     const initial = await this.updateRangeForClaim(job, { resourceSummary: summary });
-    await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: initial, resourceSummary: summary,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: initial, resourceSummary: summary,
       regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     const expectedTags: Record<string, string> = { CreatedBy: 'cyber-range-platform', RangeInstanceId: instance.id,
       PlatformScope: instance.ownerUserId ? 'user' : 'platform', CloudAccountUid: bound.cloudAccountUid,
@@ -1447,20 +1460,14 @@ export class ProvisioningWorkerService {
       const disks: AttachedDiskInventory =
         context.provider === 'openstack'
           ? await this.readOpenStackAttachedDiskInventory(context, instanceId)
-          : context.provider === 'tencent_cloud'
-            ? await readTencentAttachedDiskInventory(context as SystemCloudAccountContext, instanceId, {
-                systemDiskIds: knownSystemDiskIds,
-                dataDiskIds: knownDataDiskIds,
-                previouslyInventoried: inventoriedHostIds.has(instanceId),
-              }, expectedTags)
-            : await readAttachedDiskInventory({
-                rpc: (action, parameters) => this.performAliyunRpcRequest({
-                  endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
-                  accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters },
-                }),
-                instanceId, knownSystemDiskIds, knownDataDiskIds,
-                previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
-              });
+          : await readAttachedDiskInventory({
+              rpc: (action, parameters) => this.performAliyunRpcRequest({
+                endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
+                accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters },
+              }),
+              instanceId, knownSystemDiskIds, knownDataDiskIds,
+              previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
+            });
       return { hostKey, instanceId, disks };
     });
     const inventories = [];
@@ -1471,7 +1478,7 @@ export class ProvisioningWorkerService {
     summary = verifyCloudReleaseSystemDiskPolicies(summary);
     const persisted = await this.updateRangeForClaim(job, { resourceSummary: summary });
     await this.recordRangeResourceInventory(job, summary);
-    await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: persisted, resourceSummary: summary,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: persisted, resourceSummary: summary,
       regionId: context.defaultRegion, cloudAccountUid: context.accountUid, sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     for (const disks of inventories) assertDiskInventorySafe(disks, destroying);
     return summary;
@@ -1524,10 +1531,10 @@ export class ProvisioningWorkerService {
 
   private async shouldAllowTemplateFallback(
     instance: RangeInstanceRecord,
-    template: NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>,
+    template: RangeTemplateRecord,
     triggeredBy: string,
   ) {
-    const actor = await this.adminRepository.getPlatformUserById(triggeredBy);
+    const actor = await findVisiblePlatformUserById(this.prisma, triggeredBy);
 
     if (!actor) {
       return true;
@@ -1564,7 +1571,7 @@ export class ProvisioningWorkerService {
   }
 
   private async dispatchPendingSingleInstanceJob(jobId: string) {
-    const job = await this.adminRepository.getProvisionJobById(jobId);
+    const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
 
     if (!job || job.status !== 'pending') {
       return;
@@ -1572,7 +1579,7 @@ export class ProvisioningWorkerService {
     const spaces = await listExecutionCloudWorkspaces(this.systemConfigService);
     if (spaces && !spaces.some(space => space.id === job.cloudWorkspaceId)) return;
 
-    const instance = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance || instance.instanceMode !== 'single' || instance.cloudWorkspaceId !== job.cloudWorkspaceId) {
       return;
@@ -1649,7 +1656,7 @@ export class ProvisioningWorkerService {
     } finally {
       clearInterval(heartbeat);
       for (const item of items) {
-        const completed = await this.adminRepository.getProvisionJobById(item.job.id);
+        const completed = await this.prisma.provisionJob.findUnique({ where: { id: item.job.id } }) as unknown as ProvisionJobRecord | null;
         if (completed && (completed.status === 'succeeded' || completed.status === 'failed')) {
           await this.finalizeDispatchedOperation(completed, completed.status,
             completed.status === 'failed' ? 'PROVISIONING_FAILED' : null);
@@ -1668,7 +1675,7 @@ export class ProvisioningWorkerService {
 
       await this.singleInstanceBatchExecutionService.refreshSingleInstanceAccessEntry(item);
 
-      const refreshedInstance = await this.adminRepository.getRangeInstanceById(item.instance.id);
+      const refreshedInstance = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
 
       if (needsSingleInstancePublicIpRefresh(refreshedInstance)) await this.queueSingleInstanceRefresh(item);
 
@@ -1690,7 +1697,7 @@ export class ProvisioningWorkerService {
       if (!allowed.length) return;
       await this.runWorkerStep(input.reportStep, 'prepare', async () => {
         await runWithBoundedConcurrency(allowed, WORKER_DISK_INVENTORY_CONCURRENCY, async (item) => {
-          await this.adminRepository.commitSingleInstanceClaim(item.job, {status:'creating',errorSummary:null});
+          await this.adminTx.commitSingleInstanceClaim(item.job, {status:'creating',errorSummary:null});
         });
       });
 
@@ -1708,7 +1715,7 @@ export class ProvisioningWorkerService {
       }
 
       const refreshedInstances = await Promise.all(
-        allowed.map((item) => this.adminRepository.getRangeInstanceById(item.instance.id)),
+        allowed.map((item) => this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as Promise<RangeInstanceRecord | null>),
       );
       for (const [index, item] of allowed.entries()) {
         if (!needsSingleInstancePublicIpRefresh(refreshedInstances[index] ?? null)) {
@@ -1723,7 +1730,7 @@ export class ProvisioningWorkerService {
 
     await this.runWorkerStep(input.reportStep, 'prepare', async () => {
       await runWithBoundedConcurrency(items, WORKER_DISK_INVENTORY_CONCURRENCY, async (item) => {
-        await this.adminRepository.commitSingleInstanceClaim(item.job, {status:'destroying',errorSummary:null});
+        await this.adminTx.commitSingleInstanceClaim(item.job, {status:'destroying',errorSummary:null});
       });
     });
 
@@ -1736,16 +1743,16 @@ export class ProvisioningWorkerService {
   }
 
   private async queueSingleInstanceRefresh(item: SingleInstanceExecutionItem, attempt = item.job.jobType === 'refresh_status' ? Math.max(1, item.job.retryCount + 1) : 0) {
-    await this.adminRepository.withSingleInstanceControlLock(async () => {
-      const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
+    await this.adminTx.withSingleInstanceControlLock(async () => {
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
       if (!needsSingleInstancePublicIpRefresh(current) || current?.lastJobId !== item.job.id
         || current.expiresAt && current.expiresAt <= new Date()
         || current.teachingAttemptId && await this.teachingClosures?.isRequested(current.teachingAttemptId)) return;
-      const previous = await this.adminRepository.getProvisionJobById(item.job.id);
+      const previous = await this.prisma.provisionJob.findUnique({ where: { id: item.job.id } }) as unknown as ProvisionJobRecord | null;
       if (!previous || !['succeeded','failed'].includes(previous.status)) return;
       const delayMs = adaptivePollDelayMs(attempt, SINGLE_INSTANCE_REFRESH_SCHEDULE_MS);
-      const job=await this.adminRepository.createProvisionJob({rangeInstanceId:item.instance.id,jobType:'refresh_status',triggeredBy:item.job.triggeredBy,retryCount:attempt,availableAt:new Date(Date.now()+delayMs)});
-      await this.adminRepository.updateRangeInstance(item.instance.id,{lastJobId:job.id});
+      const job = await this.prisma.provisionJob.create({ data: { rangeInstanceId: item.instance.id, jobType: 'refresh_status', triggeredBy: item.job.triggeredBy, retryCount: attempt, availableAt: new Date(Date.now() + delayMs) } });
+      await this.prisma.rangeInstance.update({ where: { id: item.instance.id }, data: rangeInstanceUpdateData({ lastJobId: job.id }) });
     });
   }
 
@@ -1769,7 +1776,7 @@ export class ProvisioningWorkerService {
       return [currentItem];
     }
 
-    const group = await this.adminRepository.getSingleInstanceBatchWithInstancesById(batchId);
+    const [group] = await listSingleInstanceBatchesWithInstancesQuery(this.prisma, batchId);
 
     if (!group) {
       return [currentItem];
@@ -1786,7 +1793,7 @@ export class ProvisioningWorkerService {
       (
         await Promise.all(
           candidateInstances.map((instance) =>
-            instance.lastJobId ? this.adminRepository.getProvisionJobById(instance.lastJobId) : Promise.resolve(null),
+            instance.lastJobId ? this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as Promise<ProvisionJobRecord | null> : Promise.resolve(null),
           ),
         )
       )
@@ -1819,7 +1826,7 @@ export class ProvisioningWorkerService {
     const claimedSiblings = await runWithBoundedConcurrency(
       siblingsToClaim,
       WORKER_BATCH_CLAIM_CONCURRENCY,
-      async (item) => ({ item, claimedJob: await this.adminRepository.claimProvisionJob(item.job.id, new Date()) }),
+      async (item) => ({ item, claimedJob: await this.adminTx.claimProvisionJob(item.job.id, new Date()) }),
     );
     for (const { item, claimedJob } of claimedSiblings) {
       if (claimedJob) {
@@ -1913,8 +1920,7 @@ export class ProvisioningWorkerService {
       cloudAccountContextId?: string | null;
     },
   ) {
-    const summary = instance.cloudProvider === 'tencent_cloud'
-      ? await this.tencentCleanupLedgerInventory(instance,runtimeConfig as SystemCloudAccountContext) : instance.resourceSummary;
+    const summary = instance.resourceSummary;
     for (let attempt = 0; attempt < DESTROY_VERIFICATION_ATTEMPTS; attempt += 1) {
       const residualResources = await this.findResidualCloudResources(
         summary,
@@ -1935,26 +1941,6 @@ export class ProvisioningWorkerService {
         `Residual cloud resources still exist after destroy: ${residualResources.join(', ')}`,
       );
     }
-  }
-
-  private async tencentCleanupLedgerInventory(instance: RangeInstanceRecord, account: SystemCloudAccountContext): Promise<RangeResourceSummary> {
-    const bound = instance.resourceSummary?.executionContext;
-    if (account.provider !== 'tencent_cloud' || !account.accountUidResolved || !bound || bound.provider && bound.provider !== account.provider
-      || bound.cloudAccountContextId !== account.cloudAccountContextId || bound.cloudAccountUid !== account.accountUid || bound.regionId !== account.defaultRegion || bound.zoneId !== account.defaultZoneId)
-      throw new Error('Tencent cleanup ledger verification requires the original frozen account context');
-    const summary: RangeResourceSummary = { ...instance.resourceSummary!, hostIds: { ...instance.resourceSummary?.hostIds },
-      dataDiskIds: { ...instance.resourceSummary?.dataDiskIds }, eipAllocationIds: { ...instance.resourceSummary?.eipAllocationIds }, natGatewayIds: { ...instance.resourceSummary?.natGatewayIds } };
-    const ledger = await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: instance.id });
-    for (const row of ledger.filter(row => !row.releasedAt && !['image','snapshot'].includes(row.cloudResourceType))) {
-      if (row.rangeInstanceId !== instance.id || row.cloudProvider !== account.provider || row.cloudAccountUid !== account.accountUid || row.regionId !== bound.regionId || row.ownerUserId !== instance.ownerUserId)
-        throw new Error('Tencent cleanup ledger contains an unverified owner or source account');
-      const fields = { ecs: 'hostIds', disk: 'dataDiskIds', eip: 'eipAllocationIds', nat_gateway: 'natGatewayIds' } as const;
-      if (row.cloudResourceType === 'snat_entry' || row.cloudResourceType === 'dnat_entry') continue;
-      const field = fields[row.cloudResourceType as keyof typeof fields];
-      if (!field) throw new Error('Tencent cleanup cannot release an unsupported billable resource type');
-      summary[field]![`ledger:${row.id}`] = row.cloudResourceId;
-    }
-    return summary;
   }
 
   private async findOpenStackResidualResources(
@@ -2124,24 +2110,6 @@ export class ProvisioningWorkerService {
     return [...residual];
   }
 
-  private async findTencentResidualResources(summary: RangeResourceSummary, account: SystemCloudAccountContext): Promise<string[]> {
-    const bound = summary.executionContext;
-    if (!bound || bound.provider && bound.provider !== 'tencent_cloud' || account.provider !== 'tencent_cloud' || !account.accountUidResolved || bound.cloudAccountUid !== account.accountUid || bound.cloudAccountContextId !== account.cloudAccountContextId || bound.regionId !== account.defaultRegion) throw new Error('Tencent cleanup requires the exact frozen execution identity');
-    if (summary.retiredResources && !summary.retiredResources.executionContext) throw new Error('Tencent retired cleanup requires its original frozen execution identity');
-    const ids: Array<['ecs'|'disk'|'vpc'|'vswitch'|'security_group'|'network_acl'|'eni'|'nat'|'eip',string[]]> = [
-      ['ecs',Object.values(summary.hostIds ?? {})], ['disk',inventoryDiskIds(summary)], ['vpc',summary.vpcId ? [summary.vpcId] : []],
-      ['vswitch',Object.values(summary.subnetIds ?? {})], ['security_group',Object.values(summary.securityGroupIds ?? {})], ['network_acl',Object.values(summary.networkAclIds ?? {})],
-      ['eni',Object.values(summary.secondaryNetworkInterfaceIds ?? {})], ['nat',Object.values(summary.natGatewayIds ?? {})],
-      ['eip',[summary.eipAllocationId,...Object.values(summary.eipAllocationIds ?? {})].filter((id): id is string => Boolean(id))],
-    ];
-    const results = await Promise.allSettled(ids.filter(([,values]) => values.length).map(async ([kind,values]) => (await describeTencentResourceInventory(account,kind,{ ids: [...new Set(values)] })).map(resource => `${kind}:${resource.id}`)));
-    const failed = results.find((value): value is PromiseRejectedResult => value.status === 'rejected');
-    if (failed) throw failed.reason;
-    const residual = results.flatMap(value => value.status === 'fulfilled' ? value.value : []);
-    if (summary.retiredResources) residual.push(...await this.findTencentResidualResources({ ...summary.retiredResources, retiredResources: null },account));
-    return residual;
-  }
-
   private async findResidualCloudResources(
     resourceSummary: RangeResourceSummary | null,
     runtimeConfig: {
@@ -2158,7 +2126,6 @@ export class ProvisioningWorkerService {
       return [];
     }
 
-    if ('provider' in runtimeConfig && runtimeConfig.provider === 'tencent_cloud') return this.findTencentResidualResources(resourceSummary, runtimeConfig as SystemCloudAccountContext);
     if ('provider' in runtimeConfig && runtimeConfig.provider === 'openstack') return this.findOpenStackResidualResources(resourceSummary, runtimeConfig as ResolvedProvisioningRuntimeConfig, rangeInstanceId);
     const regionId = runtimeConfig.defaultRegion;
     const residualResources: string[] = [];
@@ -2220,10 +2187,10 @@ export class ProvisioningWorkerService {
     account: ResolvedProvisioningRuntimeConfig,
     intent: Parameters<NonNullable<RangeProvisionDestroyInput['verifyUnresolvedApplyAbsence']>>[0], signal?: AbortSignal) {
     const summary = instance.resourceSummary;
-    const source = await this.adminRepository.getProvisionJobById(intent.sourceProvisionJobId);
+    const source = await this.prisma.provisionJob.findUnique({ where: { id: intent.sourceProvisionJobId } }) as unknown as ProvisionJobRecord | null;
     const submittedAt = Date.parse(intent.submittedAt);
     const originalApply = Number.isFinite(submittedAt) && source && ((source.retryCount ?? 0) === 0 && source.startedAt && source.startedAt.getTime() <= submittedAt
-      || (await this.adminRepository.listProvisionJobStepLogs(source.id)).some(log =>
+      || (await this.prisma.provisionJobStepLog.findMany({ where: { jobId: source.id }, orderBy: { createdAt: 'asc' } })).some(log =>
         log.jobId === source.id && log.stepName === 'tofu_apply' && log.startedAt && log.startedAt.getTime() <= submittedAt
         && !log.message?.startsWith('Dry-run')));
     if (!summary || !this.isFrozenAliyunInventory(summary, account) || !summary.vpcId
@@ -2236,7 +2203,7 @@ export class ProvisioningWorkerService {
     const missing = intent.hostKeys.filter(key => !summary.hostIds?.[key] || summary.diskInventoryHostIds?.[key] !== summary.hostIds[key] || !summary.systemDiskIds?.[key]);
     let checkUnrecordedComputeResources = false;
     if (missing.length) {
-      const logs = (await this.adminRepository.listProvisionJobStepLogs(source.id))
+      const logs = (await this.prisma.provisionJobStepLog.findMany({ where: { jobId: source.id }, orderBy: { createdAt: 'asc' } }))
         .filter(log => log.jobId === source.id && log.cloudWorkspaceId === source.cloudWorkspaceId);
       const firstCreate = source.jobType === 'create' && (source.retryCount ?? 0) === 0;
       const failedApplies = logs.filter(log => log.stepName === 'tofu_apply' && log.status === 'failed');
@@ -2281,7 +2248,7 @@ export class ProvisioningWorkerService {
     if (Object.values(summary.unverifiedDiskIds ?? {}).length
       || inventoryDiskIds(summary).some(id => !summary.diskOwnershipProofs?.[id]))
       throw new Error('Alibaba unknown apply disk ownership evidence is incomplete');
-    const ledger = await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: instance.id });
+    const ledger = await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } });
     const billableIds = [...Object.values(summary.hostIds ?? {}),...inventoryDiskIds(summary),...Object.values(summary.natGatewayIds ?? {}),
       ...(summary.eipAllocationId ? [summary.eipAllocationId] : []),...Object.values(summary.eipAllocationIds ?? {})];
     if (billableIds.some(id => !ledger.some(row => row.cloudResourceId === id && row.cloudProvider === account.provider
@@ -2382,7 +2349,7 @@ export class ProvisioningWorkerService {
     account: ResolvedProvisioningRuntimeConfig) {
     const rangeId = tags.RangeInstanceId;
     if (!rangeId || rangeId === current.id || tags.range_instance_id && tags.range_instance_id !== rangeId) return false;
-    const other = await this.adminRepository.getRangeInstanceById(rangeId);
+    const other = await this.prisma.rangeInstance.findUnique({ where: { id: rangeId } }) as unknown as RangeInstanceRecord | null;
     const bound = other?.resourceSummary?.executionContext;
     if (!other || other.cloudWorkspaceId !== current.cloudWorkspaceId || other.cloudProvider !== account.provider
       || !bound || bound.provider !== account.provider || bound.cloudAccountUid !== account.accountUid
@@ -2391,7 +2358,7 @@ export class ProvisioningWorkerService {
       CloudAccountUid: account.accountUid, CloudAccountContextId: bound.cloudAccountContextId, PlatformResourceType: 'eip',
       PlatformScope: other.ownerUserId ? 'user' : 'platform', ...(other.ownerUserId ? { PlatformUserId: other.ownerUserId } : {}) };
     if (Object.entries(expected).some(([key, value]) => tags[key] !== value) || !other.ownerUserId && tags.PlatformUserId) return false;
-    const rows = await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: other.id });
+    const rows = await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: other.id }, orderBy: { createdAt: 'desc' } });
     const ledger = rows.find(row => row.cloudWorkspaceId === current.cloudWorkspaceId && row.rangeInstanceId === other.id
       && row.cloudProvider === account.provider && row.cloudAccountUid === account.accountUid && row.regionId === account.defaultRegion
       && row.cloudResourceType === 'eip' && row.cloudResourceId === id && !row.releasedAt
@@ -2399,7 +2366,7 @@ export class ProvisioningWorkerService {
     if (!ledger?.sourceProvisionJobId || !tags.PlatformCreateJobId) return false;
     // Cloud tags can advance on an update; the ledger retains the original creation job.
     for (const jobId of new Set([ledger.sourceProvisionJobId, tags.PlatformCreateJobId])) {
-      const source = await this.adminRepository.getProvisionJobById(jobId);
+      const source = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
       if (!source || source.rangeInstanceId !== other.id || source.cloudWorkspaceId !== current.cloudWorkspaceId
         || !source.startedAt || !isProvisionResourceCreationJob(source)
         || source.jobType === 'update' && source.topologySnapshot?.operation !== 'update') return false;
@@ -2727,20 +2694,13 @@ export class ProvisioningWorkerService {
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
     const execute = async (): Promise<ResponsePayload> => {
-      const query = signAliyunRpcQuery(
-        {
-          Action: input.action,
-          AccessKeyId: input.accessKeyId,
-          Format: 'JSON',
-          SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-          SignatureNonce: randomUUID(),
-          SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-          Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          Version: input.version,
-          ...(input.parameters ?? {}),
-        },
-        input.accessKeySecret,
-      );
+      const query = buildAliyunSignedRpcQuery({
+        action: input.action,
+        accessKeyId: input.accessKeyId,
+        accessKeySecret: input.accessKeySecret,
+        version: input.version,
+        parameters: input.parameters,
+      });
 
       const response = await fetch(`https://${input.endpoint}/?${query}`, {
         method: 'GET',
@@ -2786,30 +2746,36 @@ export class ProvisioningWorkerService {
     failedInstanceStatus?: 'create_failed' | 'destroy_failed',
   ) {
     if (instance.instanceMode === 'range') {
-      const current = await this.adminRepository.getRangeInstanceById(instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
       const status = current?.status === 'destroy_failed' ? 'destroy_failed'
         : failedInstanceStatus ?? this.resolveFailedInstanceStatus(job, instance);
-      if (!(await this.adminRepository.updateRangeInstanceForProvisionJob(job.id, job.startedAt!, { status, errorSummary: message }))) return;
-      if (!(await this.adminRepository.updateRangeProvisionJob(job.id, job.startedAt!, {
+      if (!(await this.adminTx.updateRangeInstanceForProvisionJob(job.id, job.startedAt!, { status, errorSummary: message }))) return;
+      if (!(await this.adminTx.updateRangeProvisionJob(job.id, job.startedAt!, {
         status: 'failed', finishedAt: new Date(), errorSummary: message,
       }))) return;
       await this.finalizeDispatchedOperation(job, 'failed', 'PROVISIONING_FAILED');
       return;
     }
-    await this.adminRepository.updateProvisionJob(job.id, {
-      status: 'failed',
-      finishedAt: new Date(),
-      errorSummary: message,
+    await this.prisma.provisionJob.update({
+      where: { id: job.id },
+      data: {
+        status: 'failed',
+        finishedAt: new Date(),
+        errorSummary: message,
+      },
     });
 
-    const currentInstance = await this.adminRepository.getRangeInstanceById(instance.id);
+    const currentInstance = (await this.prisma.rangeInstance.findUnique({ where: { id: instance.id } }) as unknown as RangeInstanceRecord | null);
     const resolvedFailedInstanceStatus = currentInstance?.status === 'destroy_failed'
       ? 'destroy_failed'
       : failedInstanceStatus ?? this.resolveFailedInstanceStatus(job, instance);
 
-    await this.adminRepository.updateRangeInstance(instance.id, {
-      status: resolvedFailedInstanceStatus,
-      errorSummary: message,
+    await this.prisma.rangeInstance.update({
+      where: { id: instance.id },
+      data: rangeInstanceUpdateData({
+        status: resolvedFailedInstanceStatus,
+        errorSummary: message,
+      }),
     });
     await this.finalizeDispatchedOperation(job, 'failed', 'PROVISIONING_FAILED');
   }
@@ -2828,7 +2794,7 @@ export class ProvisioningWorkerService {
       if (!await this.ownsProvisionJobClaim(input.job)) throw new Error('Range cleanup claim is no longer active');
       const cleanupInput = { ...input.cleanupInput, signal: controller.signal,
         ...this.rangeRecoveryAssertions(input.job, input.instance, controller.signal, input.cleanupInput.runtimeConfig) };
-      const current = await this.adminRepository.getRangeInstanceById(input.instance.id) ?? input.instance;
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: input.instance.id } }) as unknown as RangeInstanceRecord | null) ?? input.instance;
       const evidence = await this.captureRangeResources(input.job, current, cleanupInput, {
         ...cleanupInput.runtimeConfig!, accountUid: input.cloudContext?.accountUid ?? null,
       });
@@ -2839,7 +2805,7 @@ export class ProvisioningWorkerService {
         await this.verifyDestroyCompletion(evidence, cleanupInput.runtimeConfig!);
       });
       if (!(await this.ownsProvisionJobClaim(input.job))) throw new Error('Range operation claim is no longer active');
-      await releaseRangeInstanceBillingLedger(this.adminRepository, evidence, new Date());
+      await releaseRangeInstanceBillingLedger(this.prisma, evidence, new Date());
       if (input.instance.cloudProvider === 'openstack' && input.instance.cloudWorkspaceId && this.portMappings) {
         await this.portMappings
           .releaseAllMappingsForResourceId(input.instance.cloudWorkspaceId, input.instance.id)
@@ -2852,10 +2818,12 @@ export class ProvisioningWorkerService {
           claimStartedAt: input.job.startedAt.toISOString(), cloudAccountContextId: input.cloudContext.id,
           cloudAccountUid: input.cloudContext.accountUid, regionId: input.cloudContext.regionId,
         };
-        await this.adminRepository.createProvisionJobStepLog({
-          jobId: input.job.id, stepName: FAILED_CREATE_CLEANUP_PROOF_STEP, status: 'succeeded',
-          message: JSON.stringify(proof), startedAt: verifiedAt, finishedAt: verifiedAt,
-          stdoutExcerpt: null, stderrExcerpt: null,
+        await this.prisma.provisionJobStepLog.create({
+          data: {
+            jobId: input.job.id, stepName: FAILED_CREATE_CLEANUP_PROOF_STEP, status: 'succeeded',
+            message: JSON.stringify(proof), startedAt: verifiedAt, finishedAt: verifiedAt,
+            stdoutExcerpt: null, stderrExcerpt: null,
+          },
         });
       }
       await this.updateRangeForClaim(input.job, { accessEntry: null, resourceSummary: evidence.resourceSummary?.executionContext ? {
@@ -2876,14 +2844,18 @@ export class ProvisioningWorkerService {
     status?: 'succeeded' | 'failed',
     errorCode: string | null = null,
   ) {
-    const event = await this.adminRepository.getDispatchedOperationByJobId(job.id);
+    const rawEvent = await this.prisma.operationAuditEvent.findFirst({
+      where: { jobId: job.id, phase: 'dispatched' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    const event = rawEvent ? toOperationAuditEventRecord(rawEvent) : null;
     if (!event) {
       return;
     }
 
     // Power and expiry executors can leave a job pending observation or cancel a superseded target.
     if (!status) {
-      const settled = await this.adminRepository.getProvisionJobById(job.id);
+      const settled = await this.prisma.provisionJob.findUnique({ where: { id: job.id } }) as unknown as ProvisionJobRecord | null;
       if (!settled || settled.cloudWorkspaceId !== job.cloudWorkspaceId || settled.rangeInstanceId !== job.rangeInstanceId) return;
       if (settled.status === 'succeeded') status = 'succeeded';
       else if (settled.status === 'failed' || settled.status === 'cancelled') {
@@ -2891,18 +2863,22 @@ export class ProvisioningWorkerService {
         errorCode = settled.status === 'cancelled' ? 'PROVISIONING_CANCELLED' : 'PROVISIONING_FAILED';
       } else return;
     }
-    const operation = await this.adminRepository.getIdempotentOperationByOperationId(event.operationId);
+    const rawOp = await this.prisma.idempotentOperation.findUnique({ where: { operationId: event.operationId } });
+    const operation = rawOp ? toIdempotentOperationRecord(rawOp) : null;
     const recoveryIntake = operation && ['web_range_instance_retry', 'web_range_instance_destroy'].includes(operation.toolName);
     if (!recoveryIntake && operation && operation.status === status) return;
     if (operation && !recoveryIntake) {
-      await this.adminRepository.updateIdempotentOperation(operation.id, {
-        status,
-        errorCode,
-        result: { ...operation.result, jobId: job.id, rangeInstanceId: job.rangeInstanceId },
+      await this.prisma.idempotentOperation.update({
+        where: { id: operation.id },
+        data: {
+          status,
+          errorCode,
+          result: toOperationJson({ ...operation.result, jobId: job.id, rangeInstanceId: job.rangeInstanceId }),
+        },
       });
     }
 
-    await this.adminRepository.appendOperationAuditEvent({
+    await appendOperationAuditEventQuery(this.prisma, {
       operationId: event.operationId,
       requestId: event.requestId,
       actorUserId: event.actorUserId,
@@ -2949,13 +2925,15 @@ export class ProvisioningWorkerService {
       };
 
       if (event.status === 'running') {
-        const created = await this.adminRepository.createProvisionJobStepLog({
-          jobId,
-          stepName: event.stepName,
-          status: 'running',
-          startedAt: new Date(),
-          finishedAt: null,
-          ...payload,
+        const created = await this.prisma.provisionJobStepLog.create({
+          data: {
+            jobId,
+            stepName: event.stepName,
+            status: 'running',
+            startedAt: new Date(),
+            finishedAt: null,
+            ...payload,
+          },
         });
 
         stepLogIds.set(event.stepName, created.id);
@@ -2965,22 +2943,27 @@ export class ProvisioningWorkerService {
       const existingId = stepLogIds.get(event.stepName);
 
       if (existingId) {
-        await this.adminRepository.updateProvisionJobStepLog(existingId, {
-          status: event.status,
-          finishedAt: new Date(),
-          ...payload,
+        await this.prisma.provisionJobStepLog.update({
+          where: { id: existingId },
+          data: {
+            status: event.status,
+            finishedAt: new Date(),
+            ...payload,
+          },
         });
         stepLogIds.delete(event.stepName);
         return;
       }
 
-      await this.adminRepository.createProvisionJobStepLog({
-        jobId,
-        stepName: event.stepName,
-        status: event.status,
-        startedAt: new Date(),
-        finishedAt: new Date(),
-        ...payload,
+      await this.prisma.provisionJobStepLog.create({
+        data: {
+          jobId,
+          stepName: event.stepName,
+          status: event.status,
+          startedAt: new Date(),
+          finishedAt: new Date(),
+          ...payload,
+        },
       });
     };
   }

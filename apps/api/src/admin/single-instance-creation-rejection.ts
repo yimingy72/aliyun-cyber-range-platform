@@ -1,4 +1,4 @@
-import type { BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin.repository';
+import type { BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin-record.types';
 import { isOpenStackIdentifier } from './openstack-types';
 
 // Recovery writes this only after verifying the original immutable image constraint and checking host/disk absence twice.

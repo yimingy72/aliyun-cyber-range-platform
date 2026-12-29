@@ -1,6 +1,10 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ADMIN_SCOPES } from '../src/auth';
 import { createHttpApp } from '../src/http-app';
+import { createOAuthBroker } from '../src/oauth-broker';
 import { createToolRegistry } from '../src/server';
+import * as outputSchemas from '../src/tools/output-schemas';
+import { settingsTools } from '../src/tools/settings';
 import { PlatformApiClient, PlatformApiError } from '@aliyun-cyber-range/platform-api-client';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -147,13 +151,13 @@ describe('tool contract trust boundaries', () => {
     const client = new PlatformApiClient({ baseUrl: 'https://fixture.invalid', token: 'fixture-only', fetch });
     const registry = createToolRegistry(client);
     const names = registry.listTools(ADMIN_SCOPES, role).map(tool => tool.name);
-    for (const name of ['admin_user_list', 'billing_summary_get', 'single_instance_network_destroy', 'cloud_config_update']) {
+    for (const name of ['cloud_workspace_list', 'billing_summary_get', 'single_instance_network_destroy', 'cloud_config_update']) {
       expect(names).not.toContain(name);
       await expect(registry.callTool(name, ADMIN_SCOPES, {}, role)).rejects.toThrow('Forbidden tool');
     }
     const sdk = await connect(client, ADMIN_SCOPES, role);
     expect((await sdk.listTools()).tools.map(tool => tool.name)).not.toContain('billing_summary_get');
-    expect(await sdk.callTool({ name: 'admin_user_create', arguments: { username: 'blocked', password: 'fixture-only', role: 'admin' } })).toMatchObject({ isError: true });
+    expect(await sdk.callTool({ name: 'cloud_config_update', arguments: { defaultRegion: 'cn-shanghai' } })).toMatchObject({ isError: true });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -239,8 +243,8 @@ describe('tool contract trust boundaries', () => {
   });
   it('does not reflect supplied credentials or unexpected nested credential fields in platform errors', async () => {
     const secret = 'SyntheticPrivatePassword1!';
-    const registry = createToolRegistry({ createAdminUser: async () => { throw new PlatformApiError(400, 'invalid', { code: 'REJECTED', message: `Cannot accept ${secret}`, requestId: 'safe-request', nested: { accessKeySecret: 'server-private', password: secret } }); } } as never);
-    const output = await registry.callTool('admin_user_create', ['users:write'], { username: 'fixture', password: secret, role: 'user' }, 'admin');
+    const registry = createToolRegistry({ saveCloudConfig: async () => { throw new PlatformApiError(400, 'invalid', { code: 'REJECTED', message: `Cannot accept ${secret}`, requestId: 'safe-request', nested: { accessKeySecret: 'server-private', password: secret } }); } } as never);
+    const output = await registry.callTool('cloud_config_update', ['settings:write'], { accessKeySecret: secret }, 'admin');
     expect(output).toMatchObject({ isError: true, structuredContent: { result: { error: { code: 'REJECTED', requestId: 'safe-request', message: 'Cannot accept [redacted]' } } } });
     for (const value of [secret, 'server-private']) expect(JSON.stringify(output)).not.toContain(value);
   });
@@ -278,5 +282,43 @@ describe('tool contract trust boundaries', () => {
     }
   });
 
+  it('parses OpenStack workspace/context additive fields, validates reset preview schema, drops dead billing exports, and returns 400 on malformed OAuth broker URL', async () => {
+    const osCtx = {
+      cloudWorkspaceId: 'ws-os-1', id: 'ctx-os-1', provider: 'openstack' as const, displayName: 'OS Lab',
+      accountUid: 'abcd1234:11111111-1111-4111-8111-111111111111', regionId: 'RegionOne', zoneId: 'nova',
+      isActive: true, status: 'ready' as const, imageImportBucket: '', bucketStatus: 'unconfigured',
+      providerConfig: { authUrl: 'https://keystone.lab.local:5000/v3', authType: 'application_credential' as const, targetAccessMode: 'platform_port_mapping' as const, containerRegistry: { type: 'harbor' as const, url: 'https://harbor.lab.local', pullHost: '10.37.129.10', project: 'cr', username: 'robot', hasPassword: true, futureRegistryViewField: 'ok' }, futureAdditiveField: 'ok' },
+    };
+    const osWs = { id: 'ws-os-1', provider: 'openstack' as const, accountUid: osCtx.accountUid, displayName: 'OS Lab', isReadOnly: false, activeCloudAccountContextId: 'ctx-os-1', contexts: [osCtx], capabilities: { provisioning: true, rangeProvisioning: true, imageImport: true, imageExport: true, objectStorage: true, billingSync: true, containerSingle: true, containerNetwork: true, containerMixedNetwork: true } };
+    const wsOut = await settingsTools.find((t) => t.name === 'cloud_workspace_list')!.call({ client: { listCloudWorkspaces: vi.fn(async () => [osWs]) } as any } as any, {});
+    expect((wsOut as any)[0].contexts[0].providerConfig.targetAccessMode).toBe('platform_port_mapping');
+    const ctxOut = await settingsTools.find((t) => t.name === 'cloud_account_context_list')!.call({ client: { listCloudAccountContexts: vi.fn(async () => [osCtx]) } as any } as any, {});
+    expect((ctxOut as any)[0].providerConfig.containerRegistry.hasPassword).toBe(true);
+
+    const d = 'a'.repeat(64);
+    const parsedReset = outputSchemas.rangeNodeResetPreviewOutputSchema.parse({
+      result: { version: 1, provider: 'openstack', rangeInstanceId: 'r1', cloudWorkspaceId: 'ws1', ownerUserId: 'u1', nodeId: 'web', nodeName: 'web-01', instanceId: 'srv-1', systemDiskId: 'vol-1', imageId: 'img-1', sourceJobId: 'j1', tagJobId: 'j1', cloudAccountContextId: 'c1', accountUid: 'a1', regionId: 'RegionOne', originalPowerState: 'Running', teaching: { workspaceId: 'ws1', classId: 'cl1', learnerId: 'l1', attemptId: 'at1', paperItemId: 'pi1', deadline: '2026-12-31T00:00:00.000Z' }, dataDiskIds: [], networkDigest: d, autoReleaseTime: null, expiresAt: null, hasDns: false, planDigest: d, destructive: true },
+    });
+    expect((parsedReset.result as any).provider).toBe('openstack');
+    expect('billingLineItemSchema' in outputSchemas).toBe(false);
+    expect('billingGroupSchema' in outputSchemas).toBe(false);
+
+    const prev = { ep: process.env.OIDC_TOKEN_ENDPOINT, sec: process.env.OIDC_UNIFIED_CLIENT_SECRET, key: process.env.OIDC_MCP_BROKER_KEY };
+    process.env.OIDC_TOKEN_ENDPOINT = 'https://id.example.com/realms/cr/protocol/openid-connect/token';
+    process.env.OIDC_UNIFIED_CLIENT_SECRET = 'test-client-secret';
+    process.env.OIDC_MCP_BROKER_KEY = 'a'.repeat(64);
+    try {
+      const broker = createOAuthBroker({ port: 3001, platformApiBaseUrl: 'http://127.0.0.1:3000', publicUrl: 'https://range.example.com/mcp', oidcIssuer: 'https://id.example.com/realms/cr', oauthClientId: 'mcp-client', oauthRedirectUris: ['http://127.0.0.1:4321/callback'] } as any)!;
+      let status = 200, body = '';
+      const res = { get statusCode() { return status; }, set statusCode(c: number) { status = c; }, headersSent: false, writableEnded: false, destroyed: false, setHeader() {}, writeHead(c: number) { status = c; return res; }, end(chunk?: any) { body = String(chunk ?? ''); return res; }, destroy() { return res; } } as unknown as ServerResponse;
+      expect(await broker({ url: 'http://[::1', method: 'GET', headers: { host: 'range.example.com' } } as IncomingMessage, res)).toBe(true);
+      expect(status).toBe(400);
+      expect(JSON.parse(body)).toEqual({ error: 'invalid_request' });
+    } finally {
+      if (prev.ep === undefined) delete process.env.OIDC_TOKEN_ENDPOINT; else process.env.OIDC_TOKEN_ENDPOINT = prev.ep;
+      if (prev.sec === undefined) delete process.env.OIDC_UNIFIED_CLIENT_SECRET; else process.env.OIDC_UNIFIED_CLIENT_SECRET = prev.sec;
+      if (prev.key === undefined) delete process.env.OIDC_MCP_BROKER_KEY; else process.env.OIDC_MCP_BROKER_KEY = prev.key;
+    }
+  });
 });
 });

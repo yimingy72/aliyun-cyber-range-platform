@@ -1,4 +1,4 @@
-import type { RangeResourceSummary } from '../admin/admin.repository';
+import type { RangeResourceSummary } from '../admin/admin-record.types';
 
 const maps = ['hostIds', 'systemDiskIds', 'dataDiskIds', 'routeTableIds', 'subnetIds', 'networkAclIds', 'securityGroupIds',
   'secondaryNetworkInterfaceIds', 'natGatewayIds', 'snatEntryIds', 'dnatEntryIds', 'eipAllocationIds'] as const;

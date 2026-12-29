@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto';
 import { APPLY_PENDING_FILE, fileExists, readWorkspaceState, readPendingApplyEvidence, recordApplyPlan, completeApply, hasUnresolvedApply, assertDestroyComplete, assertWorkspaceCanApply } from './opentofu-state-evidence';
 import { prepareOpenTofuProviderEnv, migrateAliCloudWorkspaceProvider } from './provider-mirror-publication';
 import { OpenTofuRunner, type OpenTofuInitOptions, type OpenTofuApplyOptions, type OpenTofuDestroyOptions, type OpenTofuCommandResult, type OpenTofuPlanOptions, type OpenTofuValidateOptions, type OpenTofuWorkspaceCommandOptions, type OpenTofuShowPlanOptions, } from '@aliyun-cyber-range/iac-runner';
+import { parseIpv4CidrRange, parseStrictIpv4Octets } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { Injectable } from '@nestjs/common';
 import { buildBillingTags } from '../admin/billing-tagging';
-import type { SingleInstanceNetworkProfileRecord, UpsertSingleInstanceNetworkProfileInput } from '../admin/admin.repository';
+import type { SingleInstanceNetworkProfileRecord, UpsertSingleInstanceNetworkProfileInput } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 import { CidrPoolService } from './cidr-pool.service';
 import {
@@ -17,7 +18,7 @@ import {
 import { buildOpenStackRunnerEnv } from './openstack-runner-env';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 import { buildOpenStackSingleInstanceNetworkRootWrapperFiles } from './single-instance-root-wrapper-template';
-type BootstrapEnv = Partial<Pick<NodeJS.ProcessEnv, 'OPENSTACK_PROVIDER_ZIP_PATH' | 'OPENSTACK_PROVIDER_UNPACKED_MIRROR_ROOT' | 'TENCENTCLOUD_PROVIDER_ZIP_PATH' | 'TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT' | 'ALICLOUD_PROVIDER_ZIP_PATH' | 'OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT' | 'OPENTOFU_BINARY' | 'OPENTOFU_WORKSPACES_ROOT' | 'PATH' | 'TF_CLI_CONFIG_FILE' | 'OPENTOFU_PASSTHROUGH_PROXY' | 'HTTPS_PROXY' | 'HTTP_PROXY' | 'ALL_PROXY' | 'https_proxy' | 'http_proxy' | 'all_proxy' | 'NO_PROXY' | 'no_proxy'>>;
+type BootstrapEnv = Partial<Pick<NodeJS.ProcessEnv, 'OPENSTACK_PROVIDER_ZIP_PATH' | 'OPENSTACK_PROVIDER_UNPACKED_MIRROR_ROOT' | 'ALICLOUD_PROVIDER_ZIP_PATH' | 'OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT' | 'OPENTOFU_BINARY' | 'OPENTOFU_WORKSPACES_ROOT' | 'PATH' | 'TF_CLI_CONFIG_FILE' | 'OPENTOFU_PASSTHROUGH_PROXY' | 'HTTPS_PROXY' | 'HTTP_PROXY' | 'ALL_PROXY' | 'https_proxy' | 'http_proxy' | 'all_proxy' | 'NO_PROXY' | 'no_proxy'>>;
 type BootstrapRunnerLike = {
   init(options: OpenTofuInitOptions): Promise<OpenTofuCommandResult>;
   validate(options: OpenTofuValidateOptions): Promise<OpenTofuCommandResult>;
@@ -72,11 +73,9 @@ export class SingleInstanceNetworkBootstrapService {
     const varsFilePath = path.join(workspaceDir, 'terraform.tfvars.json');
     const moduleDir = path.resolve(
       this.projectRootDir,
-      input.provider === 'tencent_cloud'
-        ? 'infra/opentofu/modules/tencentcloud-single-instance-network'
-        : input.provider === 'openstack'
-          ? 'infra/opentofu/modules/openstack-single-instance-network'
-          : 'infra/opentofu/modules/alicloud-single-instance-network',
+      input.provider === 'openstack'
+        ? 'infra/opentofu/modules/openstack-single-instance-network'
+        : 'infra/opentofu/modules/alicloud-single-instance-network',
     );
     if (input.runtimeConfig.provider && input.runtimeConfig.provider !== input.provider || input.runtimeConfig.defaultRegion !== input.regionId || (input.provider !== 'openstack' && input.runtimeConfig.defaultZoneId !== input.zoneId)) throw new Error('Default network runtime differs from frozen cloud scope');
     let openStackNeutronTagsSupported = true;
@@ -111,15 +110,13 @@ export class SingleInstanceNetworkBootstrapService {
     const existingWorkspaceConfig = await readExistingWorkspaceConfig(workspaceDir);
     const vpcCidr = existingWorkspaceConfig?.vpcCidr ??
       this.cidrPoolService.allocate(this.cidrPoolService.getPool(), input.occupiedCidrs ?? []);
-    const vswitchCidrs = existingWorkspaceConfig?.vswitchCidrs ?? deriveVswitchCidrs(vpcCidr).slice(0, ['tencent_cloud', 'openstack'].includes(input.provider) ? 1 : 3);
+    const vswitchCidrs = existingWorkspaceConfig?.vswitchCidrs ?? deriveVswitchCidrs(vpcCidr).slice(0, input.provider === 'openstack' ? 1 : 3);
     await assertDirectoryExists(moduleDir, 'OpenTofu module path does not exist');
     await fs.mkdir(workspaceDir, { recursive: true });
     const networkIdentity = { provider: input.provider, cloudAccountUid: input.cloudAccountUid, cloudAccountContextId: input.cloudAccountContextId, regionId: input.regionId, zoneId: input.zoneId };
     const intent = createHash('sha256').update(JSON.stringify(networkIdentity)).digest('hex').slice(0,32);
     await fs.writeFile(path.join(workspaceDir, 'single-network-identity.json'), JSON.stringify({ ...networkIdentity, creationIntentId: intent }), { mode: 0o600 });
-    const files = input.provider === 'tencent_cloud'
-      ? buildTencentBootstrapWorkspaceFiles(moduleDir, { ...networkIdentity, creationIntentId: intent, workspaceKey: path.basename(workspaceDir), vpcCidr, subnetCidr: vswitchCidrs[0] })
-      : input.provider === 'openstack'
+    const files = input.provider === 'openstack'
         ? buildOpenStackBootstrapWorkspaceFiles(moduleDir, {
             ...networkIdentity,
             creationIntentId: intent,
@@ -250,9 +247,9 @@ export class SingleInstanceNetworkBootstrapService {
     }
     const config = await readExistingWorkspaceConfig(dir);
     const ids = (type: string) => resources.filter(value => value.type === type).flatMap(value => value.instances.map((entry: any) => String(entry.attributes.id)));
-    const vpcType = input.provider === 'openstack' ? 'openstack_networking_network_v2' : input.provider === 'tencent_cloud' ? 'tencentcloud_vpc' : 'alicloud_vpc';
-    const subnetType = input.provider === 'openstack' ? 'openstack_networking_subnet_v2' : input.provider === 'tencent_cloud' ? 'tencentcloud_subnet' : 'alicloud_vswitch';
-    const sgType = input.provider === 'openstack' ? 'openstack_networking_secgroup_v2' : input.provider === 'tencent_cloud' ? 'tencentcloud_security_group' : 'alicloud_security_group';
+    const vpcType = input.provider === 'openstack' ? 'openstack_networking_network_v2' : 'alicloud_vpc';
+    const subnetType = input.provider === 'openstack' ? 'openstack_networking_subnet_v2' : 'alicloud_vswitch';
+    const sgType = input.provider === 'openstack' ? 'openstack_networking_secgroup_v2' : 'alicloud_security_group';
     return { ...input, status: 'destroying', workspaceKey, managedByPlatform: true, vpcId: ids(vpcType)[0] ?? '', vpcCidr: config?.vpcCidr ?? '', vswitchIds: ids(subnetType), vswitchCidrs: config?.vswitchCidrs ?? [], securityGroupId: ids(sgType)[0] ?? '', securityGroupName: 'single-instance-default-open-all' };
   }
   async recoverDefaultProfile(profile: SingleInstanceNetworkProfileRecord, runtimeConfig: ResolvedProvisioningRuntimeConfig) {
@@ -275,11 +272,11 @@ export class SingleInstanceNetworkBootstrapService {
     const resources = await this.assertOwnedState(dir, profile.cloudAccountUid, profile.provider, profile.cloudAccountContextId);
     const ids = (type: string) => resources.filter(resource => resource.type === type)
       .flatMap(resource => resource.instances.map(entry => String(entry.attributes.id)));
-    const vpcIds = ids(profile.provider === 'openstack' ? 'openstack_networking_network_v2' : profile.provider === 'tencent_cloud' ? 'tencentcloud_vpc' : 'alicloud_vpc');
-    const groupIds = ids(profile.provider === 'openstack' ? 'openstack_networking_secgroup_v2' : profile.provider === 'tencent_cloud' ? 'tencentcloud_security_group' : 'alicloud_security_group');
-    const vswitchIds = ids(profile.provider === 'openstack' ? 'openstack_networking_subnet_v2' : profile.provider === 'tencent_cloud' ? 'tencentcloud_subnet' : 'alicloud_vswitch');
+    const vpcIds = ids(profile.provider === 'openstack' ? 'openstack_networking_network_v2' : 'alicloud_vpc');
+    const groupIds = ids(profile.provider === 'openstack' ? 'openstack_networking_secgroup_v2' : 'alicloud_security_group');
+    const vswitchIds = ids(profile.provider === 'openstack' ? 'openstack_networking_subnet_v2' : 'alicloud_vswitch');
     const config = await readExistingWorkspaceConfig(dir);
-    if (vpcIds.length !== 1 || groupIds.length !== 1 || vswitchIds.length !== (['tencent_cloud', 'openstack'].includes(profile.provider) ? 1 : 3)
+    if (vpcIds.length !== 1 || groupIds.length !== 1 || vswitchIds.length !== (profile.provider === 'openstack' ? 1 : 3)
       || profile.vpcId && profile.vpcId !== vpcIds[0] || profile.securityGroupId && profile.securityGroupId !== groupIds[0]
       || profile.vswitchIds.some(id => !vswitchIds.includes(id)) || !config || config.vpcCidr !== profile.vpcCidr)
       throw new Error('Network recovery state conflicts with its persisted profile');
@@ -339,7 +336,6 @@ export class SingleInstanceNetworkBootstrapService {
     const ids = resources
       .filter(value => ![
         'alicloud_security_group_rule',
-        'tencentcloud_security_group_rule_set',
         'openstack_networking_secgroup_rule_v2',
         'openstack_networking_router_v2',
         'openstack_networking_router_interface_v2',
@@ -369,7 +365,7 @@ export class SingleInstanceNetworkBootstrapService {
   private async assertOwnedState(dir: string, accountUid: string, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud', contextId?: string) {
     const strictState = (await readWorkspaceState(dir, true))!;
     const state = { resources: strictState.instances.map(instance => ({ module: instance.module, mode: 'managed', type: instance.type, instances: [{ attributes: instance.attributes as Record<string, any> }] })) };
-    const identity = ['tencent_cloud', 'openstack'].includes(provider) ? JSON.parse(await fs.readFile(path.join(dir, 'single-network-identity.json'), 'utf8')) : null;
+    const identity = provider === 'openstack' ? JSON.parse(await fs.readFile(path.join(dir, 'single-network-identity.json'), 'utf8')) : null;
     if (identity && (identity.provider !== provider || identity.cloudAccountUid !== accountUid || identity.cloudAccountContextId !== contextId || singleNetworkWorkspaceKey(accountUid, identity.regionId, identity.zoneId, provider, contextId) !== path.basename(dir))) throw new Error('Network workspace cloud identity differs from its frozen source');
     const allowed = new Set(
       provider === 'openstack'
@@ -381,9 +377,7 @@ export class SingleInstanceNetworkBootstrapService {
             'openstack_networking_secgroup_v2',
             'openstack_networking_secgroup_rule_v2',
           ]
-        : provider === 'tencent_cloud'
-          ? ['tencentcloud_vpc', 'tencentcloud_subnet', 'tencentcloud_security_group', 'tencentcloud_security_group_rule_set']
-          : ['alicloud_vpc', 'alicloud_vswitch', 'alicloud_security_group', 'alicloud_security_group_rule'],
+        : ['alicloud_vpc', 'alicloud_vswitch', 'alicloud_security_group', 'alicloud_security_group_rule'],
     );
     const hasOpenStackTag = (tags: unknown, k: string, v: string | undefined) => {
       if (!v) return true;
@@ -419,14 +413,14 @@ export class SingleInstanceNetworkBootstrapService {
           }
           continue;
         }
-        if (!['alicloud_security_group_rule', 'tencentcloud_security_group_rule_set'].includes(resource.type) && (entry.attributes.tags?.CloudAccountUid !== accountUid || entry.attributes.tags?.PlatformManaged !== 'true'
+        if (resource.type !== 'alicloud_security_group_rule' && (entry.attributes.tags?.CloudAccountUid !== accountUid || entry.attributes.tags?.PlatformManaged !== 'true'
           || entry.attributes.tags?.CloudAccountContextId !== undefined && entry.attributes.tags.CloudAccountContextId !== contextId
           || identity && (entry.attributes.tags?.CloudAccountContextId !== contextId || entry.attributes.tags?.CreationIntentId !== identity.creationIntentId)))
           throw new Error('Default network state ownership could not be verified');
       }
     }
-    const groupIds = new Set(state.resources.filter(resource => ['alicloud_security_group', 'tencentcloud_security_group', 'openstack_networking_secgroup_v2'].includes(resource.type)).flatMap(resource => resource.instances.map(entry => entry.attributes.id)));
-    for (const resource of state.resources.filter(resource => ['alicloud_security_group_rule', 'tencentcloud_security_group_rule_set', 'openstack_networking_secgroup_rule_v2'].includes(resource.type))) {
+    const groupIds = new Set(state.resources.filter(resource => ['alicloud_security_group', 'openstack_networking_secgroup_v2'].includes(resource.type)).flatMap(resource => resource.instances.map(entry => entry.attributes.id)));
+    for (const resource of state.resources.filter(resource => ['alicloud_security_group_rule', 'openstack_networking_secgroup_rule_v2'].includes(resource.type))) {
       if (resource.instances.some(entry => !groupIds.has(entry.attributes.security_group_id)))
         throw new Error('Default network rule references another security group');
     }
@@ -453,12 +447,13 @@ export class SingleInstanceNetworkBootstrapService {
     return { env: await this.buildRunnerEnv(runtimeConfig), cleanup: async () => {} };
   }
   private async buildRunnerEnv(runtimeConfig: ResolvedProvisioningRuntimeConfig) {
-    const tencent = runtimeConfig.provider === 'tencent_cloud';
-    const providerZipPath = (tencent ? this.env.TENCENTCLOUD_PROVIDER_ZIP_PATH : this.env.ALICLOUD_PROVIDER_ZIP_PATH)?.trim();
+    const providerZipPath = this.env.ALICLOUD_PROVIDER_ZIP_PATH?.trim();
     const runnerEnv: NodeJS.ProcessEnv = {
       ...pickEnv(process.env, RUNNER_ENV_KEYS),
       ...pickEnv(this.env, RUNNER_ENV_KEYS),
-      ...(tencent ? { TENCENTCLOUD_SECRET_ID: runtimeConfig.accessKeyId, TENCENTCLOUD_SECRET_KEY: runtimeConfig.accessKeySecret, TENCENTCLOUD_REGION: runtimeConfig.defaultRegion } : { ALICLOUD_ACCESS_KEY: runtimeConfig.accessKeyId, ALICLOUD_SECRET_KEY: runtimeConfig.accessKeySecret, ALICLOUD_REGION: runtimeConfig.defaultRegion }),
+      ALICLOUD_ACCESS_KEY: runtimeConfig.accessKeyId,
+      ALICLOUD_SECRET_KEY: runtimeConfig.accessKeySecret,
+      ALICLOUD_REGION: runtimeConfig.defaultRegion,
     };
     if ((this.env.OPENTOFU_PASSTHROUGH_PROXY ?? '').trim() === '1') {
       Object.assign(runnerEnv, pickEnv(process.env, PROXY_ENV_KEYS), pickEnv(this.env, PROXY_ENV_KEYS));
@@ -468,7 +463,7 @@ export class SingleInstanceNetworkBootstrapService {
       ...await prepareOpenTofuProviderEnv({
         provider: runtimeConfig.provider, providerZipPath,
         workspacesRootDir: this.workspacesRootDir,
-        unpackedMirrorRootDir: (tencent ? this.env.TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT : this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT)?.trim(),
+        unpackedMirrorRootDir: this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT?.trim(),
       }),
     };
   }
@@ -553,9 +548,9 @@ output "security_group_name" {
   };
 }
 function deriveVswitchCidrs(vpcCidr: string) {
-  const [network] = vpcCidr.split('/');
-  const octets = network.split('.');
-  if (octets.length !== 4) {
+  const parsed = parseIpv4CidrRange(vpcCidr);
+  const octets = parsed ? parseStrictIpv4Octets(parsed.cidr.split('/')[0]!) : null;
+  if (!octets) {
     throw new Error(`Unsupported single-instance VPC CIDR: ${vpcCidr}`);
   }
   return [1, 2, 3].map((suffix) => `${octets[0]}.${octets[1]}.${suffix}.0/24`);
@@ -645,10 +640,6 @@ function sanitizeName(value: string) {
   return value.replace(/[^a-zA-Z0-9-]+/g, '-');
 }
 export function singleNetworkWorkspaceKey(accountUid: string, region: string, zone: string, provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud', contextId?: string) {
-  if (provider === 'tencent_cloud') {
-    if (!contextId) throw new Error('Tencent network requires a frozen account context');
-    return `single-instance-network-tencent-${createHash('sha256').update(JSON.stringify([provider, accountUid, contextId, region, zone])).digest('hex').slice(0,40)}`;
-  }
   if (provider === 'openstack') {
     if (!contextId) throw new Error('OpenStack network requires a frozen account context');
     return `single-instance-network-openstack-${createHash('sha256').update(JSON.stringify([provider, accountUid, contextId, region, zone])).digest('hex').slice(0,40)}`;
@@ -698,18 +689,5 @@ function buildOpenStackBootstrapWorkspaceFiles(
       endpointOverrides: input.endpointOverrides,
     }),
     'terraform.tfvars.json': `${JSON.stringify(variables, null, 2)}\n`,
-  };
-}
-
-function buildTencentBootstrapWorkspaceFiles(moduleSource: string, input: { cloudAccountUid: string; cloudAccountContextId: string; regionId: string; zoneId: string; workspaceKey: string; creationIntentId: string; vpcCidr: string; subnetCidr: string }) {
-  const variables = { cloud_account_uid: input.cloudAccountUid, cloud_account_context_id: input.cloudAccountContextId, region: input.regionId, zone_id: input.zoneId,
-    network_profile_id: input.workspaceKey, creation_intent_id: input.creationIntentId, resource_name_prefix: `single-${input.creationIntentId.slice(0,24)}`, vpc_cidr: input.vpcCidr, subnet_cidr: input.subnetCidr,
-    ingress_rules: [{ cidr_block: '0.0.0.0/0', protocol: 'ALL', port: 'all' }] };
-  return {
-    'main.tf': `provider "tencentcloud" { region = var.region }\nmodule "network" {\n source = ${JSON.stringify(moduleSource)}\n${Object.keys(variables).map(key => ` ${key} = var.${key}`).join('\n')}\n}\n`,
-    'variables.tf': Object.keys(variables).map(key => `variable "${key}" { type = ${key === 'ingress_rules' ? 'list(object({ cidr_block = string, protocol = string, port = string }))' : 'string'} }`).join('\n'),
-    'outputs.tf': 'output "vpc_id" { value = module.network.network_profile.vpc_id }\noutput "vswitch_ids" { value = [module.network.network_profile.subnet_id] }\noutput "security_group_id" { value = module.network.network_profile.security_group_id }\noutput "security_group_name" { value = "single-instance-default-open-all" }\n',
-    'versions.tf': 'terraform {\n required_providers {\n  tencentcloud = { source = "tencentcloudstack/tencentcloud", version = "= 1.83.34-range.1" }\n }\n}\n',
-    'terraform.tfvars.json': JSON.stringify(variables)+'\n',
   };
 }

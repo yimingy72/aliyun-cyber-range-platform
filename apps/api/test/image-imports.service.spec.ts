@@ -1,8 +1,9 @@
 import { ImageImportsService } from '../src/admin/image-imports.service';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from '../src/admin/cloud-account-contexts.service';
-import { PrismaService } from '../src/database/prisma.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
 import { encryptPlatformImageDefaultPassword } from '../src/admin/platform-image-password';
+import { createBillingLedgerResourceQuery, getPlatformImageAssetByIdQuery } from '../src/database/admin-queries';
+import { listPlatformImageAssetsQuery } from '../src/database/admin-transactions.service';
+import { createPrismaStub } from './support/prisma-stub';
 
 const CONTEXT: CloudAccountContextCredentials = { id: 'context-1', provider: 'alibaba_cloud', accountUid: '1234567890', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', accessKeyId: 'test-access-key', accessKeySecret: 'test-access-secret', imageImportBucket: 'cyber-range-image-test', status: 'ready' };
 const USER = { id: 'user-1', username: 'alice', role: 'user' as const };
@@ -27,7 +28,8 @@ function matches(row: any, where: any): boolean {
 }
 
 describe('Image import resource ownership and recovery', () => {
-  let repository: ReturnType<typeof createMemoryAdminRepository>;
+  let stub: ReturnType<typeof createPrismaStub>;
+  let prisma: ReturnType<typeof createPrismaStub>['prisma'];
   let service: ImageImportsService;
   let job: any;
   let image: any;
@@ -44,8 +46,9 @@ describe('Image import resource ownership and recovery', () => {
 
   beforeEach(() => {
     process.env.PLATFORM_IMAGE_SECRET_KEY = 'unit-test-image-encryption-key';
-    repository = createMemoryAdminRepository();
-    job = { id: 'image-import-1', cloudAccountContextId: CONTEXT.id, cloudAccountUid: CONTEXT.accountUid, regionId: CONTEXT.regionId, imageImportBucket: CONTEXT.imageImportBucket, ownerUserId: USER.id, displayName: 'Ubuntu Import', defaultHostName: 'ubuntu-import', defaultPassword: encryptPlatformImageDefaultPassword('SecretPass123!'), description: 'local image import', osType: 'linux', platform: 'Ubuntu', architecture: 'x86_64', bootMode: 'BIOS', imageFormat: 'qcow2', systemDiskSize: 40, sourceFileName: 'ubuntu.qcow2', sourceContentType: 'application/octet-stream', sourceSizeBytes: '4096', objectKey: 'image-imports/user-1/request-1/ubuntu.qcow2', uploadExpiresAt: new Date(Date.now() + 1800000), uploadCompletedAt: null, submissionRejected: false, lastPolledAt: null, status: 'awaiting_upload', imageId: null, taskId: null, sourceSnapshotId: null, platformImageAssetId: null, cloudImageDeletedAt: null, backingSnapshotIds: [], deletedSnapshotIds: [], snapshotCleanupCompletedAt: null, temporaryObjectDeletedAt: null, leaseToken: null, leaseExpiresAt: null, errorMessage: null, createdAt: new Date(), updatedAt: new Date() };
+    stub = createPrismaStub();
+    prisma = stub.prisma;
+    job = { id: 'image-import-1', cloudWorkspaceId: 'legacy-unbound', cloudProvider: 'alibaba_cloud', cloudAccountContextId: CONTEXT.id, cloudAccountUid: CONTEXT.accountUid, regionId: CONTEXT.regionId, imageImportBucket: CONTEXT.imageImportBucket, ownerUserId: USER.id, displayName: 'Ubuntu Import', defaultHostName: 'ubuntu-import', defaultPassword: encryptPlatformImageDefaultPassword('SecretPass123!'), description: 'local image import', osType: 'linux', platform: 'Ubuntu', architecture: 'x86_64', bootMode: 'BIOS', imageFormat: 'qcow2', systemDiskSize: 40, sourceFileName: 'ubuntu.qcow2', sourceContentType: 'application/octet-stream', sourceSizeBytes: '4096', objectKey: 'image-imports/user-1/request-1/ubuntu.qcow2', uploadExpiresAt: new Date(Date.now() + 1800000), uploadCompletedAt: null, submissionRejected: false, lastPolledAt: null, status: 'awaiting_upload', imageId: null, taskId: null, sourceSnapshotId: null, platformImageAssetId: null, cloudImageDeletedAt: null, backingSnapshotIds: [], deletedSnapshotIds: [], snapshotCleanupCompletedAt: null, temporaryObjectDeletedAt: null, leaseToken: null, leaseExpiresAt: null, errorMessage: null, createdAt: new Date(), updatedAt: new Date() };
     image = null; snapshots = new Map(); calls = []; fault = undefined;
     imageImportJob = {
       create: jest.fn(async ({ data }) => ({ ...job, ...data })),
@@ -54,8 +57,9 @@ describe('Image import resource ownership and recovery', () => {
       updateMany: jest.fn(async ({ where, data }) => { if (!matches(job, where)) return { count: 0 }; Object.assign(job, data, { updatedAt: new Date() }); return { count: 1 }; }),
       update: jest.fn(async ({ where, data }) => { if (!matches(job, where)) throw new Error('Lost image import lease'); Object.assign(job, data, { updatedAt: new Date() }); return { ...job }; }),
     };
+    (prisma as any).imageImportJob = imageImportJob;
     credentials = jest.fn().mockResolvedValue(CONTEXT);
-    service = new ImageImportsService(repository, { imageImportJob } as unknown as PrismaService, { getCredentials: credentials } as unknown as CloudAccountContextsService);
+    service = new ImageImportsService(prisma, { getCredentials: credentials } as unknown as CloudAccountContextsService, undefined, stub.adminTx);
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input)); const p = url.searchParams;
       const action = p.get('Action') ?? `OSS_${init?.method}`;
@@ -109,7 +113,7 @@ describe('Image import resource ownership and recovery', () => {
   it.each(['original-initiator', undefined])('uses frozen import creator %s when an administrator completes the job', async creatorUserId => {
     job.creatorUserId = creatorUserId;
     await service.completeUpload(job.id, { id: 'later-admin', username: 'later-admin', role: 'admin' });
-    const [asset] = await repository.listPlatformImageAssets();
+    const [asset] = await listPlatformImageAssetsQuery(prisma);
     expect(asset).toMatchObject({ creatorUserId: creatorUserId ?? null, ownerUserId: USER.id });
   });
 
@@ -136,17 +140,17 @@ describe('Image import resource ownership and recovery', () => {
   });
   it('creates a disabled private asset and durable image/snapshot ledgers before returning accepted', async () => {
     const result = await submitted();
-    expect(await repository.getPlatformImageAssetById(job.platformImageAssetId)).toMatchObject({ enabled: false, ownerUserId: USER.id, visibility: 'private', defaultPassword: job.defaultPassword });
+    expect(await getPlatformImageAssetByIdQuery(prisma, job.platformImageAssetId)).toMatchObject({ enabled: false, ownerUserId: USER.id, visibility: 'private', defaultPassword: job.defaultPassword });
     expect(job.backingSnapshotIds).toEqual(['s-system']);
-    expect((await repository.listBillingLedgerResources()).map(row => [row.cloudResourceType, row.cloudAccountUid, row.tagsSnapshot.PlatformImageImportJobId]).sort()).toEqual([['image', CONTEXT.accountUid, job.id], ['snapshot', CONTEXT.accountUid, job.id]]);
+    expect((await prisma.billingLedgerResource.findMany()).map(row => [row.cloudResourceType, row.cloudAccountUid, (row.tagsSnapshot as any)?.PlatformImageImportJobId]).sort()).toEqual([['image', CONTEXT.accountUid, job.id], ['snapshot', CONTEXT.accountUid, job.id]]);
     expect(result).not.toHaveProperty('leaseToken');
   });
   it('only enables Available images with a complete snapshot binding and removes their temporary OSS object', async () => {
     await submitted(); image.Status = 'Available'; job.uploadExpiresAt = new Date(0);
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'available', temporaryObjectDeletedAt: expect.any(Date) });
-    expect(await repository.getPlatformImageAssetById(job.platformImageAssetId)).toMatchObject({ enabled: true });
+    expect(await getPlatformImageAssetByIdQuery(prisma, job.platformImageAssetId)).toMatchObject({ enabled: true });
     expect(actions()).not.toContain('DeleteSnapshot');
-    expect((await repository.listBillingLedgerResources()).every(row => row.releasedAt === null)).toBe(true);
+    expect((await prisma.billingLedgerResource.findMany()).every(row => row.releasedAt === null)).toBe(true);
   });
   it.each([false, true])('recovers an overdue Available image without deleting it or its snapshots (lost ImageId: %s)', async lostImageId => {
     await submitted();
@@ -155,18 +159,18 @@ describe('Image import resource ownership and recovery', () => {
     job.uploadExpiresAt = new Date(0);
     if (lostImageId) job.imageId = null;
     calls.length = 0;
-    service = new ImageImportsService(repository, { imageImportJob } as unknown as PrismaService, { getCredentials: credentials } as unknown as CloudAccountContextsService);
+    service = new ImageImportsService(prisma, { getCredentials: credentials } as unknown as CloudAccountContextsService, undefined, stub.adminTx);
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'available', imageId: 'm-imported', snapshotCleanupCompletedAt: null, cloudImageDeletedAt: null });
-    expect(await repository.getPlatformImageAssetById(job.platformImageAssetId)).toMatchObject({ enabled: true });
+    expect(await getPlatformImageAssetByIdQuery(prisma, job.platformImageAssetId)).toMatchObject({ enabled: true });
     expect(actions().filter(action => action.startsWith('Delete'))).toEqual([]);
     expect(snapshots.has('s-system')).toBe(true);
-    expect((await repository.listBillingLedgerResources()).every(row => row.releasedAt === null)).toBe(true);
+    expect((await prisma.billingLedgerResource.findMany()).every(row => row.releasedAt === null)).toBe(true);
   });
   it('keeps an overdue Available import recoverable when asset synchronization fails', async () => {
     await submitted(); image.Status = 'Available';
     job.uploadCompletedAt = new Date(Date.now() - 25 * 60 * 60_000);
     calls.length = 0;
-    jest.spyOn(repository, 'setPlatformImageAssetEnabled').mockRejectedValueOnce(new Error('asset synchronization unavailable'));
+    jest.spyOn(prisma.platformImageAsset, 'update').mockRejectedValueOnce(new Error('asset synchronization unavailable'));
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'importing', errorMessage: 'asset synchronization unavailable' });
     expect(actions().filter(action => action.includes('DELETE') || action.startsWith('Delete'))).toEqual([]);
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'available' });
@@ -181,32 +185,32 @@ describe('Image import resource ownership and recovery', () => {
   });
   it('retains pollable state when enabling the private asset fails and recovers later', async () => {
     await submitted(); image.Status = 'Available';
-    const spy = jest.spyOn(repository, 'setPlatformImageAssetEnabled').mockRejectedValueOnce(new Error('asset unavailable'));
+    const spy = jest.spyOn(prisma.platformImageAsset, 'update').mockRejectedValueOnce(new Error('asset unavailable'));
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'importing', errorMessage: 'asset unavailable' });
     spy.mockRestore(); expect(await service.refreshImport(job.id)).toMatchObject({ status: 'available' });
   });
   it('stores Creating progress and recreates a removed private asset before making it usable', async () => {
     await submitted(); image.Progress = '65%';
     await service.refreshImport(job.id);
-    expect(await repository.getImageSnapshotById(job.sourceSnapshotId)).toMatchObject({ status: 'Creating 65%', isAvailable: false });
-    await repository.deletePlatformImageAsset(job.platformImageAssetId); image.Status = 'Available';
+    expect(await prisma.cloudImageSnapshot.findUnique({ where: { id: job.sourceSnapshotId } })).toMatchObject({ status: 'Creating 65%', isAvailable: false });
+    await prisma.platformImageAsset.delete({ where: { id: job.platformImageAssetId } }); image.Status = 'Available';
     expect(await service.refreshImport(job.id)).toMatchObject({ status: 'available' });
-    expect(await repository.getPlatformImageAssetById(job.platformImageAssetId)).toMatchObject({ enabled: true, ownerUserId: USER.id });
+    expect(await getPlatformImageAssetByIdQuery(prisma, job.platformImageAssetId)).toMatchObject({ enabled: true, ownerUserId: USER.id });
   });
   it('keeps the image and all backing snapshots accounted after a tagging failure', async () => {
     fault = action => action === 'TagResources' ? response({ Code: 'Forbidden' }, 403) : undefined;
     await submitted();
     expect(job.backingSnapshotIds).toEqual(['s-system']);
-    expect((await repository.listBillingLedgerResources()).map(row => row.cloudResourceId).sort()).toEqual(['m-imported', 's-system']);
+    expect((await prisma.billingLedgerResource.findMany()).map(row => row.cloudResourceId).sort()).toEqual(['m-imported', 's-system']);
     expect(job.errorMessage).toContain('Forbidden');
   });
   it('reclaims failed import image then snapshots, confirming each disappearance before releasing ledgers', async () => {
     await submitted();
     expect(await failAndClean()).toMatchObject({ status: 'failed', cloudImageDeletedAt: expect.any(Date), snapshotCleanupCompletedAt: expect.any(Date), deletedSnapshotIds: ['s-system'], temporaryObjectDeletedAt: expect.any(Date) });
     expect(cloudWrites().filter(action => action.startsWith('Delete') || action === 'OSS_DELETE')).toEqual(['DeleteImage', 'DeleteSnapshot', 'OSS_DELETE']);
-    expect((await repository.listBillingLedgerResources()).every(row => row.releasedAt)).toBe(true);
-    expect(await repository.getPlatformImageAssetById(job.platformImageAssetId)).toBeNull();
-    expect(await repository.getImageSnapshotById(job.sourceSnapshotId)).toMatchObject({ status: 'Deleted', isAvailable: false });
+    expect((await prisma.billingLedgerResource.findMany()).every(row => row.releasedAt)).toBe(true);
+    expect(await getPlatformImageAssetByIdQuery(prisma, job.platformImageAssetId)).toBeNull();
+    expect(await prisma.cloudImageSnapshot.findUnique({ where: { id: job.sourceSnapshotId } })).toMatchObject({ status: 'Deleted', isAvailable: false });
   });
   it('preserves multi-disk cleanup progress across a failed snapshot delete and restart', async () => {
     await submitted(); image.DiskDeviceMappings.DiskDeviceMapping.push({ SnapshotId: 's-data' }); snapshots.set('s-data', { SnapshotId: 's-data', Usage: 'image', Tags: tags({}) });
@@ -214,8 +218,8 @@ describe('Image import resource ownership and recovery', () => {
     fault = (action, p) => action === 'DeleteSnapshot' && p.get('SnapshotId') === 's-data' ? response({ Code: 'SnapshotBusy' }, 409) : undefined;
     await failAndClean();
     expect(job).toMatchObject({ cloudImageDeletedAt: expect.any(Date), deletedSnapshotIds: ['s-system'], snapshotCleanupCompletedAt: null, temporaryObjectDeletedAt: null });
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceId === 's-data')?.releasedAt).toBeNull();
-    fault = undefined; service = new ImageImportsService(repository, { imageImportJob } as unknown as PrismaService, { getCredentials: credentials } as unknown as CloudAccountContextsService);
+    expect((await prisma.billingLedgerResource.findMany()).find(row => row.cloudResourceId === 's-data')?.releasedAt).toBeNull();
+    fault = undefined; service = new ImageImportsService(prisma, { getCredentials: credentials } as unknown as CloudAccountContextsService, undefined, stub.adminTx);
     await service.refreshPendingImports();
     expect(job.snapshotCleanupCompletedAt).toBeInstanceOf(Date); expect(job.deletedSnapshotIds).toEqual(['s-system', 's-data']); expect(actions().filter(action => action === 'DeleteImage')).toHaveLength(1);
     const count = calls.length; await service.refreshPendingImports(); expect(calls).toHaveLength(count);
@@ -248,13 +252,13 @@ describe('Image import resource ownership and recovery', () => {
     if (reason === 'disk dependency') snapshots.get('s-system').Usage = 'image_disk';
     await failAndClean();
     expect(job.snapshotCleanupCompletedAt).toBeNull();
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceId === 's-system')?.releasedAt).toBeNull();
+    expect((await prisma.billingLedgerResource.findMany()).find(row => row.cloudResourceId === 's-system')?.releasedAt).toBeNull();
   });
   it('scopes release to exact account, region and import identity', async () => {
     await submitted();
-    await repository.createBillingLedgerResource({ cloudAccountUid: 'other-account', regionId: 'cn-beijing', cloudResourceId: 'm-imported', cloudResourceType: 'image', billingScope: 'platform', billingStartAt: new Date(), tagsSnapshot: { PlatformImageImportJobId: job.id } });
+    await createBillingLedgerResourceQuery(prisma, { cloudAccountUid: 'other-account', regionId: 'cn-beijing', cloudResourceId: 'm-imported', cloudResourceType: 'image', billingScope: 'platform', billingStartAt: new Date(), tagsSnapshot: { PlatformImageImportJobId: job.id } });
     await failAndClean();
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudAccountUid === 'other-account')?.releasedAt).toBeNull();
+    expect((await prisma.billingLedgerResource.findMany()).find(row => row.cloudAccountUid === 'other-account')?.releasedAt).toBeNull();
   });
   it.each(['account', 'region'])('rejects %s changes before cloud operations', async mismatch => {
     await submitted(); calls.length = 0;
@@ -317,7 +321,7 @@ describe('Image import resource ownership and recovery', () => {
     await expect(service.retry(job.id, USER)).rejects.toThrow();
     expect(job).toMatchObject({ status: 'awaiting_upload', submissionRejected: true, imageId: null, uploadCompletedAt: submittedAt });
     job.uploadExpiresAt = new Date(0); fault = undefined; calls.length = 0;
-    service = new ImageImportsService(repository, { imageImportJob } as unknown as PrismaService, { getCredentials: credentials } as unknown as CloudAccountContextsService);
+    service = new ImageImportsService(prisma, { getCredentials: credentials } as unknown as CloudAccountContextsService, undefined, stub.adminTx);
     await service.refreshPendingImports();
     expect(job).toMatchObject({ status: 'cancelled', temporaryObjectDeletedAt: expect.any(Date), uploadCompletedAt: submittedAt });
     expect(cloudWrites()).toEqual(['OSS_DELETE']);
@@ -367,7 +371,7 @@ describe('Image import resource ownership and recovery', () => {
   it('does not declare legacy image-only cleanup complete without a real snapshot manifest', async () => {
     await submitted(); image = null; job.status = 'failed'; job.cloudImageDeletedAt = new Date(); job.backingSnapshotIds = [];
     await service.refreshPendingImports(); expect(job.snapshotCleanupCompletedAt).toBeNull(); expect(job.errorMessage).toContain('真实快照清单');
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceType === 'snapshot')?.releasedAt).toBeNull();
+    expect((await prisma.billingLedgerResource.findMany()).find(row => row.cloudResourceType === 'snapshot')?.releasedAt).toBeNull();
   });
   it('retries temporary object cleanup and clears resolved errors', async () => {
     await submitted(); image.Status = 'Available'; job.uploadExpiresAt = new Date(0); fault = action => action === 'OSS_DELETE' ? response({}, 500) : undefined;

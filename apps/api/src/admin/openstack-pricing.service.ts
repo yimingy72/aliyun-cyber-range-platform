@@ -8,7 +8,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { billingDayText } from './billing-window';
 import {
   billingDayBoundsUtc,

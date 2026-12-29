@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
-import type { ProvisionJobTopologySnapshot, RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
+import type { ProvisionJobTopologySnapshot, RangeInstanceRecord, RangeResourceSummary } from './admin-record.types';
 import { assertPowerAllowsMutation } from './instance-power-types';
 
 const mapKeys = ['hostIds', 'systemDiskIds', 'dataDiskIds', 'subnetIds', 'networkAclIds', 'securityGroupIds', 'secondaryNetworkInterfaceIds', 'natGatewayIds', 'snatEntryIds', 'dnatEntryIds', 'eipAllocationIds', 'routeTableIds'] as const;

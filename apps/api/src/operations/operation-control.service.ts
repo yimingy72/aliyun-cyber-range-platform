@@ -1,11 +1,13 @@
-import { BadRequestException, ConflictException, HttpException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { AuthenticatedPlatformRequest, RequestAuthContext } from '../auth/request-auth-context';
-import { ADMIN_REPOSITORY, type CreateIdempotentOperationInput, type IdempotentOperationRecord, type OperationAuditEventInput } from '../admin/admin.repository';
-import type { AdminRepository } from '../admin/admin.repository';
+import type { CreateIdempotentOperationInput, IdempotentOperationRecord, OperationAuditEventInput } from '../admin/admin-record.types';
 import { requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { redactMcpMetadata } from '../auth/mcp-response.interceptor';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService, toIdempotentOperationRecord, toOperationConfirmationRecord, toOperationJson } from '../database/admin-transactions.service';
+import { appendOperationAuditEventQuery, consumeOperationConfirmationQuery, getIdempotentOperationQuery } from '../database/admin-queries';
 
 const SENSITIVE_KEYS = new Set(['password', 'defaultPassword', 'token', 'accessToken', 'refreshToken', 'vncUrl', 'webTerminalUrl', 'accessKeyId', 'accessKeySecret']);
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
@@ -26,7 +28,21 @@ export function readOperationRequestMetadata(request: AuthenticatedPlatformReque
 
 @Injectable()
 export class OperationControlService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository) {}
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService, @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
+
+  private updateOp(id: string, input: { status?: 'accepted' | 'succeeded' | 'failed'; result?: Record<string, unknown> | null; errorCode?: string | null }) {
+    return this.prisma.idempotentOperation.update({
+      where: { id },
+      data: {
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.result !== undefined ? { result: toOperationJson(input.result) } : {}),
+        ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
+      },
+    }).then(toIdempotentOperationRecord);
+  }
 
   prepareRangeRecoveryIntake(context: RequestAuthContext, metadata: OperationRequestMetadata, rangeInstanceId: string, trigger: 'retry' | 'destroy'): CreateIdempotentOperationInput {
     const key = metadata.idempotencyKey;
@@ -37,7 +53,7 @@ export class OperationControlService {
   }
 
   async readRangeRecoveryIntake(operation: CreateIdempotentOperationInput) {
-    const previous = await this.repository.getIdempotentOperation(operation.actorUserId, operation.toolName, operation.idempotencyKey);
+    const previous = await getIdempotentOperationQuery(this.prisma, operation.actorUserId, operation.toolName, operation.idempotencyKey);
     if (previous) this.existing(previous, operation.argumentsHash, operation.cloudWorkspaceId!);
     return previous;
   }
@@ -64,7 +80,7 @@ export class OperationControlService {
       return job.id;
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() >= 400 && error.getStatus() < 500) {
-        const terminal = await this.repository.rejectRangeInstanceIntake(operation, `HTTP_${error.getStatus()}`);
+        const terminal = await this.adminTx.rejectRangeInstanceIntake(operation, `HTTP_${error.getStatus()}`);
         if (typeof terminal.result?.id === 'string') return recordedId(terminal);
       }
       await this.audit({ ...audit, phase: 'failed', errorCode: errorCodeFor(error) });
@@ -101,12 +117,12 @@ export class OperationControlService {
       result = redactMcpMetadata(await input.execute()) as Record<string, unknown>;
     } catch (error) {
       const errorCode = errorCodeFor(error);
-      await this.repository.updateIdempotentOperation(operation.id, { status: 'failed', errorCode });
+      await this.updateOp(operation.id, { status: 'failed', errorCode });
       await this.audit({ ...auditBase, phase: 'failed', errorCode });
       throw error;
     }
     // This records successful intake; the returned job/instance still carries its provisioning status.
-    await this.repository.updateIdempotentOperation(operation.id, { status: 'succeeded', result, errorCode: null });
+    await this.updateOp(operation.id, { status: 'succeeded', result, errorCode: null });
     await this.audit({ ...auditBase, phase: 'dispatched', jobId: typeof result.lastJobId === 'string' ? result.lastJobId : null });
     return result;
   }
@@ -116,7 +132,7 @@ export class OperationControlService {
     if (input.cloudWorkspaceId && input.cloudWorkspaceId !== cloudWorkspaceId) {
       throw new ConflictException('Operation audit does not match the current cloud workspace');
     }
-    return this.repository.appendOperationAuditEvent({
+    return appendOperationAuditEventQuery(this.prisma, {
       ...input,
       cloudWorkspaceId,
       sanitizedInput: sanitize(input.sanitizedInput ?? null),
@@ -150,9 +166,10 @@ export class OperationControlService {
 
     await this.audit({ ...auditBase, operationId: `request:${input.metadata.requestId}`, phase: 'requested' });
 
-    const confirmation = input.metadata.confirmationId
-      ? await this.repository.getOperationConfirmationById(input.metadata.confirmationId)
+    const rawConfirmation = input.metadata.confirmationId
+      ? await this.prisma.operationConfirmation.findUnique({ where: { id: input.metadata.confirmationId } })
       : null;
+    const confirmation = rawConfirmation ? toOperationConfirmationRecord(rawConfirmation) : null;
     const idempotencyKey = input.metadata.idempotencyKey ?? confirmation?.idempotencyKey ?? randomUUID();
 
     if (input.metadata.confirmationId && (
@@ -167,7 +184,8 @@ export class OperationControlService {
       throw new ConflictException('Operation confirmation does not match this request');
     }
 
-    const existing = await this.repository.getIdempotentOperation(
+    const existing = await getIdempotentOperationQuery(
+      this.prisma,
       input.context.user.id,
       input.toolName,
       idempotencyKey,
@@ -178,16 +196,18 @@ export class OperationControlService {
 
     if (!input.metadata.confirmationId) {
       const resolved = await input.resolveConfirmation();
-      const confirmation = await this.repository.createOperationConfirmation({
-        cloudWorkspaceId,
-        actorUserId: input.context.user.id,
-        oauthClientId: input.context.oauthClientId ?? 'web',
-        toolName: input.toolName,
-        argumentsHash,
-        targetSnapshot: sanitize(resolved.targetSnapshot),
-        idempotencyKey,
-        expiresAt: new Date(Date.now() + CONFIRMATION_TTL_MS),
-      });
+      const confirmation = toOperationConfirmationRecord(await this.prisma.operationConfirmation.create({
+        data: {
+          cloudWorkspaceId,
+          actorUserId: input.context.user.id,
+          oauthClientId: input.context.oauthClientId ?? 'web',
+          toolName: input.toolName,
+          argumentsHash,
+          targetSnapshot: toOperationJson(sanitize(resolved.targetSnapshot)),
+          idempotencyKey,
+          expiresAt: new Date(Date.now() + CONFIRMATION_TTL_MS),
+        },
+      }));
 
       await this.audit({
         ...auditBase,
@@ -207,7 +227,7 @@ export class OperationControlService {
 
     if (
       !confirmation ||
-      !(await this.repository.consumeOperationConfirmation(confirmation.id, new Date()))
+      !(await consumeOperationConfirmationQuery(this.prisma, confirmation.id, new Date()))
     ) {
       throw new ConflictException('Operation confirmation does not match this request');
     }
@@ -223,26 +243,26 @@ export class OperationControlService {
       const result = await input.execute(confirmation.targetSnapshot);
       const jobId = typeof result.jobId === 'string' ? result.jobId : null;
       if (jobId) {
-        await this.repository.updateIdempotentOperation(operation.id, { result });
+        await this.updateOp(operation.id, { result });
         await this.audit({ ...auditBase, operationId: operation.operationId, phase: 'dispatched', jobId });
         // Close the dispatch/completion race: the worker may have finished before
         // its audit association became visible. Later completions use its finalizer.
-        const job = await this.repository.getProvisionJobById(jobId);
+        const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } });
         if (job && (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled')) {
           const status = job.status === 'succeeded' ? 'succeeded' : 'failed';
           const errorCode = job.status === 'cancelled' ? 'PROVISIONING_CANCELLED' : status === 'failed' ? 'PROVISIONING_FAILED' : null;
-          await this.repository.updateIdempotentOperation(operation.id, { status, result, errorCode });
+          await this.updateOp(operation.id, { status, result, errorCode });
           await this.audit({ ...auditBase, operationId: operation.operationId, phase: status, jobId, errorCode });
         }
       } else {
         const { status, errorCode = null } = input.receiptSettlement?.(result) ?? { status: 'succeeded' as const };
-        await this.repository.updateIdempotentOperation(operation.id, { status, result, errorCode });
+        await this.updateOp(operation.id, { status, result, errorCode });
         await this.audit({ ...auditBase, operationId: operation.operationId, phase: status === 'accepted' ? 'dispatched' : status, errorCode });
       }
       return { operationId: operation.operationId, ...result };
     } catch (error) {
       const errorCode = errorCodeFor(error);
-      await this.repository.updateIdempotentOperation(operation.id, { status: 'failed', errorCode });
+      await this.updateOp(operation.id, { status: 'failed', errorCode });
       await this.audit({ ...auditBase, operationId: operation.operationId, phase: 'failed', errorCode });
       throw error;
     }
@@ -251,10 +271,10 @@ export class OperationControlService {
   private async begin(cloudWorkspaceId: string, actorUserId: string, toolName: string, idempotencyKey: string, argumentsHash: string) {
     const operationId = randomUUID();
     try {
-      const operation = await this.repository.createIdempotentOperation({ cloudWorkspaceId, actorUserId, toolName, idempotencyKey, argumentsHash, operationId });
+      const operation = toIdempotentOperationRecord(await this.prisma.idempotentOperation.create({ data: { cloudWorkspaceId, actorUserId, toolName, idempotencyKey, argumentsHash, operationId } }));
       return { id: operation.id, operationId };
     } catch (error) {
-      const existing = await this.repository.getIdempotentOperation(actorUserId, toolName, idempotencyKey);
+      const existing = await getIdempotentOperationQuery(this.prisma, actorUserId, toolName, idempotencyKey);
       if (existing) {
         return { existing };
       }

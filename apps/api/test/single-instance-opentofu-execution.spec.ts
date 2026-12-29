@@ -3,10 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { AdminRepository, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from '../src/admin/admin.repository';
+import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from '../src/admin/admin-record.types';
+import type { PrismaService } from '../src/database/prisma.service';
 import { SingleInstanceBatchExecutionService } from '../src/admin/single-instance-batch-execution.service';
 import { SingleInstanceOpenTofuExecutionService, SingleInstanceOpenTofuLeaseLostError } from '../src/admin/single-instance-opentofu-execution.service';
-import * as tencentRpc from '../src/admin/tencent-cloud-client';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import * as deadlines from '../src/provisioning/cloud-release-deadlines';
 import * as imageCapacity from '../src/admin/aliyun-image-capacity';
@@ -21,7 +21,7 @@ describe('single-instance OpenTofu batch execution', () => {
   });
   afterEach(async () => { jest.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
 
-  function fixture(count = 2, tencent = false) {
+  function fixture(count = 2) {
     const instances: RangeInstanceRecord[] = [];
     const jobs = new Map<string, ProvisionJobRecord>();
     const stepLogs: ProvisionJobStepLogRecord[] = [];
@@ -39,41 +39,52 @@ describe('single-instance OpenTofu batch execution', () => {
           networkProfileId: 'profile-a', assignedVswitchId: 'vsw-a', hostKey: `host-${index}`, hostName: `instance-${index}`, resolvedInstanceType: 'ecs.e-c1m1.large',
           imageId: 'm-test', systemDiskSize: 40, autoReleaseTime: null } } as unknown as RangeInstanceRecord);
     }
-    const repository = {
-      getSingleInstanceBatchWithInstancesById: jest.fn(async () => ({ batch: { id: 'batch-a', ownerUserId: 'alice' }, instances })),
-      getSingleInstanceNetworkProfileById: jest.fn(async () => ({ id: 'profile-a', provider: 'alibaba_cloud', status: 'ready', cloudAccountUid: 'uid-a', cloudAccountContextId: 'ctx-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', securityGroupId: 'sg-a', vswitchIds: ['vsw-a'] })),
-      getRangeInstanceById: jest.fn(async (id: string) => instances.find(instance => instance.id === id) ?? null),
-      getProvisionJobById: jest.fn(async (id: string) => jobs.get(id) ?? null),
-      listProvisionJobStepLogs: jest.fn(async (jobId: string) => stepLogs.filter(log => log.jobId === jobId)),
-      createProvisionJobStepLog: jest.fn(async (input: Omit<ProvisionJobStepLogRecord, 'id' | 'createdAt' | 'updatedAt'>) => {
-        const now = new Date(), log = { id: `step-${stepLogs.length + 1}`, createdAt: now, updatedAt: now, ...input };
-        stepLogs.push(log); return log;
-      }),
+    const commitSingleInstanceClaim = jest.fn(async (job: ProvisionJobRecord, patch: object, jobPatch?: object) => {
+      const instance = instances.find(value => value.id === job.rangeInstanceId)!;
+      if (instance.lastJobId !== job.id || jobs.get(job.id)?.status !== 'running') return false;
+      Object.assign(instance, patch); if (jobPatch) Object.assign(jobs.get(job.id)!, jobPatch); return true;
+    });
+    const updateBillingLedgerResource = jest.fn(async (id: string, patch: object) => { const row = ledger.find(value => value.id === id); Object.assign(row, patch); return row; });
+    const prisma = {
+      singleInstanceBatch: {
+        findUnique: jest.fn(async () => ({ id: 'batch-a', ownerUserId: 'alice', instances })),
+        findMany: jest.fn(async () => [{ id: 'batch-a', ownerUserId: 'alice', instances }]),
+      },
+      singleInstanceNetworkProfile: { findUnique: jest.fn(async () => ({ id: 'profile-a', provider: 'alibaba_cloud', status: 'ready', cloudAccountUid: 'uid-a', cloudAccountContextId: 'ctx-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', securityGroupId: 'sg-a', vswitchIds: ['vsw-a'] })) },
+      rangeInstance: {
+        findUnique: jest.fn(async ({ where }: any) => instances.find(instance => instance.id === where.id) ?? null),
+        findMany: jest.fn(async () => instances),
+      },
+      provisionJob: {
+        findUnique: jest.fn(async ({ where }: any) => jobs.get(where.id) ?? null),
+        updateMany: jest.fn(async ({ where }: any) => ({ count: jobs.get(where.id)?.status === 'running' ? 1 : 0 })),
+      },
+      provisionJobStepLog: {
+        findMany: jest.fn(async ({ where }: any) => stepLogs.filter(log => !where?.jobId || log.jobId === where.jobId)),
+        create: jest.fn(async ({ data }: any) => { const now = new Date(), log = { id: `step-${stepLogs.length + 1}`, createdAt: now, updatedAt: now, stdoutExcerpt: null, stderrExcerpt: null, ...data }; stepLogs.push(log); return log; }),
+      },
+      billingLedgerResource: {
+        findMany: jest.fn(async () => ledger),
+        findUnique: jest.fn(async ({ where }: any) => {
+          const w: any = where && typeof Object.values(where)[0] === 'object' && Object.values(where)[0] !== null ? Object.values(where)[0] : where;
+          return ledger.find(v => (w.id ? v.id === w.id : v.cloudResourceId === w.cloudResourceId && v.cloudResourceType === w.cloudResourceType)) ?? null;
+        }),
+        findFirst: jest.fn(async ({ where }: any) => ledger.find(v => (!where?.cloudResourceId || v.cloudResourceId === where.cloudResourceId) && (!where?.cloudResourceType || v.cloudResourceType === where.cloudResourceType) && (!where?.cloudAccountUid || v.cloudAccountUid === where.cloudAccountUid) && (!where?.regionId || v.regionId === where.regionId)) ?? null),
+        create: jest.fn(async ({ data }: any) => { const row = { id: `ledger-${ledger.length}`, releasedAt: null, ...data }; ledger.push(row); return row; }),
+        update: jest.fn(async ({ where, data }: any) => updateBillingLedgerResource(where.id, data)),
+      },
+      $transaction: async (fn: any) => fn(prisma),
+    } as unknown as PrismaService;
+    const adminTx = {
       heartbeatProvisionJob: jest.fn(async (id: string) => jobs.get(id)?.status === 'running'),
-      commitSingleInstanceClaim: jest.fn(async (job: ProvisionJobRecord, patch: object, jobPatch?: object) => {
-        const instance = instances.find(value => value.id === job.rangeInstanceId)!;
-        if (instance.lastJobId !== job.id || jobs.get(job.id)?.status !== 'running') return false;
-        Object.assign(instance, patch); if (jobPatch) Object.assign(jobs.get(job.id)!, jobPatch); return true;
-      }),
-      listBillingLedgerResources: jest.fn(async () => ledger),
-      findBillingLedgerResource: jest.fn(async (query: any) => ledger.find(value => value.cloudResourceId === query.cloudResourceId && value.cloudResourceType === query.cloudResourceType) ?? null),
-      createBillingLedgerResource: jest.fn(async (input: any) => { const row = { id: `ledger-${ledger.length}`, releasedAt: null, ...input }; ledger.push(row); return row; }),
-      updateBillingLedgerResource: jest.fn(async (id: string, patch: object) => { const row = ledger.find(value => value.id === id); Object.assign(row, patch); return row; }),
+      commitSingleInstanceClaim,
       repairBillingLedgerOrigin: jest.fn(async ({ expected, sourceProvisionJobId }: any) => {
         const row = ledger.find(value => value.id === expected.id && value.sourceProvisionJobId === null);
         if (!row) return false;
         row.sourceProvisionJobId = sourceProvisionJobId; return true;
       }),
     };
-    if (tencent) {
-      jest.spyOn(tencentRpc,'requestTencentCloud').mockResolvedValue({ RequestId: 'fixture-image-request', TotalCount: 1, ImageSet: [{ ImageId: 'img-fixture', ImageState: 'NORMAL', ImageType: 'PRIVATE_IMAGE', Architecture: 'x86_64', ImageSize: 20, SnapshotSet: [] }] } as any);
-      Object.assign(account, { provider: 'tencent_cloud', accountUid: '100000000001', defaultRegion: 'ap-shanghai', defaultZoneId: 'ap-shanghai-2' });
-      repository.getSingleInstanceNetworkProfileById.mockImplementation(async () => ({ id: 'profile-a', provider: 'tencent_cloud', status: 'ready', cloudAccountUid: account.accountUid, cloudAccountContextId: account.cloudAccountContextId, regionId: account.defaultRegion, zoneId: account.defaultZoneId, securityGroupId: 'sg-fixture', vswitchIds: ['subnet-fixture'], vpcId: 'vpc-fixture' }) as any);
-      for (const instance of instances) {
-        instance.cloudProvider = 'tencent_cloud'; instance.expiresAt = new Date(Date.now()+3600_000);
-        Object.assign(instance.singleInstanceConfig!, { cloudAccountUid: account.accountUid, regionId: account.defaultRegion, zoneId: account.defaultZoneId, resolvedInstanceType: 'S5.MEDIUM4', imageId: 'img-fixture', assignedVswitchId: 'subnet-fixture', autoReleaseTime: instance.expiresAt.toISOString().replace(/\.\d{3}Z$/, 'Z') });
-      }
-    }
+    const repository = { commitSingleInstanceClaim, updateBillingLedgerResource };
     const cloud = new Map<string, any>();
     const native = {
       resolveInstanceAccount: jest.fn(async () => account),
@@ -95,13 +106,13 @@ describe('single-instance OpenTofu batch execution', () => {
     const stateMembers = new Map<string, any>();
     async function saveState() {
       await fs.writeFile(path.join(workspace, 'terraform.tfstate'), JSON.stringify({ version: 4, lineage: 'test-lineage', serial: applyCalls,
-        resources: stateMembers.size ? [{ module: 'module.single_batch', mode: 'managed', type: tencent ? 'tencentcloud_instance' : 'alicloud_instance', name: 'members', instances: [...stateMembers].map(([index_key, value]) => ({ index_key, ...value })) }] : [] }));
+        resources: stateMembers.size ? [{ module: 'module.single_batch', mode: 'managed', type: 'alicloud_instance', name: 'members', instances: [...stateMembers].map(([index_key, value]) => ({ index_key, ...value })) }] : [] }));
     }
     async function createMember(id: string, options: { tainted?: boolean; status?: string; disk?: boolean; nativeId?: string; diskId?: string } = {}) {
       const input = JSON.parse(await fs.readFile(path.join(workspace, 'terraform.tfvars.json'), 'utf8'));
       const definition = input.members[id];
-      const cloudId = options.nativeId ?? (tencent ? `ins-${id.replace(/-/g,'')}` : `i-${id}`);
-      stateMembers.set(id, { ...(options.tainted ? { status: 'tainted' } : {}), attributes: { id: cloudId, ...(tencent ? { client_token: definition.client_token, action_timer_terminate_at: definition.action_timer_terminate_at, instance_status: (options.status ?? 'Running').toUpperCase() } : { status: options.status ?? 'Running' }), system_disk_id: options.disk === false ? '' : options.diskId ?? (tencent ? `disk-${id.replace(/-/g,'')}` : `d-${id}`), tags: definition.tags,
+      const cloudId = options.nativeId ?? `i-${id}`;
+      stateMembers.set(id, { ...(options.tainted ? { status: 'tainted' } : {}), attributes: { id: cloudId, status: options.status ?? 'Running', system_disk_id: options.disk === false ? '' : options.diskId ?? `d-${id}`, tags: definition.tags,
         private_ip: '172.16.1.20', public_ip: '203.0.113.1' } });
       cloud.set(cloudId, { instanceId: cloudId, privateIp: '172.16.1.20', publicIp: '203.0.113.1', status: options.status ?? 'Running', tags: definition.tags });
       await saveState();
@@ -109,7 +120,7 @@ describe('single-instance OpenTofu batch execution', () => {
     const runner = {
       init: jest.fn(async (options: any) => { workspace = options.workspaceDir; return result(); }),
       plan: jest.fn(async (options: any) => { lastPlan = options; return result(); }),
-      showPlan: jest.fn(async () => customPlan ? customPlan() : { format_version: '1.2', resource_changes: lastPlan.targets.map((address: string) => ({ address, type: tencent ? 'tencentcloud_instance' : 'alicloud_instance', change: { actions: [lastPlan.destroy ? 'delete' : 'create'] } })) }),
+      showPlan: jest.fn(async () => customPlan ? customPlan() : { format_version: '1.2', resource_changes: lastPlan.targets.map((address: string) => ({ address, type: 'alicloud_instance', change: { actions: [lastPlan.destroy ? 'delete' : 'create'] } })) }),
       apply: jest.fn(async (options: any) => {
         applyCalls++;
         if (onApply) await onApply(options);
@@ -122,15 +133,15 @@ describe('single-instance OpenTofu batch execution', () => {
       }),
       output: jest.fn(),
     };
-    const service = new SingleInstanceOpenTofuExecutionService(repository as unknown as AdminRepository, {} as SystemConfigService, native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' }, runner });
+    const service = new SingleInstanceOpenTofuExecutionService(prisma, {} as SystemConfigService, native as unknown as SingleInstanceBatchExecutionService,
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { TENCENTCLOUD_PROVIDER_ZIP_PATH: '', TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT: '', RANGE_PROVISIONER_MODE: 'opentofu', ALICLOUD_PROVIDER_ZIP_PATH: '', OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT: '' }, runner, adminTx: adminTx as any });
     const items = instances.map(instance => ({ instance, job: jobs.get(instance.lastJobId!)! }));
     function queueDestroy(index: number) {
       const instance = instances[index];
       const job = { id: `destroy-${index}`, rangeInstanceId: instance.id, jobType: 'destroy', status: 'running', startedAt: new Date(), createdAt: new Date() } as ProvisionJobRecord;
       jobs.set(job.id, job); instance.lastJobId = job.id; instance.status = 'destroying'; return { instance, job };
     }
-    return { service, repository, native, runner, lease, controller, instances, items, jobs, stepLogs, ledger, cloud, stateMembers, account, createMember, saveState, queueDestroy,
+    return { service, prisma, adminTx, repository, native, runner, lease, controller, instances, items, jobs, stepLogs, ledger, cloud, stateMembers, account, createMember, saveState, queueDestroy,
       get workspace() { return workspace; }, set onApply(value: ((options: any) => Promise<void>) | undefined) { onApply = value; }, set customPlan(value: (() => any) | undefined) { customPlan = value; }, get lastPlan() { return lastPlan; } };
   }
 
@@ -141,53 +152,6 @@ describe('single-instance OpenTofu batch execution', () => {
     for (let attempt = 0; attempt < 100; attempt++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
     throw new Error('progress did not become observable');
   }
-
-  it('creates and destroys a Tencent member with persistent token, atomic cloud termination and frozen provider workspace', async () => {
-    const test = fixture(1,true);
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.jobs.get('job-1')?.status).toBe('succeeded');
-    const vars = JSON.parse(await fs.readFile(path.join(test.workspace,'terraform.tfvars.json'),'utf8'));
-    expect(vars).toMatchObject({ region: 'ap-shanghai', zone_id: 'ap-shanghai-2', vpc_id: 'vpc-fixture' });
-    expect(vars.members['member-1'].client_token).toMatch(/^[0-9a-f]{32}$/);
-    expect(vars.members['member-1'].tags).toMatchObject({ PlatformCreateJobId: 'job-1', CreationIntentId: vars.members['member-1'].client_token, PlatformScope: 'user', CloudProvider: 'tencent_cloud' });
-    expect(vars.members['member-1'].action_timer_terminate_at).toBe(test.instances[0].singleInstanceConfig!.autoReleaseTime);
-    expect(test.instances[0].resourceSummary).toMatchObject({ modulePath: 'infra/opentofu/modules/tencentcloud-single-instance-batch', executionContext: { provider: 'tencent_cloud', cloudAccountUid: '100000000001', regionId: 'ap-shanghai', zoneId: 'ap-shanghai-2' } });
-    const inventory = test.stepLogs.find(log => log.jobId === 'job-1' && log.stepName === 'platform_billing_creation_inventory');
-    expect(inventory?.status).toBe('succeeded');
-    expect(JSON.parse(inventory!.message!)).toMatchObject({ cloudProvider: 'tencent_cloud', rangeInstanceId: 'member-1', sourceJobId: 'job-1', ownerUserId: 'alice',
-      executionContext: { provider: 'tencent_cloud', cloudAccountContextId: 'ctx-a', cloudAccountUid: '100000000001', regionId: 'ap-shanghai', zoneId: 'ap-shanghai-2' },
-      resources: expect.arrayContaining([{ cloudResourceId: 'ins-member1', cloudResourceType: 'ecs' }]) });
-    expect(test.runner.init.mock.calls[0][0].env).toMatchObject({ TENCENTCLOUD_SECRET_ID: 'test-access-key', TENCENTCLOUD_REGION: 'ap-shanghai' });
-    expect(test.runner.init.mock.calls[0][0].env).not.toHaveProperty('ALICLOUD_ACCESS_KEY');
-    await test.service.executeDestroyBatch([test.queueDestroy(0)],test.lease);
-    expect(test.instances[0].status).toBe('destroyed');
-    expect(test.stepLogs).toContainEqual(inventory);
-    expect(test.native.executeCreateBatch).not.toHaveBeenCalled();
-  });
-
-  it('completes Tencent creation from detached database snapshots and retains released creation inventory after destruction', async () => {
-    const test = fixture(2, true);
-    const detached = test.items.map(item => ({ ...item, instance: structuredClone(item.instance) }));
-    expect(detached[0].instance.singleInstanceConfig!.opentofuCreateJobId).toBeUndefined();
-    await test.service.executeCreateBatch(detached, test.lease);
-    expect(test.jobs.get('job-1')?.status).toBe('succeeded');
-    expect(test.jobs.get('job-2')?.status).toBe('succeeded');
-    expect(test.instances.every(instance => instance.status === 'running')).toBe(true);
-    expect(detached[0].instance.singleInstanceConfig!.opentofuCreateJobId).toBe('job-1');
-    expect(test.stateMembers.get('member-1').attributes).toMatchObject({ instance_status: 'RUNNING', system_disk_id: 'disk-member1' });
-    const inventory = test.stepLogs.filter(log => log.stepName === 'platform_billing_creation_inventory');
-    expect(inventory).toHaveLength(2);
-    const ledgerIds = test.ledger.map(row => row.id);
-    expect(test.ledger).toHaveLength(4);
-    const destroying = [test.queueDestroy(0), test.queueDestroy(1)].map(item => ({ ...item, instance: structuredClone(item.instance) }));
-    await test.service.executeDestroyBatch(destroying, test.lease);
-    expect(test.instances.every(instance => instance.status === 'destroyed' && instance.resourceSummary === null)).toBe(true);
-    expect(test.cloud.size).toBe(0);
-    expect(test.ledger.map(row => row.id)).toEqual(ledgerIds);
-    expect(test.ledger.every(row => row.releasedAt)).toBe(true);
-    expect(test.stepLogs).toEqual(expect.arrayContaining(inventory));
-    expect(test.native.executeCreateBatch).not.toHaveBeenCalled();
-  });
 
   it('retains exact Alibaba disk-to-host creation inventory after destruction clears active state', async () => {
     const test = fixture(2);
@@ -231,62 +195,6 @@ describe('single-instance OpenTofu batch execution', () => {
     expect(test.ledger).toHaveLength(2);
     expect(test.ledger.every(row => row.sourceProvisionJobId === 'job-1')).toBe(true);
     expect(test.jobs.get('job-1')!.status).toBe('failed');
-  });
-
-  it('never repeats a Tencent apply when its accepted creation outcome is unknown', async () => {
-    const test = fixture(1,true);
-    test.onApply = async () => { throw new Error('response lost'); };
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.instances[0].status).toBe('destroy_failed');
-    const first = await fs.readFile(path.join(test.workspace,'.single-batch-apply-started'),'utf8');
-    test.instances[0].status = 'creating'; test.jobs.get('job-1')!.status = 'running';
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    expect(await fs.readFile(path.join(test.workspace,'.single-batch-apply-started'),'utf8')).toBe(first);
-    expect(test.ledger).toHaveLength(0);
-  });
-
-  it.each([true,false])('recovers an untracked Tencent system disk only with CBS attachment and creation-window proof (%s)', async diskOwned => {
-    const test = fixture(1,true);
-    jest.spyOn(tencentRpc,'requestTencentCloud').mockImplementation(async input => input.action === 'DescribeImages' ? { RequestId: 'fixture-image-request', TotalCount: 1, ImageSet: [{ ImageId: 'img-fixture', ImageState: 'NORMAL', ImageType: 'PRIVATE_IMAGE', Architecture: 'x86_64', ImageSize: 20, SnapshotSet: [] }] } as any : { RequestId: 'fixture-disk-request', TotalCount: 1, DiskSet: [{ DiskId: 'disk-fixture', InstanceId: diskOwned ? 'ins-member1' : 'ins-foreign', DiskUsage: 'SYSTEM_DISK', Shareable: false, DiskChargeType: 'POSTPAID_BY_HOUR', DeleteWithInstance: true, CreateTime: new Date().toISOString() }] } as any);
-    test.onApply = async options => {
-      await test.createMember('member-1');
-      options.onResourceApplied?.({ address: 'module.single_batch.tencentcloud_instance.members["member-1"]', resourceType: 'tencentcloud_instance', action: 'create', resourceId: 'ins-member1' });
-      test.cloud.get('ins-member1').systemDiskId = 'disk-fixture';
-      await fs.rm(path.join(test.workspace,'terraform.tfstate'));
-      throw new Error('response accepted but state lost');
-    };
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.runner.apply).toHaveBeenCalledTimes(1);
-    if (diskOwned) {
-      expect(test.native.deleteOwnedUntrackedOpenTofuInstances).toHaveBeenCalledTimes(1);
-      expect(test.instances[0].status).toBe('create_failed');
-      expect(test.ledger.some(row => row.cloudResourceId === 'disk-fixture' && row.releasedAt)).toBe(true);
-    } else {
-      expect(test.native.deleteOwnedUntrackedOpenTofuInstances).not.toHaveBeenCalled();
-      expect(test.instances[0].status).toBe('destroy_failed');
-      await expect(fs.stat(path.join(test.workspace,'.single-batch-apply-started'))).resolves.toBeDefined();
-    }
-  });
-
-  it('rejects a frozen Tencent disk smaller than fresh official image size before applying', async () => {
-    const test = fixture(1,true);
-    jest.spyOn(tencentRpc,'requestTencentCloud').mockResolvedValue({ RequestId: 'fixture-image-size', TotalCount: 1, ImageSet: [{ ImageId: 'img-fixture', ImageState: 'NORMAL', ImageType: 'PUBLIC_IMAGE', Architecture: 'x86_64', ImageSize: 50, SnapshotSet: [] }] } as any);
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.instances[0].status).toBe('create_failed');
-    expect(test.native.executeCreateBatch).not.toHaveBeenCalled();
-  });
-
-  it('rejects expired Tencent cloud termination and foreign provider state before applying', async () => {
-    const test = fixture(1,true);
-    test.instances[0].singleInstanceConfig!.autoReleaseTime = new Date(Date.now()+60_000).toISOString();
-    test.instances[0].singleInstanceConfig!.cloudReleaseDeadline = { ...deadlines.createHostCloudReleaseDeadline({ provider: 'tencent_cloud',
-      platformExpiresAt: test.instances[0].expiresAt!.toISOString(), creationPhaseStartedAt: new Date().toISOString(), sourceProvisionJobId: 'job-1' }),
-      cloudReleaseAt: test.instances[0].singleInstanceConfig!.autoReleaseTime! };
-    await test.service.executeCreateBatch(test.items,test.lease);
-    expect(test.runner.apply).not.toHaveBeenCalled();
-    expect(test.native.executeCreateBatch).not.toHaveBeenCalled();
   });
 
   it('keeps data-disk billing active when ECS deletion succeeds but a disk remains', async () => {
@@ -901,8 +809,8 @@ describe('single-instance OpenTofu batch execution', () => {
 
   it('uses dry-run simulation without native creation, provider installation or CLI execution', async () => {
     const test = fixture();
-    const service = new SingleInstanceOpenTofuExecutionService(test.repository as unknown as AdminRepository, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }, runner: test.runner });
+    const service = new SingleInstanceOpenTofuExecutionService(test.prisma, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run', ALICLOUD_PROVIDER_ZIP_PATH: '/nonexistent.zip' }, runner: test.runner, adminTx: test.adminTx as any });
     await service.executeCreateBatch(test.items, test.lease);
     expect(test.instances.every(instance => instance.resourceSummary?.mode === 'dry-run')).toBe(true);
     expect(test.runner.init).not.toHaveBeenCalled(); expect(test.native.executeCreateBatch).not.toHaveBeenCalled(); expect(test.cloud.size).toBe(0);
@@ -911,8 +819,8 @@ describe('single-instance OpenTofu batch execution', () => {
   it.each(['create', 'destroy'])('does not use dry-run %s to release or mutate real batch state and billing', async operation => {
     const test = fixture(1); await test.service.executeCreateBatch(test.items, test.lease);
     const item = test.queueDestroy(0); if (operation === 'create') { item.job.jobType = 'retry'; item.instance.status = 'creating'; }
-    const service = new SingleInstanceOpenTofuExecutionService(test.repository as unknown as AdminRepository, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
-      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' }, runner: test.runner });
+    const service = new SingleInstanceOpenTofuExecutionService(test.prisma, {} as SystemConfigService, test.native as unknown as SingleInstanceBatchExecutionService,
+      { projectRootDir: path.resolve(__dirname, '../../..'), workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' }, runner: test.runner, adminTx: test.adminTx as any });
     if (operation === 'create') await service.executeCreateBatch([item], test.lease); else await service.executeDestroyBatch([item], test.lease);
     expect(test.runner.apply).toHaveBeenCalledTimes(1); expect(test.cloud.size).toBe(1); expect(test.stateMembers.size).toBe(1);
     expect(item.instance.status).toBe('destroy_failed'); expect(item.instance.resourceSummary?.mode).toBe('opentofu');
@@ -923,7 +831,7 @@ describe('single-instance OpenTofu batch execution', () => {
     const test = fixture(1); const item = test.items[0];
     item.instance.singleInstanceConfig!.opentofuCreateJobId = item.job.id;
     item.instance.resourceSummary = { mode: 'opentofu', hostIds: { 'host-1': 'i-owned' }, executionContext: { provider: 'alibaba_cloud', cloudAccountContextId: 'ctx-a', cloudAccountUid: 'uid-a', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' } };
-    const native = new SingleInstanceBatchExecutionService(test.repository as unknown as AdminRepository,
+    const native = new SingleInstanceBatchExecutionService(test.prisma,
       { getAccountContextById: async () => test.account } as unknown as SystemConfigService);
     let deleted = 0;
     const priorInterval = process.env.SINGLE_INSTANCE_DESTROY_RETRY_INTERVAL_MS;
@@ -943,7 +851,7 @@ describe('single-instance OpenTofu batch execution', () => {
 
   it('rejects foreign UID tags in the actual emergency API helper before sending delete', async () => {
     const test = fixture(1); const item = test.items[0];
-    const native = new SingleInstanceBatchExecutionService(test.repository as unknown as AdminRepository,
+    const native = new SingleInstanceBatchExecutionService(test.prisma,
       { getAccountContextById: async () => test.account } as unknown as SystemConfigService);
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ RequestId: 'test', TotalCount: 1,
       Instances: { Instance: [{ InstanceId: 'i-foreign', Tags: { Tag: Object.entries({ RangeInstanceId: item.instance.id, SingleInstanceBatchId: 'batch-a',
@@ -953,8 +861,8 @@ describe('single-instance OpenTofu batch execution', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally { fetchMock.mockRestore(); }
   });
-  it.each([false, true])('freezes a new host deadline after init and persists it before apply (Tencent=%s)', async tencent => {
-    const test = fixture(1, tencent); let initFinishedAt = 0;
+  it('freezes a new host deadline after init and persists it before apply', async () => {
+    const test = fixture(1); let initFinishedAt = 0;
     const init = test.runner.init.getMockImplementation()!;
     test.runner.init.mockImplementation(async options => { const result = await init(options); initFinishedAt = Date.now(); return result; });
     test.onApply = async () => {
@@ -967,13 +875,12 @@ describe('single-instance OpenTofu batch execution', () => {
       expect(manifest.members['member-1'].cloudReleaseDeadline).toEqual(record);
       expect(manifest.members['member-1'].definition.auto_release_time).toBe(record.cloudReleaseAt);
       const vars = JSON.parse(await fs.readFile(path.join(test.workspace, 'terraform.tfvars.json'), 'utf8'));
-      expect(vars.members['member-1'][tencent ? 'action_timer_terminate_at' : 'auto_release_time']).toBe(record.cloudReleaseAt);
+      expect(vars.members['member-1'].auto_release_time).toBe(record.cloudReleaseAt);
       expect(test.stepLogs.some(log => log.stepName === 'host_cloud_release_deadlines')).toBe(true);
       await test.createMember('member-1');
     };
     await test.service.executeCreateBatch(test.items, test.lease);
     expect(test.instances[0].status).toBe('running'); expect(test.instances[0].resourceSummary?.cloudReleaseDeadlines?.['host-1'].status).toBe('unverified');
-    if (tencent) expect(Date.parse(test.instances[0].singleInstanceConfig!.autoReleaseTime!)).toBe(Math.floor((test.instances[0].expiresAt!.getTime()+300000)/1000)*1000);
   });
 
   it('restores a manifest deadline after its pre-apply database commit was interrupted without calculating a new C', async () => {

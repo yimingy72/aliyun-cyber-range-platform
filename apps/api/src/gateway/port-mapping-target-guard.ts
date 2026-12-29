@@ -1,10 +1,15 @@
 import dns from 'node:dns/promises';
 import os from 'node:os';
+import {
+  ipv4ToUint32,
+  isForbiddenForwardIpv4,
+  parseIpv4CidrRange,
+  parseStrictIpv4Octets,
+} from '@aliyun-cyber-range/scenario-runtime/compiled';
 
 import type { OpenStackProviderConfig } from '../admin/openstack-types';
 
-const CANONICAL_IPV4_PATTERN =
-  /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+export { ipv4ToUint32, isForbiddenForwardIpv4, parseStrictIpv4Octets };
 
 export const ALWAYS_FORBIDDEN_TARGET_PORTS = new Set<number>([
   2375, // Docker unencrypted daemon
@@ -65,40 +70,13 @@ export type ForwardTargetValidationResult =
   | { ok: true; targetIp: string; targetPort: number }
   | { ok: false; reason: string };
 
-export function parseStrictIpv4Octets(raw: string): [number, number, number, number] | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!CANONICAL_IPV4_PATTERN.test(trimmed)) return null;
-  const parts = trimmed.split('.').map((part) => Number.parseInt(part, 10));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return null;
-  }
-  return [parts[0]!, parts[1]!, parts[2]!, parts[3]!];
-}
-
-export function ipv4ToUint32(raw: string): number | null {
-  const octets = parseStrictIpv4Octets(raw);
-  if (!octets) return null;
-  return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
-}
-
 export function parseIpv4Cidr(cidr: string): Ipv4CidrEntry | null {
-  if (typeof cidr !== 'string') return null;
-  const trimmed = cidr.trim();
-  const slash = trimmed.indexOf('/');
-  if (slash <= 0) return null;
-  const ipPart = trimmed.slice(0, slash);
-  const prefixRaw = trimmed.slice(slash + 1);
-  if (!/^\d{1,2}$/.test(prefixRaw)) return null;
-  const prefix = Number.parseInt(prefixRaw, 10);
-  if (prefix < 1 || prefix > 32) return null;
-  const ipNum = ipv4ToUint32(ipPart);
-  if (ipNum === null) return null;
-  const mask = prefix === 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) >>> 0);
+  const parsed = parseIpv4CidrRange(cidr, { minPrefix: 1, maxPrefix: 32 });
+  if (!parsed) return null;
   return {
-    cidr: trimmed,
-    network: (ipNum & mask) >>> 0,
-    mask,
+    cidr: cidr.trim(),
+    network: parsed.network,
+    mask: parsed.mask,
   };
 }
 
@@ -106,17 +84,6 @@ export function isIpv4InCidr(ip: string, entry: Ipv4CidrEntry): boolean {
   const num = ipv4ToUint32(ip);
   if (num === null) return false;
   return ((num & entry.mask) >>> 0) === entry.network;
-}
-
-export function isForbiddenForwardIpv4(raw: string, options?: { allowLoopbackForTest?: boolean }): boolean {
-  const octets = parseStrictIpv4Octets(raw);
-  if (!octets) return true;
-  const [a, b] = octets;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 127) return !options?.allowLoopbackForTest; // 127.0.0.0/8
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
-  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + 255.255.255.255 broadcast
-  return false;
 }
 
 export function extractHostFromUrlLike(raw?: string | null): string | null {

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { assessmentPaperSelect } from '../assessment/assessment-paper-snapshot';
-import type { ProvisionJobRecord, ProvisionJobTopologySnapshot } from '../admin/admin.repository';
+import type { ProvisionJobRecord, ProvisionJobTopologySnapshot } from '../admin/admin-record.types';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, readFailedCreateCleanupProof } from '../admin/failed-create-cleanup-evidence';
 import { PlatformAccessService } from '../authorization/platform-access.service';
 import { isPlatformAdmin } from '../authorization/platform-access';

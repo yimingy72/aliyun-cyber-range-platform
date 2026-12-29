@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { SystemCloudAccountContext } from './system-config.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery, readSafeAliyunRequestId } from './aliyun-rpc-client';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
 import { OpenStackRequestError } from './openstack-client';
 import {
@@ -220,15 +220,15 @@ export class RangeNodeResetCloudClient {
     if(account.provider!=='alibaba_cloud'||!account.accountUidResolved) throw new Error('RESET_ACCOUNT_UNVERIFIED');
     const sts=action==='GetCallerIdentity';
     const secrets=[account.accessKeyId,account.accessKeySecret,parameters.Password].filter(Boolean);
-    const query=signAliyunRpcQuery({Action:action,AccessKeyId:account.accessKeyId,Format:'JSON',RegionId:account.defaultRegion,
-      SignatureMethod:'HMAC-SHA1',SignatureNonce:randomUUID(),SignatureVersion:'1.0',Timestamp:new Date().toISOString().replace(/\.\d{3}Z$/,'Z'),
-      Version:sts?'2015-04-01':'2014-05-26',...parameters},account.accessKeySecret);
+    const query=buildAliyunSignedRpcQuery({
+      action, service: sts ? 'sts' : 'ecs', accessKeyId: account.accessKeyId,
+      accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, parameters,
+    });
     let response: Response,body: ResetCloudRow;
     try { response=await fetch(`https://${sts?'sts.aliyuncs.com':`ecs.${account.defaultRegion}.aliyuncs.com`}/?${query}`,{signal:AbortSignal.timeout(30_000)}); }
     catch { throw new NodeResetCloudError(action,'REQUEST_UNVERIFIED',null,false); }
     try { body=await response.json(); } catch { throw new NodeResetCloudError(action,'RESPONSE_UNVERIFIED',null,false); }
-    const requestId=typeof body?.RequestId==='string'&&/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(body.RequestId)
-      && !secrets.some(secret=>body.RequestId.includes(secret)) ? body.RequestId : null;
+    const requestId=readSafeAliyunRequestId(body?.RequestId,secrets) ?? null;
     const errorCode=body&&typeof body==='object'&&!Array.isArray(body)?sanitizeAliyunErrorCode(body.Code,secrets):null;
     if(!body||typeof body!=='object'||Array.isArray(body)||!response.ok||body.Code&&body.Code!=='Success'||!requestId) {
       throw new NodeResetCloudError(action,errorCode??'RESPONSE_UNVERIFIED',requestId,

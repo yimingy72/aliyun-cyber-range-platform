@@ -8,7 +8,6 @@ import { PlatformAccessService, workspaceOperatorGrants } from '../authorization
 import { hasPermission } from '../authorization/platform-access';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
-import { PrismaAdminRepository } from '../database/prisma-admin.repository';
 import { OperationControlService, readOperationRequestMetadata } from '../operations/operation-control.service';
 import { enqueueTeachingInstanceDestroy } from '../teaching/teaching-instance-destroy';
 import { learnerRangeInstanceWhere, lockLearnerAttemptScope, resolveLearnerInstanceTarget } from '../teaching/learner-instance-scope';
@@ -18,12 +17,12 @@ import { instanceListSource } from './instance-list-source';
 import { workspaceInstanceOperationScope } from './instance-list-owner';
 import { powerHash } from './instance-power-types';
 import { patrolResourceIdentities, readPatrolInventories } from './resource-patrol-inventory';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
 
 const readPermissions = ['range.orchestration.read', 'range.orchestration.read_all'] as const;
 type Action = 'release' | 'node';
 type ClassNodes = { nodes: { key: string; name: string }[]; deadline: Date };
-type TargetWork<T> = (tx: Prisma.TransactionClient, repo: PrismaAdminRepository, row: RangeInstanceRecord, scope: CloudWorkspaceScope, classroom?: ClassNodes) => Promise<T>;
+type TargetWork<T> = (tx: Prisma.TransactionClient, row: RangeInstanceRecord, scope: CloudWorkspaceScope, classroom?: ClassNodes) => Promise<T>;
 
 @Injectable()
 export class WorkspaceRangeOperationsService {
@@ -53,7 +52,7 @@ export class WorkspaceRangeOperationsService {
         await tx.$queryRaw`SELECT id FROM "RangeInstance" WHERE id = ${id} AND "cloudWorkspaceId" = ${scope.cloudWorkspaceId} FOR UPDATE`;
       }
       return runInCloudWorkspace(scope, async () => {
-        const repo = new PrismaAdminRepository(tx as PrismaService), row = await repo.getRangeInstanceById(id);
+        const row = await tx.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
         if (!row || row.instanceMode !== 'range' || !row.ownerUserId || row.cloudWorkspaceId !== scope.cloudWorkspaceId || row.cloudProvider !== scope.provider)
           throw new NotFoundException('未找到获权的编排实例。');
         const source = instanceListSource(row);
@@ -76,13 +75,13 @@ export class WorkspaceRangeOperationsService {
             throw new ConflictException('编排与原班级、题面或作答的关联已变化。');
           classroom = { nodes: deployedTeachingNodes(source.nodes, row.runtimeTopologyGraph, row.resourceSummary), deadline: eligibility.deadline };
         }
-        return work(tx, repo, row, scope, classroom);
+        return work(tx, row, scope, classroom);
       });
   }
 
   private nodeTarget(request: AuthenticatedPlatformRequest, id: string) {
     const scope = this.scope(request, 'node');
-    const resolveWorkspaceNode: WorkspaceNodeResolver = (tx, nodeId, lock) => this.inTransaction(tx, request, scope, id, 'node', lock, async (_tx, _repo, row, space, classroom) => {
+    const resolveWorkspaceNode: WorkspaceNodeResolver = (tx, nodeId, lock) => this.inTransaction(tx, request, scope, id, 'node', lock, async (_tx, row, space, classroom) => {
       const config = row.resourceSummary?.executionContext, hosts = row.resourceSummary?.hostIds;
       const deadline = Math.min(row.expiresAt?.valueOf() ?? Infinity, classroom?.deadline.valueOf() ?? Infinity);
       if (!config || !hosts || row.resourceSummary?.mode !== 'opentofu' || !Number.isFinite(deadline) || deadline <= Date.now() || !space.accountUid
@@ -132,17 +131,19 @@ export class WorkspaceRangeOperationsService {
     });
   }
 
-  private async evidence(tx: Prisma.TransactionClient, repo: PrismaAdminRepository, row: RangeInstanceRecord, scope: CloudWorkspaceScope) {
+  private async evidence(tx: Prisma.TransactionClient, row: RangeInstanceRecord, scope: CloudWorkspaceScope) {
     const context = row.resourceSummary?.executionContext, source = instanceListSource(row);
     if (!context || !scope.accountUid || row.resourceSummary?.mode !== 'opentofu' || context.cloudAccountUid !== scope.accountUid ||
       !['running', 'destroy_failed'].includes(row.status) || row.powerControl?.phase) throw new ConflictException('当前编排状态或冻结来源不支持委派回收。');
     const account = await tx.cloudAccountContext.findFirst({ where: { id: context.cloudAccountContextId, cloudWorkspaceId: scope.cloudWorkspaceId,
       provider: scope.provider, accountUid: scope.accountUid, regionId: context.regionId, status: 'ready' }, select: { id: true } });
-    const jobs = await repo.listProvisionJobs(row.id);
+    const jobs = await tx.provisionJob.findMany({ where: { rangeInstanceId: row.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
     if (!account || jobs.some(job => job.status === 'pending' || job.status === 'running') || await tx.idempotentOperation.count({ where: {
       cloudWorkspaceId: scope.cloudWorkspaceId, status: 'accepted', toolName: { in: teachingRangeNodePowerTools }, result: { path: ['instanceId'], equals: row.id },
     } })) throw new ConflictException('原账号不可用或编排还有进行中的作业。');
-    const inventories = await readPatrolInventories(repo, [row], jobs, { provider: scope.provider, accountUid: scope.accountUid, cloudWorkspaceId: scope.cloudWorkspaceId });
+    const inventories = await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => tx.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, [row], jobs, { provider: scope.provider, accountUid: scope.accountUid, cloudWorkspaceId: scope.cloudWorkspaceId });
     const proof = inventories.find(entry => entry.context.cloudAccountContextId === account.id && entry.context.regionId === context.regionId && entry.context.zoneId === context.zoneId);
     const resources = patrolResourceIdentities(row.resourceSummary).map(item => `${item.type}:${item.id}`).sort();
     const hostCount = resources.filter(key => key.startsWith('ecs:')).length;
@@ -156,9 +157,9 @@ export class WorkspaceRangeOperationsService {
     await this.withTarget(request, id, false, async () => undefined);
     return this.operations.executeConfirmed({ context: request.authContext, metadata: readOperationRequestMetadata(request),
       toolName: 'range_instance_delegated_release', targetType: 'range_instance', targetId: id, arguments: { rangeInstanceId: id },
-      resolveConfirmation: () => this.withTarget(request, id, false, (tx, repo, row, scope) => this.evidence(tx, repo, row, scope)),
-      execute: snapshot => this.withTarget(request, id, true, async (tx, repo, row, scope) => {
-        const current = await this.evidence(tx, repo, row, scope);
+      resolveConfirmation: () => this.withTarget(request, id, false, (tx, row, scope) => this.evidence(tx, row, scope)),
+      execute: snapshot => this.withTarget(request, id, true, async (tx, row, scope) => {
+        const current = await this.evidence(tx, row, scope);
         if (current.targetSnapshot.digest !== snapshot?.digest) throw new ConflictException('编排或原始来源已变化，请重新核对。');
         const job = await enqueueTeachingInstanceDestroy(tx, { id, cloudWorkspaceId: scope.cloudWorkspaceId, singleInstanceBatchId: null }, request.adminUser.id);
         await recordPlatformAudit(tx, request, 'range_instance_delegated_release', id, { jobId: job.id, ownerUserId: row.ownerUserId }, 'range_instance');

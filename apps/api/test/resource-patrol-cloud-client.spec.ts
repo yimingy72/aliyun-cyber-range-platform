@@ -167,26 +167,13 @@ describe('resource patrol bounded cloud reads',()=>{
     global.fetch=jest.fn(async()=>response({RequestId:'acl-page',TotalCount:count,NetworkAcls:{NetworkAcl:[]}}));
     await expect((new ResourcePatrolCloudClient() as any).aliList(account,'network_acl',{})).rejects.toThrow('PAGINATION');
   });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('requires a valid RequestId before returning a %s deletion receipt',async provider=>{
+  it('requires a valid RequestId before returning an alibaba_cloud deletion receipt',async()=>{
     for(const id of [undefined,null,123,'','bad\nvalue',account.accessKeyId]) {
-      global.fetch=jest.fn(async()=>response(provider==='tencent_cloud'?{Response:{RequestId:id}}:{RequestId:id}));
-      await expect(new ResourcePatrolCloudClient().mutate({...account,provider},provider==='tencent_cloud'?'cvm':'ecs',provider==='tencent_cloud'?'TerminateInstances':'DeleteInstances',{})).rejects.toThrow();
+      global.fetch=jest.fn(async()=>response({RequestId:id}));
+      await expect(new ResourcePatrolCloudClient().mutate({...account,provider:'alibaba_cloud'},'ecs','DeleteInstances',{})).rejects.toThrow();
     }
-    global.fetch=jest.fn(async()=>response(provider==='tencent_cloud'?{Response:{RequestId:'safe-request'}}:{RequestId:'safe-request'}));
-    await expect(new ResourcePatrolCloudClient().mutate({...account,provider},provider==='tencent_cloud'?'cvm':'ecs',provider==='tencent_cloud'?'TerminateInstances':'DeleteInstances',{})).resolves.toEqual({requestId:'safe-request'});
-  });
-  it('queries Tencent SNAT by its documented gateway parameter and preserves the composite inventory ID',async()=>{
-    const calls:any[]=[];
-    global.fetch=jest.fn(async(_url:any,options:any)=>{
-      const action=options.headers['X-TC-Action'],body=JSON.parse(options.body);calls.push({action,body});
-      if(action==='DescribeNatGatewaySourceIpTranslationNatRules') return response({Response:{RequestId:'snat',TotalCount:1,
-        SourceIpTranslationNatRuleSet:[{NatGatewayId:'nat-original',VpcId:'vpc-original',ResourceId:'subnet-original',ResourceType:'SUBNET'}]}});
-      return response({Response:{RequestId:'dnat',TotalCount:0,NatGatewayDestinationIpPortTranslationNatRuleSet:[]}});
-    });
-    const result=await (new ResourcePatrolCloudClient() as any).natRules({...account,provider:'tencent_cloud',defaultRegion:'ap-nanjing'},
-      {id:'nat-original',parentId:'vpc-original',raw:{}});
-    expect(result).toEqual([expect.objectContaining({type:'snat_entry',id:'nat-original#subnet-original',parentId:'nat-original'})]);
-    expect(calls.find(call=>call.action==='DescribeNatGatewaySourceIpTranslationNatRules').body).toMatchObject({NatGatewayId:'nat-original'});
+    global.fetch=jest.fn(async()=>response({RequestId:'safe-request'}));
+    await expect(new ResourcePatrolCloudClient().mutate({...account,provider:'alibaba_cloud'},'ecs','DeleteInstances',{})).resolves.toEqual({requestId:'safe-request'});
   });
   it('does not mistake an exact known disk for absence when its usage type changes',async()=>{
     global.fetch=jest.fn(async()=>response({TotalCount:1,RequestId:'disk',Disks:{Disk:[{DiskId:'d-original',Type:'data'}]}}));

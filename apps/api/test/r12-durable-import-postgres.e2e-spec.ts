@@ -1,5 +1,4 @@
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
@@ -172,7 +171,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
     module = await Test.createTestingModule({ controllers: [TeachingDurableImportsController, TeachingImportCredentialRecoveryController], providers: [AdminAuthGuard, OidcPrincipalResolver, TeachingClassService, TeachingLearnerAccountsService, TeachingLearnerLifecycleService,
       TeachingImportPreviewService, TeachingDurableImportsService, TeachingImportsWorkerService, TeachingLegacyImportReconciliationService, TeachingImportCredentialRecoveryService,
       { provide: OidcJwtVerifier, useValue: { verifyAccessToken: async (token: string) => ({ issuer: issuer(), subject: id(`subject-${token.split('.')[0]}`), authorizedParty: 'cyber-range' }) } },
-      { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
       { provide: PrismaService, useValue: db }, { provide: PlatformAccessService, useValue: access },
       { provide: KeycloakAccountProvisioner, useValue: directory },
       { provide: KeycloakIdentityService, useValue: { confirmActive: async (subject: string) => {
@@ -1208,7 +1206,6 @@ const databaseUrl = process.env.R12_TEST_DATABASE_URL;
         if (subject.endsWith('subject-inactive')) throw new UnauthorizedException('会话失效');
         return { username: subject };
       } } },
-      { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
     ] }).compile();
     app = module.createNestApplication(); configureApp(app); await app.init();
   });

@@ -1,8 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { imageRpc, cloudItems, cloudTags } from './aliyun-image-rpc';
-import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
-import { requestTencentCloud } from './tencent-cloud-client';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
 
 export const OPENSTACK_DNS_UNSUPPORTED_CODE = 'DNS_OPENSTACK_AGENT_UNSUPPORTED';
@@ -32,13 +30,6 @@ export class DnsGuestCommandClient {
     if (!source || source.provider !== account.provider || source.cloudAccountContextId !== account.cloudAccountContextId
       || source.cloudAccountUid !== account.accountUid || source.regionId !== account.defaultRegion || !account.accountUidResolved)
       throw new Error('DNS_FROZEN_ACCOUNT_MISMATCH');
-    if (account.provider === 'tencent_cloud') {
-      if (!/^ins-[a-z0-9]+$/.test(id)) throw new Error('DNS_INSTANCE_ID_INVALID');
-      const rows = await describeTencentInstances(account, { instanceIds: [id] });
-      if (rows.length !== 1 || rows[0].instanceId !== id || rows[0].status !== 'Running') throw new Error('DNS_INSTANCE_NOT_RUNNING');
-      assertTencentOwnedInstance(instance, account, rows[0], nodeId);
-      return;
-    }
     if (account.provider !== 'alibaba_cloud' || !/^i-[a-z0-9]+$/.test(id)) throw new Error('DNS_INSTANCE_ID_INVALID');
     const response = await this.ali(account, 'DescribeInstances', { InstanceIds: JSON.stringify([id]), PageSize: '100', PageNumber: '1' });
     receipt(response.RequestId);
@@ -58,14 +49,6 @@ export class DnsGuestCommandClient {
     }
     const encoded = Buffer.from(script, 'utf8').toString('base64');
     if (encoded.length > 64 * 1024) throw new Error('DNS_COMMAND_TOO_LARGE');
-    if (account.provider === 'tencent_cloud') {
-      const result = await this.tencent(account, 'RunCommand', { InstanceIds: [id], Content: encoded,
-        CommandType: 'POWERSHELL', CommandName: `dns-check-${nonce.slice(0, 24)}`, Timeout: 60,
-        SaveCommand: false, EnableParameter: false });
-      const invocationId = receipt(result.InvocationId);
-      if (!/^inv-[a-z0-9]+$/.test(invocationId)) throw new Error('DNS_CLOUD_RECEIPT_INVALID');
-      return { invocationId, requestId: receipt(result.RequestId) };
-    }
     const result = await this.ali(account, 'RunCommand', { 'InstanceId.1': id, CommandContent: encoded,
       Type: 'RunPowerShellScript', Name: `dns-check-${nonce.slice(0, 24)}`, Timeout: '60', KeepCommand: 'false',
       ContentEncoding: 'Base64', RepeatMode: 'Once', EnableParameter: 'false' });
@@ -77,21 +60,6 @@ export class DnsGuestCommandClient {
       throwOpenStackDnsUnsupported();
     }
     receipt(invocationId);
-    if (account.provider === 'tencent_cloud') {
-      const result = await this.tencent(account, 'DescribeInvocationTasks', { Filters: [{ Name: 'invocation-id', Values: [invocationId] }],
-        Offset: 0, Limit: 100, HideOutput: false });
-      const requestId = receipt(result.RequestId);
-      const rows = result.InvocationTaskSet;
-      if (!Array.isArray(rows) || result.TotalCount !== rows.length || rows.length > 1 || result.NextToken)
-        throw new Error('DNS_COMMAND_RESULT_INCOMPLETE');
-      if (!rows.length && result.TotalCount === 0) return { status: 'pending', requestId };
-      const row = rows[0];
-      if (row.InstanceId !== id || row.InvocationId !== invocationId) throw new Error('DNS_COMMAND_RESULT_MISMATCH');
-      if (['PENDING', 'DELIVERING', 'DELIVER_DELAYED', 'RUNNING'].includes(row.TaskStatus)) return { status: 'pending', requestId };
-      const output = row.TaskResult;
-      if (!output || typeof output !== 'object' || output.Dropped !== 0 || output.OutputUrl) throw new Error('DNS_COMMAND_RESULT_INCOMPLETE');
-      return { status: row.TaskStatus === 'SUCCESS' ? 'success' : 'failed', requestId, output: this.decode(output.Output), exitCode: output.ExitCode };
-    }
     const result = await this.ali(account, 'DescribeInvocationResults', { InvokeId: invocationId, 'InstanceId.1': id,
       ContentEncoding: 'Base64', PageSize: '1', PageNumber: '1' });
     const requestId = receipt(result.RequestId), page = result.Invocation;
@@ -116,9 +84,5 @@ export class DnsGuestCommandClient {
   private ali(account: SystemCloudAccountContext, action: string, parameters: Record<string, string>) {
     return imageRpc<Record<string, any>>({ provider: account.provider, accessKeyId: account.accessKeyId,
       accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion }, action, parameters);
-  }
-  private tencent(account: SystemCloudAccountContext, action: string, parameters: Record<string, unknown>) {
-    return requestTencentCloud<Record<string, any>>({ service: 'tat', action, version: '2020-10-28', regionId: account.defaultRegion,
-      accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, parameters });
   }
 }

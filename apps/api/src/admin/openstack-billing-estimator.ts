@@ -6,7 +6,7 @@ import type {
   BillingSourceInstance,
   BillingSourceJob,
   CreateBillingLineItemInput,
-} from './admin.repository';
+} from './admin-record.types';
 import { BillingDecimal, billingAmountFields } from './billing-amount';
 import { billingExpenseScope } from './billing-expense-scope';
 

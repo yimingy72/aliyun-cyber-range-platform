@@ -104,8 +104,8 @@ isolated('Cloud workspace HTTP selection and authorization (isolated PostgreSQL)
   });
 
   it('makes the legacy history read-only while allowing explicit registry selection', async () => {
-    await request(app.getHttpServer()).get('/admin/users').set('authorization', authorization('manager')).set('x-cloud-workspace-id', 'legacy-unbound').expect(200);
-    await request(app.getHttpServer()).post('/admin/users').set('authorization', authorization('manager')).set('x-cloud-workspace-id', 'legacy-unbound').send({ username: 'new-user', password: 'synthetic-password', role: 'user' }).expect(403);
+    await request(app.getHttpServer()).get('/admin/scenarios?view=platform').set('authorization', authorization('manager')).set('x-cloud-workspace-id', 'legacy-unbound').expect(200);
+    await request(app.getHttpServer()).post('/admin/scenarios').set('authorization', authorization('manager')).set('x-cloud-workspace-id', 'legacy-unbound').send({ name: 'readonly-blocked' }).expect(403);
     await request(app.getHttpServer()).post('/admin/cloud-workspaces/space-a/switch').set('authorization', authorization('manager')).set('x-cloud-workspace-id', 'legacy-unbound').send({}).expect(201);
   });
   it('restricts binding deletion to managers and preserves business history', async () => {

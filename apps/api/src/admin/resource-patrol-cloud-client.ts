@@ -3,9 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { SystemCloudAccountContext } from './system-config.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
-import { requestTencentCloud } from './tencent-cloud-client';
-import { describeTencentResourceInventory, type TencentResourceKind } from './tencent-cloud-resources';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import type { PatrolResourceType, ResourceIdentity } from './resource-alert-types';
 import { AliyunVpcReadPacingService, VpcReadBudgetTimeout, vpcReadGap } from './aliyun-vpc-read-pacing.service';
 import { OpenStackRequestError } from './openstack-client';
@@ -66,16 +64,13 @@ export class ResourcePatrolCloudClient {
     ];
     return [...new Map(rows.map(row => [`${row.type}:${row.id}`,row])).values()];
   }
-  async mutate(account: SystemCloudAccountContext,service: 'ecs'|'cvm'|'vpc',action: string,parameters: Record<string,unknown>) {
-    const allowed=new Set(['DeleteInstances','TerminateInstances','DetachNetworkInterface','DeleteNetworkInterface','UnassociateEipAddress',
-      'ReleaseEipAddress','DisassociateAddress','ReleaseAddresses','DeleteNatGateway','DeleteSecurityGroup','DeleteNetworkAcl',
-      'UnassociateNetworkAcl','DisassociateNetworkAclSubnets','DeleteVSwitch','DeleteSubnet','DeleteVpc','DeleteRouteTable',
-      'DeleteSnatEntry','DeleteForwardEntry','DeleteNatGatewaySourceIpTranslationNatRule','DeleteNatGatewayDestinationIpPortTranslationNatRule']);
+  async mutate(account: SystemCloudAccountContext,service: 'ecs'|'vpc',action: string,parameters: Record<string,unknown>) {
+    const allowed=new Set(['DeleteInstances','DetachNetworkInterface','DeleteNetworkInterface','UnassociateEipAddress',
+      'ReleaseEipAddress','DeleteNatGateway','DeleteSecurityGroup','DeleteNetworkAcl',
+      'UnassociateNetworkAcl','DeleteVSwitch','DeleteVpc','DeleteRouteTable',
+      'DeleteSnatEntry','DeleteForwardEntry']);
     if (!allowed.has(action)) throw new Error('UNSUPPORTED_RECLAIM_ACTION');
-    const result=account.provider==='tencent_cloud'
-      ? await requestTencentCloud<Record<string,unknown>>({service,version:'2017-03-12',action,regionId:account.defaultRegion,
-        accessKeyId:account.accessKeyId,accessKeySecret:account.accessKeySecret,parameters})
-      : await this.rpc(account,service,action,Object.fromEntries(Object.entries(parameters).map(([key,value])=>[key,String(value)])));
+    const result=await this.rpc(account,service,action,Object.fromEntries(Object.entries(parameters).map(([key,value])=>[key,String(value)])));
     if (!validRequestId(result.RequestId,account)) throw new Error('UNKNOWN_RECLAIM_RESPONSE');
     return {requestId:result.RequestId};
   }
@@ -215,7 +210,6 @@ export class ResourcePatrolCloudClient {
       }
       return result;
     }
-    if (account.provider==='tencent_cloud') return (await describeTencentResourceInventory(account,'disk',{instanceId})).map(row=>this.tencent('disk',row));
     return this.aliList(account,'disk',{InstanceId:instanceId},true);
   }
   async attachedInterfaces(account:SystemCloudAccountContext,instanceId:string) {
@@ -246,9 +240,7 @@ export class ResourcePatrolCloudClient {
           };
         });
     }
-    const rows=account.provider==='tencent_cloud'
-      ? (await describeTencentResourceInventory(account,'eni',{instanceId})).map(row=>this.tencent('eni',row))
-      : await this.aliList(account,'eni',{InstanceId:instanceId});
+    const rows=await this.aliList(account,'eni',{InstanceId:instanceId});
     if(rows.some(row=>row.attachedInstanceId!==instanceId)) throw new Error('UNREQUESTED_INTERFACE_ATTACHMENT');
     return rows;
   }
@@ -257,10 +249,7 @@ export class ResourcePatrolCloudClient {
       await verifyOpenStackAccountIdentity(account, account.defaultRegion, 'CLOUD_ACCOUNT_IDENTITY_MISMATCH');
       return;
     }
-    const payload = account.provider === 'tencent_cloud'
-      ? await requestTencentCloud<Record<string, unknown>>({ service: 'sts', version: '2018-08-13', action: 'GetCallerIdentity',
-        regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret })
-      : await this.rpc(account, 'sts', 'GetCallerIdentity', {});
+    const payload = await this.rpc(account, 'sts', 'GetCallerIdentity', {});
     if (typeof payload.AccountId !== 'string' && typeof payload.AccountId !== 'number'
       || String(payload.AccountId) !== account.accountUid) throw new Error('CLOUD_ACCOUNT_IDENTITY_MISMATCH');
   }
@@ -307,42 +296,23 @@ export class ResourcePatrolCloudClient {
     const presentParents = [...new Map(known.filter(resource => resource.type === 'vpc' && presentKnownVpcs.has(resource.id)).map(row=>[row.id,row])).values()];
     for (const parent of presentParents) {
       for (const type of ['ecs','vswitch','eni','nat_gateway'] as PatrolResourceType[]) {
-        if (account.provider === 'tencent_cloud') remember((await describeTencentResourceInventory(account,
-          (type === 'nat_gateway' ? 'nat' : type) as TencentResourceKind, { vpcId: parent.id })).map(row => this.tencent(type, row)));
-        else remember(await this.aliList(account, type, { VpcId: parent.id }));
+        remember(await this.aliList(account, type, { VpcId: parent.id }));
       }
-      if (account.provider === 'alibaba_cloud') remember(await this.aliList(account, 'security_group', { VpcId: parent.id }));
+      remember(await this.aliList(account, 'security_group', { VpcId: parent.id }));
     }
-    if (account.provider === 'tencent_cloud') {
-      for (const parent of presentParents) {
-        remember((await describeTencentResourceInventory(account, 'network_acl', { vpcId: parent.id })).map(row => this.tencent('network_acl', row)));
-      }
-      for (const resource of [...known,...candidateIds].filter(resource => resource.type === 'route_table')) {
-        const payload = await requestTencentCloud<Record<string,unknown>>({ service:'vpc',version:'2017-03-12',action:'DescribeRouteTables',
-          regionId:account.defaultRegion,accessKeyId:account.accessKeyId,accessKeySecret:account.accessKeySecret,
-          parameters:{RouteTableIds:[resource.id],Offset:'0',Limit:'100'} });
-        if (!Array.isArray(payload.RouteTableSet) || payload.TotalCount !== payload.RouteTableSet.length || !payload.RequestId
-          || payload.RouteTableSet.length > 1) throw new Error('INCOMPLETE_ROUTE_TABLE_LOOKUP');
-        for (const row of payload.RouteTableSet as Record<string,unknown>[]) {
-          if (row.RouteTableId !== resource.id || typeof row.VpcId !== 'string') throw new Error('UNREQUESTED_ROUTE_TABLE');
-          remember([{ type:'route_table',id:resource.id,parentId:row.VpcId,tags:{},attachedInstanceId:null,systemDisk:false,raw:row }]);
-        }
-      }
-    } else {
-      for (const parent of presentParents) {
-        remember(await this.aliList(account, 'network_acl', { VpcId: parent.id }));
-      }
-      // Complete parent inventories already identify present ACLs. Missing entries still need
-      // their exact-ID reads; an empty parent query must never prove a resource was deleted.
-      remember(await this.list(account, 'network_acl', [...known,...candidateIds]
-        .filter(row=>row.type==='network_acl'&&!inventory.has(`network_acl:${row.id}`)).map(row=>row.id)));
-      for (const resource of [...known,...candidateIds].filter(resource => resource.type === 'route_table')) {
-        const rows = await this.pages(account, 'vpc', 'DescribeRouteTableList', { RouteTableId: resource.id }, ['RouterTableList','RouterTableListType']);
-        for (const row of rows) {
-          if (row.RouteTableId !== resource.id) throw new Error('UNREQUESTED_ROUTE_TABLE');
-          remember([{ type: 'route_table', id: resource.id, tags: {}, parentId: typeof row.VpcId === 'string' ? row.VpcId : null,
-            attachedInstanceId: null, systemDisk: false, raw: row }]);
-        }
+    for (const parent of presentParents) {
+      remember(await this.aliList(account, 'network_acl', { VpcId: parent.id }));
+    }
+    // Complete parent inventories already identify present ACLs. Missing entries still need
+    // their exact-ID reads; an empty parent query must never prove a resource was deleted.
+    remember(await this.list(account, 'network_acl', [...known,...candidateIds]
+      .filter(row=>row.type==='network_acl'&&!inventory.has(`network_acl:${row.id}`)).map(row=>row.id)));
+    for (const resource of [...known,...candidateIds].filter(resource => resource.type === 'route_table')) {
+      const rows = await this.pages(account, 'vpc', 'DescribeRouteTableList', { RouteTableId: resource.id }, ['RouterTableList','RouterTableListType']);
+      for (const row of rows) {
+        if (row.RouteTableId !== resource.id) throw new Error('UNREQUESTED_ROUTE_TABLE');
+        remember([{ type: 'route_table', id: resource.id, tags: {}, parentId: typeof row.VpcId === 'string' ? row.VpcId : null,
+          attachedInstanceId: null, systemDisk: false, raw: row }]);
       }
     }
     return [...inventory.values()];
@@ -974,13 +944,6 @@ export class ResourcePatrolCloudClient {
 
   private async list(account: SystemCloudAccountContext, type: PatrolResourceType, ids?: string[]) {
     if (ids && !ids.length) return [];
-    if (account.provider === 'tencent_cloud') {
-      const kind = (type === 'nat_gateway' ? 'nat' : type) as TencentResourceKind;
-      const rows = ids ? await describeTencentResourceInventory(account,kind,{ids})
-        : [...await describeTencentResourceInventory(account,kind,{tags:{CreatedBy:'cyber-range-platform'}}),
-          ...await describeTencentResourceInventory(account,kind,{tags:{PlatformManaged:'true'}})];
-      return rows.filter(row => ids || type !== 'disk' || row.diskUsage === 'SYSTEM_DISK').map(row => this.tencent(type, row));
-    }
     if (!ids) return [...await this.aliList(account,type,{'Tag.1.Key':'CreatedBy','Tag.1.Value':'cyber-range-platform'}),
       ...await this.aliList(account,type,{'Tag.1.Key':'PlatformManaged','Tag.1.Value':'true'})];
     const config = alibaba[type as keyof typeof alibaba];
@@ -1001,11 +964,6 @@ export class ResourcePatrolCloudClient {
       rows.push(...found);
     }
     return rows;
-  }
-
-  private tencent(type: PatrolResourceType, row: any): PatrolCloudResource {
-    return { type, id: row.id, tags: row.tags, parentId: row.vpcId, attachedInstanceId: row.instanceId,
-      isPrimary:row.primary===true,systemDisk: row.diskUsage === 'SYSTEM_DISK', raw: row };
   }
 
   private async aliList(account: SystemCloudAccountContext, type: PatrolResourceType, parameters: Record<string, string>, exactIds = false) {
@@ -1062,33 +1020,6 @@ export class ResourcePatrolCloudClient {
 
   private async natRules(account: SystemCloudAccountContext, parent: PatrolCloudResource): Promise<PatrolCloudResource[]> {
     const result: PatrolCloudResource[] = [];
-    if (account.provider === 'tencent_cloud') {
-      for (const [type, action, setKey] of [
-        ['dnat_entry','DescribeNatGatewayDestinationIpPortTranslationNatRules','NatGatewayDestinationIpPortTranslationNatRuleSet'],
-        ['snat_entry','DescribeNatGatewaySourceIpTranslationNatRules','SourceIpTranslationNatRuleSet'],
-      ] as const) {
-        let total: number | null = null;
-        const seen = new Set<string>();
-        for (let offset = 0; offset < 10000; offset += 100) {
-          const payload = await requestTencentCloud<Record<string,unknown>>({ service: 'vpc', version: '2017-03-12', action,
-            regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret,
-            parameters: { ...(type === 'snat_entry' ? { NatGatewayId: parent.id } : { NatGatewayIds: [parent.id] }), Offset: offset, Limit: 100 } });
-          if (!Array.isArray(payload[setKey]) || !Number.isSafeInteger(payload.TotalCount) || !payload.RequestId
-            || total !== null && payload.TotalCount !== total) throw new Error('INCOMPLETE_RULE_PAGINATION');
-          total = Number(payload.TotalCount);
-          for (const row of payload[setKey] as Record<string,unknown>[]) {
-            if (row.NatGatewayId !== parent.id || row.VpcId !== parent.parentId) throw new Error('UNREQUESTED_RULE_PARENT');
-            const id = type === 'snat_entry' ? `${parent.id}#${row.ResourceId}`
-              : `${String(row.IpProtocol).toUpperCase()}://${row.VpcId}:${parent.id}@${row.PublicIpAddress}:${row.PublicPort}`;
-            if (seen.has(id)) throw new Error('DUPLICATED_RULE');
-            seen.add(id); result.push({ type, id, tags: {}, parentId: parent.id, attachedInstanceId: null, systemDisk: false, raw: row });
-          }
-          if (seen.size === total) break;
-          if (seen.size > total || !(payload[setKey] as unknown[]).length || offset >= 9900) throw new Error('INCOMPLETE_RULE_PAGINATION');
-        }
-      }
-      return result;
-    }
     for (const [type, tableContainer, tableSet, tableParameter, action, entriesContainer, entriesSet, idKey] of [
       ['snat_entry','SnatTableIds','SnatTableId','SnatTableId','DescribeSnatTableEntries','SnatTableEntries','SnatTableEntry','SnatEntryId'],
       ['dnat_entry','ForwardTableIds','ForwardTableId','ForwardTableId','DescribeForwardTableEntries','ForwardTableEntries','ForwardTableEntry','ForwardEntryId'],
@@ -1149,10 +1080,14 @@ export class ResourcePatrolCloudClient {
           if(startAt>now)await sleep(startAt-now);
         }
       }
-      const query = signAliyunRpcQuery({ Action: action, AccessKeyId: account.accessKeyId, Format: 'JSON',
-        RegionId: account.defaultRegion, SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0',
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: service === 'sts' ? '2015-04-01' : service === 'ecs' ? '2014-05-26' : '2016-04-28', ...parameters }, account.accessKeySecret);
+      const query = buildAliyunSignedRpcQuery({
+        action,
+        service: service as 'ecs' | 'vpc' | 'sts',
+        accessKeyId: account.accessKeyId,
+        accessKeySecret: account.accessKeySecret,
+        regionId: account.defaultRegion,
+        parameters,
+      });
       const remaining = deadline-Date.now();
       if(remaining<=0)throw lastThrottle??new CloudPatrolReadError(action,429,'PLATFORM_READ_PACING_TIMEOUT',null,undefined,attempt);
       const stats=this.trace.getStore();

@@ -8,9 +8,11 @@ import type { Response as ExpressResponse } from 'express';
 import { BadRequestException, ConflictException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
-import type { BillingLedgerResourceRecord } from '../src/admin/admin.repository';
+import type { BillingLedgerResourceRecord } from '../src/admin/admin-record.types';
 import { BillingController } from '../src/admin/billing.controller';
-import { BillingService } from '../src/admin/billing.service';
+import { BillingLifecycleService } from '../src/admin/billing-lifecycle.service';
+import { loadPlatformBillingProof } from '../src/admin/billing-platform-scope';
+import { BillingService, platformBillingItems } from '../src/admin/billing.service';
 import { BillingSyncService } from '../src/admin/billing-sync.service';
 import { billingDayText } from '../src/admin/billing-window';
 import { BackupBucketDto, SaveCloudAccountContextDto } from '../src/admin/dto/cloud-account-context.dto';
@@ -21,6 +23,7 @@ import {
   OPENSTACK_BILLING_ESTIMATE_LABEL,
   OPENSTACK_BILLING_SOURCE,
   OPENSTACK_PRICING_UNCONFIGURED_LABEL,
+  resolveContainerLeaseQuota,
   type OpenStackPricingVersionRecord,
 } from '../src/admin/openstack-billing-estimator';
 import { OpenStackClient, clearOpenStackTokenCache } from '../src/admin/openstack-client';
@@ -29,8 +32,11 @@ import { sanitizeOpenStackProviderConfig } from '../src/admin/openstack-types';
 import { PlatformBackupService } from '../src/admin/platform-backup.service';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { resolveOpenStackWorkerIntervalMs } from '../src/billing-worker-main';
+import { createBillingLedgerResourceQuery } from '../src/database/admin-queries';
+import { listBillingLineItemsQuery } from '../src/database/admin-transactions.service';
 import {
   ContainerHostBootstrapController,
+  ContainerHostPoolPersistenceService,
   ContainerHostPoolService,
   DockerMtlsClient,
   HostBootstrapTokenService,
@@ -55,7 +61,7 @@ import {
   buildSingleInstanceRootWrapperFiles,
 } from '../src/provisioning/single-instance-root-wrapper-template';
 import { OPENSTACK_TEACHING_BILLING_NOTICE, readTeachingBilling } from '../src/teaching/teaching-billing-query';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const OS_SCOPE = {
@@ -190,11 +196,11 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
 
       // Unconfigured pricing & CSV header order (P2-5)
       await runInCloudWorkspace(OS_SCOPE, async () => {
-        const repo = createMemoryAdminRepository();
+        const { prisma, adminTx } = createPrismaStub();
         const pricingSvc = new OpenStackPricingService({ openStackPricingVersion: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), create: jest.fn() }, platformAuditEvent: { create: jest.fn() } } as any);
         const bss = { listDailyBillingItems: jest.fn() };
-        const syncSvc = new BillingSyncService(repo, bss as any, { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true })) } as any, undefined, pricingSvc);
-        const billingSvc = new BillingService(repo, pricingSvc);
+        const syncSvc = new BillingSyncService(prisma, bss as any, { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true })) } as any, pricingSvc, undefined, adminTx);
+        const billingSvc = new BillingService(prisma, pricingSvc);
 
         expect((await pricingSvc.listPricing()).pricingStatusLabel).toBe(OPENSTACK_PRICING_UNCONFIGURED_LABEL);
         expect(await syncSvc.syncRange({ startAt: '2026-12-01', endAt: '2026-12-02' })).toMatchObject({ billingSource: OPENSTACK_BILLING_SOURCE, pricingStatus: 'unconfigured', importedLineItems: 0 });
@@ -209,14 +215,15 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         // Today sync preserves yesterday's locked historical record (P0-6)
         const today = new Date();
         const yesterdayText = new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10);
-        await repo.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: yesterdayText, lineItems: [{ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'locked', sourceFingerprint: 'fp-l', billingDate: new Date(`${yesterdayText}T00:00:00Z`), billCycle: yesterdayText.slice(0, 7), cloudResourceId: 'srv-old', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'u1', productCode: 'openstack_compute', productDetail: 'Nova', billItem: 'Locked', currency: 'CNY', pretaxAmount: 9.99, rawPayload: { billingSource: 'internal_estimate' } }], anomalies: [] });
+        await adminTx.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: yesterdayText, lineItems: [{ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'locked', sourceFingerprint: 'fp-l', billingDate: new Date(`${yesterdayText}T00:00:00Z`), billCycle: yesterdayText.slice(0, 7), cloudResourceId: 'srv-old', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'u1', productCode: 'openstack_compute', productDetail: 'Nova', billItem: 'Locked', currency: 'CNY', pretaxAmount: 9.99, rawPayload: { billingSource: 'internal_estimate' } }], anomalies: [] });
         const liveSync = new BillingSyncService(
-          repo, {} as any, { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, defaultRegion: 'RegionOne' }) } as any, undefined,
+          prisma, {} as any, { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, defaultRegion: 'RegionOne' }) } as any,
           { listVersionsForWorkspace: jest.fn(async () => [makeVersion({ version: 1, effectiveAt: new Date(today.getTime() - 3 * 86_400_000), containerPricingMode: 'quota', containerCpuHourlyPrice: '2', containerMemoryGbHourlyPrice: '0' })]) } as any,
           { listLeasesForBilling: jest.fn(async () => [{ id: 'l1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostPoolNodeId: null, hostKey: 'h1', leaseKind: 'single_isolated', instanceId: 'ctr-1', ownerUserId: 'u1', deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512, stateHistory: [{ state: 'running', at: new Date(today.getTime() - 2 * 3_600_000).toISOString() }] }, reservedPortIds: [], externalAccess: {}, billingStartAt: new Date(today.getTime() - 2 * 3_600_000), billingEndAt: null, status: 'active', releasedAt: null, createdAt: today, updatedAt: today }]) } as any,
+          adminTx,
         );
         expect((await liveSync.syncRecentDays(2)).importedLineItems).toBeGreaterThanOrEqual(1);
-        const allItems = await repo.listBillingLineItems({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
+        const allItems = await listBillingLineItemsQuery(prisma, { cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
         expect(Number(allItems.find((i) => i.billingDate.toISOString().slice(0, 10) === yesterdayText)!.pretaxAmount)).toBeCloseTo(9.99, 4);
         expect(allItems.some((i) => i.cloudResourceId === 'container:l1')).toBe(true);
       });
@@ -484,6 +491,140 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
       await expect(client.createContainer({ name: 'no-retry', image: 'nginx:alpine', instanceId: 'i1', nodeKey: 'web', ownerId: 'u1', networkName: 'br1' })).rejects.toThrow(/ECONNRESET/);
       expect(creates).toBe(1);
       client.close();
+    });
+  });
+
+  describe('4. Billing finalization, real container ledgers, multi-host quota & fallback context resolution', () => {
+    it('finalizes intra-day partial billing rows once after midnight, then locks historical day against later price changes', async () => {
+      const { prisma, adminTx } = createPrismaStub();
+      const dayText = '2026-12-01';
+      const dayStart = new Date('2026-12-01T00:00:00+08:00');
+      const v1 = makeVersion({ version: 1, effectiveAt: new Date('2026-11-30T00:00:00+08:00'), containerPricingMode: 'quota', containerCpuHourlyPrice: '1.000000', containerMemoryGbHourlyPrice: '0.000000' });
+
+      await runInCloudWorkspace(OS_SCOPE, async () => {
+        const ledger = await createBillingLedgerResourceQuery(prisma, {
+          cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, regionId: 'RegionOne',
+          cloudResourceId: 'ctr-final-1', cloudResourceType: 'container_instance', billingScope: 'user',
+          ownerUserId: 'u1', billingStartAt: dayStart, tagsSnapshot: { ContainerCpuLimit: 1, ContainerMemoryGb: 0 },
+        });
+        const partial = estimateOpenStackLedgerDay({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'batch-partial', billingDate: dayText, ledger, versions: [v1], metadata: { containerCpuLimit: 1, containerMemoryGb: 0 }, asOf: new Date('2026-12-01T06:00:00+08:00') });
+        expect(partial.lineItems[0]!.pretaxAmount).toBe(6);
+        expect((partial.lineItems[0]!.rawPayload as any).finalized).toBe(false);
+
+        await adminTx.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: dayText, lineItems: partial.lineItems, anomalies: [] });
+
+        let activeVersions = [v1];
+        const syncSvc = new BillingSyncService(
+          prisma, {} as any,
+          { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true }) } as any,
+          { listVersionsForWorkspace: async () => activeVersions } as any,
+          undefined,
+          adminTx,
+        );
+        await syncSvc.syncRange({ startAt: dayText, endAt: dayText });
+        const finalized = await listBillingLineItemsQuery(prisma, { startAt: new Date(`${dayText}T00:00:00.000Z`), endAt: new Date(`${dayText}T00:00:00.000Z`), cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
+        expect(finalized[0]!.pretaxAmount).toBe(24);
+        expect((finalized[0]!.rawPayload as any).finalized).toBe(true);
+
+        activeVersions = [makeVersion({ version: 1, effectiveAt: new Date('2026-11-30T00:00:00+08:00'), containerPricingMode: 'quota', containerCpuHourlyPrice: '9.000000', containerMemoryGbHourlyPrice: '0.000000' })];
+        await syncSvc.syncRange({ startAt: dayText, endAt: dayText });
+        const locked = await listBillingLineItemsQuery(prisma, { startAt: new Date(`${dayText}T00:00:00.000Z`), endAt: new Date(`${dayText}T00:00:00.000Z`), cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid });
+        expect(locked[0]!.pretaxAmount).toBe(24);
+      });
+    });
+
+    it('persists real container ledger retained by platformBillingItems and marks OpenStack lifecycle resources issued', async () => {
+      const { prisma, adminTx } = createPrismaStub();
+      const dayText = '2026-12-02';
+      const dayStart = new Date('2026-12-02T00:00:00+08:00');
+      const v1 = makeVersion({ version: 1, effectiveAt: new Date('2026-12-01T00:00:00+08:00'), containerPricingMode: 'quota', containerCpuHourlyPrice: '1.000000', containerMemoryGbHourlyPrice: '0.500000' });
+
+      await runInCloudWorkspace(OS_SCOPE, async () => {
+        const containerPersistence = {
+          listLeasesForBilling: jest.fn(async () => [{
+            id: 'lease-real-1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostPoolNodeId: 'node-1', hostKey: 'single-1',
+            leaseKind: 'single_isolated', instanceId: 'ctr-inst-1', ownerUserId: 'u1', deploymentDetails: { cpuLimit: 2, memoryLimitMb: 2048 },
+            reservedPortIds: [], externalAccess: {}, billingStartAt: dayStart, billingEndAt: null, status: 'active', releasedAt: null, createdAt: dayStart, updatedAt: dayStart,
+          }]),
+        };
+        const syncSvc = new BillingSyncService(
+          prisma, {} as any,
+          { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true }) } as any,
+          { listVersionsForWorkspace: async () => [v1] } as any,
+          containerPersistence as any,
+          adminTx,
+        );
+        expect((await syncSvc.syncRange({ startAt: dayText, endAt: dayText })).importedLineItems).toBe(1);
+        const proof = await loadPlatformBillingProof(prisma);
+        const rawItems = await listBillingLineItemsQuery(prisma, { startAt: new Date(`${dayText}T00:00:00.000Z`), endAt: new Date(`${dayText}T00:00:00.000Z`) });
+        expect(rawItems[0]!.matchedLedgerId).not.toMatch(/^lease:/);
+        const verified = platformBillingItems(rawItems, proof);
+        expect(verified).toHaveLength(1);
+        expect(verified[0]!.pretaxAmount).toBe(72);
+
+        const lifecycle = new BillingLifecycleService(prisma, { units: async () => [], tasks: async () => [], settings: async () => ({ mode: 'resource' }) } as any);
+        const loaded = await lifecycle.load({ startAt: dayText, endAt: dayText });
+        expect(loaded.entries[0]!.pendingResourceCount).toBe(0);
+        expect(loaded.entries[0]!.resources[0]!.state).toBe('issued');
+      });
+    });
+
+    it('sums range_hybrid quotas, isolates multi-host ledgers by lease.id, populates teaching provenance, and resolves fallback sync context', async () => {
+      expect(resolveContainerLeaseQuota({ deployments: [{ nodeKey: 'web', cpuLimit: 2, memoryLimitMb: 2048 }, { nodeKey: 'db', cpuLimit: 4, memoryLimitMb: 4096 }] })).toEqual({ cpuLimit: 6, memoryLimitMb: 6144 });
+
+      const ledgers: any[] = [];
+      const leases: any[] = [];
+      const prismaMock = {
+        cloudWorkspace: { findUnique: jest.fn(async () => ({ accountUid: OS_SCOPE.accountUid, activeCloudAccountContextId: 'ctx-1' })) },
+        cloudAccountContext: { findUnique: jest.fn(async () => ({ regionId: 'RegionTwo' })) },
+        rangeInstance: { findUnique: jest.fn(async ({ where }: any) => where.id === 'inst-teach-ctr-1' ? { id: 'inst-teach-ctr-1', singleInstanceBatchId: 'batch-teach-1', singleInstanceConfig: { regionId: 'RegionEast' }, resourceSummary: null } : null) },
+        provisionJob: { findFirst: jest.fn(async () => ({ id: 'job-create-99' })) },
+        containerHostPoolNode: { findFirst: jest.fn(async () => ({ id: 'node-1' })) },
+        containerHostLease: {
+          create: jest.fn(async ({ data }: any) => { const row = { id: `lease-${leases.length + 1}`, ...data, createdAt: new Date(), updatedAt: new Date() }; leases.push(row); return row; }),
+          findMany: jest.fn(async ({ where }: any) => leases.filter((l) => l.instanceId === where.instanceId && l.status !== 'released')),
+          findFirst: jest.fn(async ({ where }: any) => leases.find((l) => l.instanceId === where.instanceId && l.status !== 'released') ?? null),
+          updateMany: jest.fn(async ({ where, data }: any) => { for (const l of leases) if (l.instanceId === where.instanceId && l.status !== 'released') Object.assign(l, data); return { count: 1 }; }),
+        },
+        billingLedgerResource: {
+          findFirst: jest.fn(async ({ where }: any) => ledgers.find((r) => r.cloudResourceId === where.cloudResourceId) ?? null),
+          create: jest.fn(async ({ data }: any) => { const row = { id: `ledger-${ledgers.length + 1}`, ...data }; ledgers.push(row); return row; }),
+          update: jest.fn(async ({ where, data }: any) => { const found = ledgers.find((r) => r.id === where.id); if (found) Object.assign(found, data); return found; }),
+        },
+      };
+      const persistence = new ContainerHostPoolPersistenceService(prismaMock as any);
+      const l1 = await persistence.recordLease({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-a', leaseKind: 'range_hybrid', instanceId: 'range-multi-1', ownerUserId: 'u1', deploymentDetails: { deployments: [{ nodeKey: 'web1', cpuLimit: 2, memoryLimitMb: 2048 }, { nodeKey: 'web2', cpuLimit: 2, memoryLimitMb: 1024 }] } });
+      const l2 = await persistence.recordLease({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-b', leaseKind: 'range_hybrid', instanceId: 'range-multi-1', ownerUserId: 'u1', deploymentDetails: { deployments: [{ nodeKey: 'db', cpuLimit: 4, memoryLimitMb: 8192 }] } });
+      expect(ledgers[0]).toMatchObject({ cloudResourceId: `container:${l1.id}`, tagsSnapshot: { ContainerCpuLimit: 4, ContainerMemoryGb: 3 } });
+      expect(ledgers[1]).toMatchObject({ cloudResourceId: `container:${l2.id}`, tagsSnapshot: { ContainerCpuLimit: 4, ContainerMemoryGb: 8 } });
+      const releasedAt = new Date('2026-12-02T12:00:00Z');
+      await persistence.updateLeaseStatus(OS_SCOPE.cloudWorkspaceId, 'range-multi-1', 'released', { releasedAt, billingEndAt: releasedAt });
+      expect(ledgers[0].releasedAt).toEqual(releasedAt);
+      const l3 = await persistence.recordLease({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'host-c', leaseKind: 'single_isolated', instanceId: 'range-multi-1', ownerUserId: 'u1', billingStartAt: new Date('2026-12-03T00:00:00Z'), deploymentDetails: { cpuLimit: 2, memoryLimitMb: 2048 } });
+      expect(ledgers[2]).toMatchObject({ cloudResourceId: `container:${l3.id}`, releasedAt: null });
+
+      await persistence.recordLease({ cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'single-1', leaseKind: 'single_isolated', instanceId: 'inst-teach-ctr-1', ownerUserId: 'learner-1', deploymentDetails: { cpuLimit: 2, memoryLimitMb: 1024 } });
+      expect(ledgers[3]).toMatchObject({ regionId: 'RegionEast', rangeInstanceId: 'inst-teach-ctr-1', singleInstanceBatchId: 'batch-teach-1', sourceProvisionJobId: 'job-create-99' });
+
+      // Fallback container ledger resolution in BillingSyncService.syncOpenStackDates
+      const { prisma, adminTx, store } = createPrismaStub();
+      store.rangeInstance.push({ id: 'inst-single-ctr-1', name: 'Single Teaching Ctr', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, cloudProvider: 'openstack', ownerUserId: 'learner-1', instanceMode: 'single', singleInstanceBatchId: 'batch-fallback-1', singleInstanceConfig: { regionId: 'RegionWest' }, templateId: null, status: 'running', expiresAt: null, lastJobId: 'job-create-fallback-1', resourceSummary: null, createdAt: new Date('2026-12-27T01:00:00.000Z'), updatedAt: new Date('2026-12-27T01:00:00.000Z') });
+      store.provisionJob.push({ id: 'job-create-fallback-1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, rangeInstanceId: 'inst-single-ctr-1', jobType: 'create', status: 'succeeded', createdAt: new Date('2026-12-27T01:00:00.000Z'), startedAt: new Date('2026-12-27T01:00:00.000Z'), finishedAt: new Date('2026-12-27T01:01:00.000Z'), retryCount: 0, topologySnapshot: null });
+      const fallbackSync = new BillingSyncService(
+        prisma, {} as any,
+        { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true, defaultRegion: 'RegionDefault2' })) } as any,
+        { listVersionsForWorkspace: jest.fn(async () => [makeVersion({ version: 1, effectiveAt: new Date('2026-01-01T00:00:00.000Z'), containerPricingMode: 'quota', containerCpuHourlyPrice: '0.100000', containerMemoryGbHourlyPrice: '0.050000' })]) } as any,
+        { listLeasesForBilling: jest.fn(async () => [
+          { id: 'lease-fallback-1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'single-1', leaseKind: 'single_isolated', instanceId: 'inst-single-ctr-1', ownerUserId: 'learner-1', status: 'active', billingStartAt: new Date('2026-12-27T01:00:00.000Z'), billingEndAt: null, releasedAt: null, deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 } },
+          { id: 'lease-fallback-unlinked', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostKey: 'single-2', leaseKind: 'single_isolated', instanceId: 'ctr-unlinked-1', ownerUserId: 'user-2', status: 'active', billingStartAt: new Date('2026-12-27T01:00:00.000Z'), billingEndAt: null, releasedAt: null, deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512 } },
+        ]) } as any,
+        adminTx,
+      );
+      await runInCloudWorkspace(OS_SCOPE, () => fallbackSync.syncRange({ startAt: '2026-12-27', endAt: '2026-12-27' }));
+      expect(store.billingLedgerResource).toEqual(expect.arrayContaining([
+        expect.objectContaining({ cloudResourceId: 'container:lease-fallback-1', regionId: 'RegionWest', rangeInstanceId: 'inst-single-ctr-1', singleInstanceBatchId: 'batch-fallback-1', sourceProvisionJobId: 'job-create-fallback-1' }),
+        expect.objectContaining({ cloudResourceId: 'container:lease-fallback-unlinked', regionId: 'RegionDefault2', rangeInstanceId: null, singleInstanceBatchId: null, sourceProvisionJobId: null }),
+      ]));
     });
   });
 });

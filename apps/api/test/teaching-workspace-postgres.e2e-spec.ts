@@ -12,8 +12,6 @@ import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scop
 import { AuthorizationController } from '../src/authorization/authorization.controller';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
 import { PrismaService } from '../src/database/prisma.service';
-import { IdentityImportController } from '../src/identity/identity-import.controller';
-import { IdentityImportService } from '../src/identity/identity-import.service';
 import { KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { TeachingController } from '../src/teaching/teaching.controller';
@@ -31,7 +29,6 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
   let db: PrismaService;
   let access: PlatformAccessService;
   let classes: TeachingClassService;
-  let imports: IdentityImportService;
   let authorization: AuthorizationController;
   let app: INestApplication;
   let prefix: string;
@@ -61,14 +58,14 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     process.env.PLATFORM_AUTH_MODE = 'legacy';
     process.env.OIDC_ISSUER = 'http://isolated-identity.invalid/realms/fixture';
     db = new PrismaService({ datasources: { db: { url: url! } } });
-    const module = await Test.createTestingModule({ controllers: [TeachingController, IdentityImportController, CloudWorkspacesController,
+    const module = await Test.createTestingModule({ controllers: [TeachingController, CloudWorkspacesController,
       PlatformSessionController, AuthorizationController, RangeBoundaryController], providers: [AdminAuthGuard, PlatformAccessService, TeachingClassService,
-      IdentityImportService, CloudWorkspacesService, { provide: PrismaService, useValue: db },
+      CloudWorkspacesService, { provide: PrismaService, useValue: db },
       { provide: KeycloakAccountProvisioner, useValue: directory }, { provide: OperationControlService, useValue: {} },
       { provide: OidcJwtVerifier, useValue: { verifyAccessToken: async (token: string) => ({ issuer: 'fixture', subject: token.split('.')[0], authorizedParty: 'web' }) } },
       { provide: OidcPrincipalResolver, useValue: { resolve: async ({ subject }: { subject: string }) => ({ ...actor(subject.slice(prefix.length + 1)), id: subject }) } },
     ] }).compile();
-    access = module.get(PlatformAccessService); classes = module.get(TeachingClassService); imports = module.get(IdentityImportService);
+    access = module.get(PlatformAccessService); classes = module.get(TeachingClassService);
     authorization = module.get(AuthorizationController);
     await access.ensurePresetRoles();
     app = module.createNestApplication(); await app.init();
@@ -174,7 +171,6 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     await db.workspaceMembership.deleteMany({ where: { userId: id('collaborator'), cloudWorkspaceId: spaceA } });
     await endpoint('collaborator', 'get', `/admin/teaching/classes/${classA}`, spaceA).expect(404);
     await endpoint('collaborator', 'get', '/admin/teaching/classes', spaceA).expect(403);
-    await endpoint('collaborator', 'post', '/admin/identity/imports/preview', spaceA).send({ contentBase64: csv(id('new')).toString('base64') }).expect(403);
     await authorization.revoke(authRequest(), id('grant-teacher-role-teacher'));
     await endpoint('teacher', 'get', `/admin/teaching/classes/${classA}`, spaceA).expect(404);
     await endpoint('teacher', 'get', '/admin/teaching/learners', spaceA).expect(403);
@@ -204,46 +200,6 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     await endpoint('teacher', 'get', `/admin/teaching/learners/lookup?username=${id('foreign-learner')}`, spaceA).expect(404);
     await endpoint('teacher', 'post', `/admin/teaching/classes/${classA}/learners`, spaceA).send({ userId: id('foreign-learner') }).expect(404);
     expect(await db.classEnrollment.count({ where: { classId: classA, userId: id('foreign-learner') } })).toBe(0);
-    const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('foreign-learner')), spaceA);
-    expect(preview.rows[0]).toMatchObject({ action: 'create', platformUserId: null, revealRoles: null });
-    const unclaimed = id('unclaimed');
-    const retired = await endpoint('teacher', 'post', '/admin/identity/imports', spaceA)
-      .send({ contentBase64: csv(unclaimed).toString('base64') }).expect(409);
-    expect(retired.body.code).toBe('LEGACY_IMPORT_READ_ONLY');
-    expect(await runInSystemCloudWorkspaceScope(() => db.platformUser.count({ where: { loginUsername: unclaimed } }))).toBe(0);
-    expect(directory.findByUsername).not.toHaveBeenCalled();
-    expect(directory.createUser).not.toHaveBeenCalled();
-  });
-
-  it('reads legacy import history only in its original workspace and while the teacher manages its class', async () => {
-    const batchId = id('legacy-batch');
-    const row = await db.importRow.create({ data: {
-      id: id('legacy-row'), operationKey: id('legacy-key'), lineNumber: 2, username: id('learner'), displayName: '已有学员',
-      classId: classA, platformUserId: id('learner'), action: 'reuse', status: 'completed',
-      batch: { create: { id: batchId, identityVersion: 1, actorUserId: id('teacher'), cloudWorkspaceId: spaceA } },
-    } });
-    const resultPath = `/admin/identity/imports/${batchId}/result`;
-    const retry = await endpoint('teacher', 'post', `/admin/identity/imports/${batchId}/rows/${row.operationKey}/retry`, spaceA).expect(409);
-    expect(retry.body.code).toBe('LEGACY_IMPORT_READ_ONLY');
-    const result = await endpoint('teacher', 'get', resultPath, spaceA).expect(200);
-    expect(result.text).toContain(`"${row.username}","reuse","completed"`);
-    await endpoint('teacher', 'get', resultPath, spaceB).expect(403);
-    await db.importBatch.create({ data: { id: id('unscoped-batch'), actorUserId: id('teacher') } });
-    await endpoint('teacher', 'get', `/admin/identity/imports/${id('unscoped-batch')}/result`, spaceA).expect(403);
-    await endpoint('admin', 'delete', `/admin/teaching/classes/${classA}/teachers/${id('teacher')}`, spaceA).expect(200);
-    await endpoint('teacher', 'get', resultPath, spaceA).expect(403);
-    expect(await db.importRow.findUnique({ where: { id: row.id } })).toEqual(row);
-    expect(directory.createUser).not.toHaveBeenCalled();
-  });
-
-  it('previews the stable learner without changing the original subject or reviving a revoked role', async () => {
-    const grantId = id('grant-learner-role-learner');
-    await db.userRoleAssignment.update({ where: { id: grantId }, data: { status: 'revoked' } });
-    const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('learner')), spaceA);
-    expect(preview.rows[0]).toMatchObject({ platformUserId: id('learner'), classId: classA, action: 'reuse' });
-    const learner = await runInSystemCloudWorkspaceScope(() => db.platformUser.findUniqueOrThrow({ where: { id: id('learner') } }));
-    expect(learner.oidcSubject).toBe(`subject-${id('learner')}`);
-    expect((await db.userRoleAssignment.findUniqueOrThrow({ where: { id: grantId } })).status).toBe('revoked');
     expect(directory.findByUsername).not.toHaveBeenCalled();
     expect(directory.createUser).not.toHaveBeenCalled();
   });
@@ -315,7 +271,5 @@ isolated('teaching cloud workspace isolation (real PostgreSQL and HTTP)', () => 
     await member('learner', spaceA);
     await endpoint('teacher', 'get', `/admin/teaching/learners/lookup?username=${id('learner')}`).expect(404);
     await endpoint('teacher', 'post', `/admin/teaching/classes/${classA}/learners`).send({ userId: id('learner') }).expect(404);
-    const preview = await imports.preview(actor('teacher'), 'learners.csv', csv(id('learner')));
-    expect(preview.rows[0]).toMatchObject({ action: 'create' });
   });
 });

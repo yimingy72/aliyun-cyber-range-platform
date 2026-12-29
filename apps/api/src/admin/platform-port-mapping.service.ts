@@ -23,7 +23,7 @@ import {
   validateForwardTarget,
   type Ipv4CidrEntry,
 } from '../gateway/port-mapping-target-guard';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { canAccessAllInstanceOwners } from './instance-list-owner';
 import { instanceListSource, isTeachingRange } from './instance-list-source';
 import {

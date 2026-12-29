@@ -1,7 +1,8 @@
-import { ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
-import { ADMIN_REPOSITORY, AdminRepository, type ProvisionJobRecord, type ProvisionJobStepLogRecord, type RangeInstanceRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll } from './instance-list-owner';
 import { isTeachingRange } from './instance-list-source';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
@@ -12,14 +13,15 @@ import { isPlatformCreatedLedger, loadPlatformBillingProof } from './billing-pla
 
 @Injectable()
 export class ProvisionJobsService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+  constructor(private readonly prisma: PrismaService,
     @Optional() private readonly systemConfigService?: SystemConfigService) {}
 
   async list(currentUser: SessionUserProfile, instanceMode?: 'single' | 'range') {
-    const jobs = await this.adminRepository.listProvisionJobs();
+    const jobs = await this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
     const admin = canAccessAllInstanceOwners(currentUser);
     if (admin && !instanceMode) return jobs.map(redactJobSecrets);
-    const access = new Map((await this.adminRepository.listRangeInstances())
+    const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
+    const access = new Map(instances
       .filter(instance => !instanceMode || instance.instanceMode === instanceMode)
       .map(instance => [instance.id, this.jobAccess(instance, currentUser)]));
     return jobs.flatMap(job => {
@@ -29,7 +31,7 @@ export class ProvisionJobsService {
   }
 
   async getById(id: string, currentUser: SessionUserProfile, includeEvidence = false, includeCloudEvents = false, cloudResourceIds?: string[]) {
-    const job = await this.adminRepository.getProvisionJobById(id);
+    const job = await this.prisma.provisionJob.findUnique({ where: { id } }) as unknown as ProvisionJobRecord | null;
 
     if (!job) {
       throw new NotFoundException('Provision job not found');
@@ -39,12 +41,13 @@ export class ProvisionJobsService {
 
     includeEvidence ||= includeCloudEvents;
     if (!includeEvidence && (job.status !== 'failed' || !this.systemConfigService)) return redactJobSecrets(job);
-    const steps = await this.adminRepository.listProvisionJobStepLogs(id);
+    const steps = await this.prisma.provisionJobStepLog.findMany({ where: { jobId: id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
     const cloudErrorSummary = job.status === 'failed' ? await this.readCloudErrorSummary(job, steps) : null;
     if (!includeEvidence) return { ...redactJobSecrets(job), ...(cloudErrorSummary ? { errorSummary: `${job.errorSummary ?? ''}\n${cloudErrorSummary}` } : {}) };
     const [jobs, ledgers, instance] = await Promise.all([
-      this.adminRepository.listProvisionJobs(job.rangeInstanceId), this.adminRepository.listBillingLedgerResources({ rangeInstanceId: job.rangeInstanceId }),
-      this.adminRepository.getRangeInstanceById(job.rangeInstanceId),
+      this.prisma.provisionJob.findMany({ where: { rangeInstanceId: job.rangeInstanceId }, orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+      this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: job.rangeInstanceId }, orderBy: { createdAt: 'desc' } }) as unknown as Promise<BillingLedgerResourceRecord[]>,
+      this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as Promise<RangeInstanceRecord | null>,
     ]);
     const cloudEvents = includeCloudEvents ? await this.readCloudEvents(job, ledgers, cloudResourceIds) : undefined;
     return { id: job.id, rangeInstanceId: job.rangeInstanceId, jobType: job.jobType, status: job.status,
@@ -53,9 +56,9 @@ export class ProvisionJobsService {
       evidence: { ...buildProvisionJobEvidence(job, steps, jobs, ledgers, instance), ...(cloudEvents ? { cloudEvents } : {}) } };
   }
 
-  private async readCloudEvents(job: ProvisionJobRecord, ledgers: Awaited<ReturnType<AdminRepository['listBillingLedgerResources']>>, ids?: string[]) {
+  private async readCloudEvents(job: ProvisionJobRecord, ledgers: BillingLedgerResourceRecord[], ids?: string[]) {
     if (!this.systemConfigService) throw new ForbiddenException('Cloud event evidence is unavailable');
-    const proof = await loadPlatformBillingProof(this.adminRepository);
+    const proof = await loadPlatformBillingProof(this.prisma);
     const candidates = ledgers.filter(row => row.cloudWorkspaceId === job.cloudWorkspaceId && row.rangeInstanceId === job.rangeInstanceId
       && ['ecs', 'disk', 'eip', 'nat_gateway'].includes(row.cloudResourceType) && isPlatformCreatedLedger(row, proof));
     if (ids && (ids.some(id => !candidates.some(row => row.cloudResourceId === id)) || new Set(ids).size !== ids.length))
@@ -75,7 +78,7 @@ export class ProvisionJobsService {
 
   private async readCloudErrorSummary(job: ProvisionJobRecord, steps: ProvisionJobStepLogRecord[]) {
     if (!this.systemConfigService) return null;
-    const range = await this.adminRepository.getRangeInstanceById(job.rangeInstanceId);
+    const range = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     const source = range?.resourceSummary?.executionContext;
     if (!source?.cloudAccountContextId || source.provider !== 'alibaba_cloud' || range?.cloudWorkspaceId !== job.cloudWorkspaceId) return null;
     let account;
@@ -94,14 +97,14 @@ export class ProvisionJobsService {
   }
 
   async listSteps(id: string, currentUser: SessionUserProfile) {
-    const job = await this.adminRepository.getProvisionJobById(id);
+    const job = await this.prisma.provisionJob.findUnique({ where: { id } }) as unknown as ProvisionJobRecord | null;
 
     if (!job) {
       throw new NotFoundException('Provision job not found');
     }
 
     const access = await this.requireJobAccess(job.rangeInstanceId, currentUser);
-    const steps = await this.adminRepository.listProvisionJobStepLogs(id);
+    const steps = await this.prisma.provisionJobStepLog.findMany({ where: { jobId: id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
     return access === 'full' ? steps : steps.map(step => ({
       id: step.id, jobId: step.jobId, stepName: step.stepName, status: step.status, createdAt: step.createdAt,
     }));
@@ -109,7 +112,7 @@ export class ProvisionJobsService {
 
   private async requireJobAccess(rangeInstanceId: string, currentUser: SessionUserProfile) {
     if (canAccessAllInstanceOwners(currentUser)) return 'full';
-    const access = this.jobAccess(await this.adminRepository.getRangeInstanceById(rangeInstanceId), currentUser);
+    const access = this.jobAccess(await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null, currentUser);
     if (!access) throw new ForbiddenException('Provision job access denied');
     return access;
   }

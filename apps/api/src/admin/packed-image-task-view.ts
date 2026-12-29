@@ -1,4 +1,4 @@
-import type { PackedImageArtifactRecord, PlatformImageAssetRecord, RangeInstanceRecord, CloudImageSnapshotRecord } from './admin.repository';
+import type { PackedImageArtifactRecord, PlatformImageAssetRecord, RangeInstanceRecord, CloudImageSnapshotRecord } from './admin-record.types';
 import { readPackedImageAssetConfig } from './packed-image-asset-config';
 import { readPackedImageDiagnostic } from './packed-image-diagnostic';
 import { isAliyunImageSubmissionRejection } from './aliyun-image-rpc';

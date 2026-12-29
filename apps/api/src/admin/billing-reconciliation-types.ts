@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { BillingLedgerResourceRecord, CreateBillingLineItemInput, CreateBillingAnomalyInput } from './admin.repository';
+import type { BillingLedgerResourceRecord, CreateBillingLineItemInput, CreateBillingAnomalyInput } from './admin-record.types';
 export type BillingMode = 'legacy' | 'shadow' | 'resource';
 export type BillingTaskPlan = {
     cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';

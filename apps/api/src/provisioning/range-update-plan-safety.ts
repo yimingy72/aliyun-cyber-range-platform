@@ -1,7 +1,7 @@
 import type { WorkspaceState } from './opentofu-state-evidence';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 import type { RangeChangeApproval } from '../admin/range-draft-change-policy';
-import type { RangeResourceSummary } from '../admin/admin.repository';
+import type { RangeResourceSummary } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 export type { RangeChangeApproval } from '../admin/range-draft-change-policy';
 
@@ -23,9 +23,7 @@ export function rangeResourceKey(address: string): string | null {
 const vmType = (account: ResolvedProvisioningRuntimeConfig) =>
   account.provider === 'openstack'
     ? 'openstack_compute_instance_v2'
-    : account.provider === 'tencent_cloud'
-      ? 'tencentcloud_instance'
-      : 'alicloud_instance';
+    : 'alicloud_instance';
 function ownedTags(value: unknown, account: ResolvedProvisioningRuntimeConfig, rangeId: string, tags?: Record<string,string>) {
   return object(value) && value.CreatedBy === 'cyber-range-platform' && value.CloudProvider === account.provider && value.CloudAccountUid === account.accountUid && value.CloudAccountContextId === account.cloudAccountContextId && (value.RangeInstanceId === rangeId || value.range_instance_id === rangeId) && ['RangeInstanceId','range_instance_id'].every(key => value[key] === undefined || value[key] === rangeId) && ['PlatformScope','PlatformUserId'].every(key => tags?.[key] === undefined || value[key] === tags[key]);
 }
@@ -52,11 +50,11 @@ function ownedOpenStackNeutronTags(value: unknown, account: ResolvedProvisioning
 
 export function assertRangeStateOwnership(state: WorkspaceState, prior: Variables, account: ResolvedProvisioningRuntimeConfig, rangeId: string, tags?: Record<string, string>) {
   const isOpenStack = account?.provider === 'openstack';
-  if (!account?.accountUid || !account.cloudAccountContextId || !['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(account.provider ?? '') || !object(prior) || !Array.isArray(prior.hosts)
+  if (!account?.accountUid || !account.cloudAccountContextId || !['alibaba_cloud', 'openstack'].includes(account.provider ?? '') || !object(prior) || !Array.isArray(prior.hosts)
     || (!isOpenStack && (typeof prior.zone_id !== 'string' || !prior.zone_id.startsWith(`${account.defaultRegion}-`)))
     || (isOpenStack && (typeof prior.region !== 'string' || prior.region !== account.defaultRegion || typeof prior.zone_id !== 'string'))) rejected('frozen cloud identity is incomplete');
   const owns = (value: unknown) => ownedTags(value, account, rangeId, tags);
-  if (!owns(prior.tags) || account.provider === 'tencent_cloud' && (prior.region !== account.defaultRegion || prior.zone_id !== account.defaultZoneId)) rejected('Existing host startup data or frozen ownership cannot be verified');
+  if (!owns(prior.tags)) rejected('Existing host startup data or frozen ownership cannot be verified');
   const openStackTopLevelTypes = new Set([
     'openstack_networking_network_v2',
     'openstack_networking_subnet_v2',
@@ -119,9 +117,9 @@ export function assertRangeStateOwnership(state: WorkspaceState, prior: Variable
       continue;
     }
     if (resource.attributes.tags !== undefined && !owns(resource.attributes.tags)) rejected('state resource ownership does not match the range');
-    if (['alicloud_instance','tencentcloud_instance'].includes(resource.type)) {
+    if (resource.type === 'alicloud_instance') {
       const key = rangeResourceKey(resource.address);
-      if (resource.type !== vmType(account) || !owns(resource.attributes.tags) || resource.attributes.availability_zone !== prior.zone_id || !(account.provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[a-z0-9]+$/).test(String(resource.attributes.id)) || prior.hosts.filter((host: any) => host?.key === key).length !== 1) rejected('native host identity is not proven');
+      if (resource.type !== vmType(account) || !owns(resource.attributes.tags) || resource.attributes.availability_zone !== prior.zone_id || !/^i-[a-z0-9]+$/.test(String(resource.attributes.id)) || prior.hosts.filter((host: any) => host?.key === key).length !== 1) rejected('native host identity is not proven');
     }
   }
   if (isOpenStack) {
@@ -173,21 +171,21 @@ export function assertRangeStateOwnership(state: WorkspaceState, prior: Variable
 export function assertRangeStateMatchesInventory(state: WorkspaceState, known: RangeResourceSummary | undefined, account: ResolvedProvisioningRuntimeConfig) {
   if (!known || known.mode !== 'opentofu' || !known.executionContext || known.retiredResources || known.executionContext.cloudAccountUid !== account.accountUid || known.executionContext.cloudAccountContextId !== account.cloudAccountContextId || known.executionContext.regionId !== account.defaultRegion || (account.provider !== 'openstack' && known.executionContext.zoneId !== account.defaultZoneId) || known.executionContext.provider !== undefined && known.executionContext.provider !== account.provider) rejected('original platform resource inventory or execution context is missing');
   const fields: Record<string, keyof RangeResourceSummary> = {
-    alicloud_instance:'hostIds', tencentcloud_instance:'hostIds', openstack_compute_instance_v2:'hostIds',
-    alicloud_vswitch:'subnetIds', tencentcloud_subnet:'subnetIds', openstack_networking_subnet_v2:'subnetIds',
-    alicloud_security_group:'securityGroupIds', tencentcloud_security_group:'securityGroupIds', openstack_networking_secgroup_v2:'securityGroupIds',
-    alicloud_network_interface:'secondaryNetworkInterfaceIds', tencentcloud_eni:'secondaryNetworkInterfaceIds',
-    alicloud_network_acl:'networkAclIds', tencentcloud_vpc_acl:'networkAclIds',
-    alicloud_nat_gateway:'natGatewayIds', tencentcloud_nat_gateway:'natGatewayIds', openstack_networking_router_v2:'natGatewayIds',
-    alicloud_eip_address:'eipAllocationIds', tencentcloud_eip:'eipAllocationIds', openstack_networking_floatingip_v2:'eipAllocationIds',
-    tencentcloud_route_table:'routeTableIds', openstack_networking_subnet_route_v2:'routeTableIds',
-    alicloud_snat_entry:'snatEntryIds', tencentcloud_nat_gateway_snat:'snatEntryIds',
-    alicloud_forward_entry:'dnatEntryIds', tencentcloud_dnat:'dnatEntryIds', openstack_networking_portforwarding_v2:'dnatEntryIds',
+    alicloud_instance: 'hostIds', openstack_compute_instance_v2: 'hostIds',
+    alicloud_vswitch: 'subnetIds', openstack_networking_subnet_v2: 'subnetIds',
+    alicloud_security_group: 'securityGroupIds', openstack_networking_secgroup_v2: 'securityGroupIds',
+    alicloud_network_interface: 'secondaryNetworkInterfaceIds',
+    alicloud_network_acl: 'networkAclIds',
+    alicloud_nat_gateway: 'natGatewayIds', openstack_networking_router_v2: 'natGatewayIds',
+    alicloud_eip_address: 'eipAllocationIds', openstack_networking_floatingip_v2: 'eipAllocationIds',
+    openstack_networking_subnet_route_v2: 'routeTableIds',
+    alicloud_snat_entry: 'snatEntryIds',
+    alicloud_forward_entry: 'dnatEntryIds', openstack_networking_portforwarding_v2: 'dnatEntryIds',
   };
   const actual = new Map<keyof RangeResourceSummary, string[]>();
   const openStackNetworkIds: string[] = [];
   for (const resource of state.instances) {
-    if (['alicloud_vpc','tencentcloud_vpc'].includes(resource.type) && known.vpcId !== resource.attributes.id) rejected('state VPC differs from the platform inventory');
+    if (resource.type === 'alicloud_vpc' && known.vpcId !== resource.attributes.id) rejected('state VPC differs from the platform inventory');
     if (resource.type === 'openstack_networking_network_v2' && typeof resource.attributes.id === 'string') {
       openStackNetworkIds.push(resource.attributes.id);
     }
@@ -232,7 +230,6 @@ export function preserveDeployedRangeHostFacts<T extends Variables>(state: Works
     if (prior[field] === undefined) rejected(`original ${field} is missing`);
     next[field] = structuredClone(prior[field]);
   }
-  if (account.provider === 'tencent_cloud') next.region = prior.region;
   const oldZones = new Map<string, Variables>((prior.network_zones ?? []).map((zone: Variables) => [zone.key, zone]));
   if (!Array.isArray(next.network_zones) || !Array.isArray(prior.network_zones)) rejected('original network definitions are missing');
   for (const [key, zone] of oldZones) {
@@ -254,16 +251,14 @@ export function preserveDeployedRangeHostFacts<T extends Variables>(state: Works
       }
       return retained;
     }
-    if (account.provider !== 'tencent_cloud') {
-      retained.instance_type ??= prior.instance_type;
-      retained.image_id ??= prior.image_id;
-      retained.system_disk_size ??= prior.system_disk_size ?? 40;
-    }
+    retained.instance_type ??= prior.instance_type;
+    retained.image_id ??= prior.image_id;
+    retained.system_disk_size ??= prior.system_disk_size ?? 40;
     if (typeof retained.image_id !== 'string' || !retained.image_id || typeof retained.instance_type !== 'string' || !retained.instance_type || !Number.isSafeInteger(retained.system_disk_size) || retained.system_disk_size < 20 || typeof prior.host_passwords[wanted.key] !== 'string') rejected('original image, instance type, disk or credentials are incomplete');
     next.host_passwords[wanted.key] = prior.host_passwords[wanted.key];
     return retained;
   });
-  if (account.provider !== 'tencent_cloud' && !isOpenStack) {
+  if (!isOpenStack) {
     for (const field of ['system_disk_category','system_disk_size','instance_password','instance_type','image_id']) if (prior[field] !== undefined) next[field] = prior[field];
     if (prior.system_disk_category === undefined) {
       const categories = new Set(state.instances.filter(resource => resource.type === 'alicloud_instance').map(resource => resource.attributes.system_disk_category));
@@ -271,7 +266,7 @@ export function preserveDeployedRangeHostFacts<T extends Variables>(state: Works
       next.system_disk_category = [...categories][0] ?? 'cloud_essd';
     }
   }
-  const nicField = account.provider === 'tencent_cloud' || isOpenStack ? 'network_interfaces' : 'host_network_interfaces';
+  const nicField = isOpenStack ? 'network_interfaces' : 'host_network_interfaces';
   if (!Array.isArray(prior[nicField]) || !Array.isArray(next[nicField])) rejected('original NIC definitions are missing');
   for (const key of deployed) {
     if (!next.hosts.some((host: Variables) => host.key === key)) continue;
@@ -282,14 +277,11 @@ export function preserveDeployedRangeHostFacts<T extends Variables>(state: Works
   return nextVariables;
 }
 
-export function desiredResources(vars: Variables, providerOrTencent: boolean | 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
+export function desiredResources(vars: Variables, providerInput: boolean | 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
   const provider =
-    typeof providerOrTencent === 'boolean'
-      ? providerOrTencent
-        ? 'tencent_cloud'
-        : 'alibaba_cloud'
-      : providerOrTencent;
-  const tencent = provider === 'tencent_cloud';
+    typeof providerInput === 'boolean'
+      ? 'alibaba_cloud'
+      : providerInput;
   const addresses = new Map<string, { type: string; key: string | null; host?: string; kind: ResourceKind }>();
   const add = (type: string, name: string, key: string | null, kind: ResourceKind, host?: string) => {
     const address = `module.range.${type}.${name}${key === null ? '' : `[${JSON.stringify(key)}]`}`;
@@ -423,40 +415,36 @@ export function desiredResources(vars: Variables, providerOrTencent: boolean | '
     }
     return addresses;
   }
-  add(tencent ? 'tencentcloud_vpc' : 'alicloud_vpc', 'range', null, 'fixed');
+  add('alicloud_vpc', 'range', null, 'fixed');
   for (const zone of list('network_zones')) {
-    add(tencent ? 'tencentcloud_subnet' : 'alicloud_vswitch', 'zones', zone.key, 'subnet');
-    if (tencent) { add('tencentcloud_route_table','zones',zone.key,'subnet'); add('tencentcloud_route_table_association','zones',zone.key,'subnet'); }
+    add('alicloud_vswitch', 'zones', zone.key, 'subnet');
   }
   for (const host of list('hosts')) {
-    add(tencent ? 'tencentcloud_instance' : 'alicloud_instance','hosts',host.key,'host',host.key);
-    if (!tencent) add('alicloud_security_group','hosts',host.key,'nic',host.key);
+    add('alicloud_instance', 'hosts', host.key, 'host', host.key);
+    add('alicloud_security_group', 'hosts', host.key, 'nic', host.key);
   }
-  const nics: Variables[] = tencent ? list('network_interfaces') : list('host_network_interfaces').flatMap(item => item.interfaces.map((nic: Variables) => ({ ...nic, host_key: item.host_key, key: `${item.host_key}-${nic.device_index}` })));
+  const nics: Variables[] = list('host_network_interfaces').flatMap(item => item.interfaces.map((nic: Variables) => ({ ...nic, host_key: item.host_key, key: `${item.host_key}-${nic.device_index}` })));
   for (const nic of nics) {
-    if (tencent) { add('tencentcloud_security_group','nics',nic.key,'nic',nic.host_key); add('tencentcloud_security_group_rule_set','nics',nic.key,'rule',nic.host_key); }
     if (nic.device_index > 0) {
-      add(tencent ? 'tencentcloud_eni' : 'alicloud_network_interface','secondary',nic.key,'nic',nic.host_key);
-      if (tencent || nic.device_index > 1) add(tencent ? 'tencentcloud_eni_attachment' : 'alicloud_network_interface_attachment','secondary',nic.key,'nic',nic.host_key);
-      if (!tencent && nic.nic_id) {
-        add('alicloud_security_group','network_interfaces',nic.key,'nic',nic.host_key);
-        for (const rule of list('security_group_rules').filter(rule => rule.target_host_key === nic.host_key && rule.target_device_index === undefined || rule.target_host_key === nic.host_key && rule.target_device_index === null)) add('alicloud_security_group_rule','secondary_host_rules',`${nic.key}-${rule.key}`,'rule',nic.host_key);
+      add('alicloud_network_interface', 'secondary', nic.key, 'nic', nic.host_key);
+      if (nic.device_index > 1) add('alicloud_network_interface_attachment', 'secondary', nic.key, 'nic', nic.host_key);
+      if (nic.nic_id) {
+        add('alicloud_security_group', 'network_interfaces', nic.key, 'nic', nic.host_key);
+        for (const rule of list('security_group_rules').filter(rule => rule.target_host_key === nic.host_key && rule.target_device_index === undefined || rule.target_host_key === nic.host_key && rule.target_device_index === null)) add('alicloud_security_group_rule', 'secondary_host_rules', `${nic.key}-${rule.key}`, 'rule', nic.host_key);
       }
-    } else if (tencent && nic.secondary_ips?.length) add('tencentcloud_eni_ipv4_address','primary',nic.key,'nic',nic.host_key);
+    }
   }
-  if (!tencent) {
-    for (const cidr of vars.secondary_vpc_cidrs ?? []) if (cidr !== vars.vpc_cidr) add('alicloud_vpc_ipv4_cidr_block','secondary',cidr,'fixed');
-    for (const rule of list('security_group_rules')) add('alicloud_security_group_rule','compiled_rules',rule.key,'rule',rule.target_host_key);
-  }
+  for (const cidr of vars.secondary_vpc_cidrs ?? []) if (cidr !== vars.vpc_cidr) add('alicloud_vpc_ipv4_cidr_block', 'secondary', cidr, 'fixed');
+  for (const rule of list('security_group_rules')) add('alicloud_security_group_rule', 'compiled_rules', rule.key, 'rule', rule.target_host_key);
   const aclZones = new Set<string>(list('acls').map(rule => rule.zone_key));
-  for (const zone of aclZones) { add(tencent ? 'tencentcloud_vpc_acl' : 'alicloud_network_acl',tencent ? 'zones' : 'zone_acls',zone,'acl'); if (tencent) add('tencentcloud_vpc_acl_attachment','zones',zone,'acl'); }
-  for (const nat of list('nat_gateways')) add(tencent ? 'tencentcloud_nat_gateway' : 'alicloud_nat_gateway',tencent ? 'shared' : 'gateways',nat.key,'nat');
+  for (const zone of aclZones) add('alicloud_network_acl', 'zone_acls', zone, 'acl');
+  for (const nat of list('nat_gateways')) add('alicloud_nat_gateway', 'gateways', nat.key, 'nat');
   for (const eip of list('eips')) {
-    add(tencent ? 'tencentcloud_eip' : 'alicloud_eip_address',tencent ? 'range' : 'addresses',eip.key,'eip');
-    if (!tencent) add('alicloud_eip_association',eip.bind_target_type === 'host' ? 'host_targets' : 'nat_targets',eip.key,'eip',eip.bind_target_type === 'host' ? eip.bind_target_key : undefined);
+    add('alicloud_eip_address', 'addresses', eip.key, 'eip');
+    add('alicloud_eip_association', eip.bind_target_type === 'host' ? 'host_targets' : 'nat_targets', eip.key, 'eip', eip.bind_target_type === 'host' ? eip.bind_target_key : undefined);
   }
-  for (const rule of list('snat_entries')) { add(tencent ? 'tencentcloud_nat_gateway_snat' : 'alicloud_snat_entry',tencent ? 'zones' : 'entries',rule.key,'snat'); if (tencent) add('tencentcloud_route_table_entry','internet',rule.zone_key,'snat'); }
-  for (const rule of list('dnat_entries')) add(tencent ? 'tencentcloud_dnat' : 'alicloud_forward_entry',tencent ? 'entry' : 'entries',rule.key,'dnat');
+  for (const rule of list('snat_entries')) add('alicloud_snat_entry', 'entries', rule.key, 'snat');
+  for (const rule of list('dnat_entries')) add('alicloud_forward_entry', 'entries', rule.key, 'dnat');
   return addresses;
 }
 
@@ -497,7 +485,7 @@ export function assertApprovedRangeUpdatePlan(input: { plan: unknown; state: Wor
       ? !ownedOpenStackNeutronTags(resource.change.before?.tags, account, input.rangeInstanceId, input.billingTags, resource.change.before?.description)
       : !ownedTags(resource.change.before?.tags, account, input.rangeInstanceId, input.billingTags))) rejected('plan resource belongs to another account or owner');
     if (provider === 'openstack' && resource.type === 'openstack_compute_instance_v2' && old?.attributes.metadata !== undefined && !ownedTags(resource.change.before?.metadata, account, input.rangeInstanceId, input.billingTags)) rejected('plan resource belongs to another account or owner');
-    if (creates && ['alicloud_vswitch','alicloud_instance','alicloud_security_group','alicloud_network_interface','alicloud_network_acl','alicloud_nat_gateway','alicloud_eip_address','tencentcloud_subnet','tencentcloud_instance','tencentcloud_security_group','tencentcloud_eni','tencentcloud_vpc_acl','tencentcloud_nat_gateway','tencentcloud_eip','tencentcloud_route_table','openstack_compute_instance_v2'].includes(resource.type)) {
+    if (creates && ['alicloud_vswitch','alicloud_instance','alicloud_security_group','alicloud_network_interface','alicloud_network_acl','alicloud_nat_gateway','alicloud_eip_address','openstack_compute_instance_v2'].includes(resource.type)) {
       const tags = resource.type === 'openstack_compute_instance_v2' ? resource.change.after?.metadata : resource.change.after?.tags;
       if (!ownedTags(tags, account, input.rangeInstanceId, input.billingTags)
         || input.billingTags?.PlatformCreateJobId && tags.PlatformCreateJobId !== input.billingTags.PlatformCreateJobId)

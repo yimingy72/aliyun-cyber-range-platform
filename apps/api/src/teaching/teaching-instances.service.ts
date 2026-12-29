@@ -5,8 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Prisma, type RangeInstanceMode } from '@aliyun-cyber-range/database/generated/client';
-import type { AdminRepository, ProvisionJobRecord, RangeInstanceRecord } from '../admin/admin.repository';
-import type { SessionUserProfile } from '../admin/admin-user-auth';
+import type { ProvisionJobRecord, RangeInstanceRecord } from '../admin/admin-record.types';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { workspaceInstanceOperationScope } from '../admin/instance-list-owner';
 import type { InstancePowerService } from '../admin/instance-power.service';
 import { isPowerJob, powerHash, type PowerAction, type PowerPlan, type TeachingPowerBinding, type WorkspaceTiming } from '../admin/instance-power-types';
@@ -34,7 +34,6 @@ import { VncProxyAuthService } from '../container-runtime/vnc-proxy-auth.service
 import { PlatformPortMappingService, type PlatformAccessEntry } from '../admin/platform-port-mapping.service';
 import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
 import type { IssueContainerExecTokenDto } from '../container-runtime/container-runtime.controller';
-import { PrismaAdminRepository } from '../database/prisma-admin.repository';
 import { PrismaService } from '../database/prisma.service';
 import { csvCell, provisioningBlocksAccess } from '../identity/import-policy';
 import { readLearnerParticipation } from '../assessment/learner-participation';
@@ -601,7 +600,7 @@ export class TeachingInstancesService {
   }
 
   async withWorkspaceTiming<T>(actorId: string, scope: CloudWorkspaceScope, id: string, action: WorkspaceTiming,
-    work: (repository: AdminRepository, row: RangeInstanceRecord, binding?: TeachingPowerBinding) => Promise<T>,
+    work: (db: PrismaService, row: RangeInstanceRecord, binding?: TeachingPowerBinding) => Promise<T>,
     options: { jobId?: string; cancel?: boolean; classTiming?: boolean } = {}) {
     return runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
       const actor = await tx.platformUser.findUnique({ where: { id: actorId }, select: { id: true, role: true } });
@@ -618,10 +617,10 @@ export class TeachingInstancesService {
         if (row.teachingAttempt) binding = powerBinding(row, ready.deadline);
       }
       return runInCloudWorkspace({ ...scope, actorUserId: actorId }, async () => {
-        const repository = new PrismaAdminRepository(tx as PrismaService);
-        const instance = await repository.getRangeInstanceById(id);
+        const db = tx as unknown as PrismaService;
+        const instance = await db.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
         if (!instance) throw new NotFoundException('原实例不存在。');
-        return work(repository, instance, binding);
+        return work(db, instance, binding);
       });
     }));
   }
@@ -672,7 +671,7 @@ export class TeachingInstancesService {
     observe: (row: RangeInstanceRecord) => Promise<{ regionId: string; matchedInstances: { instanceId: string; ownerUserId: string | null }[] }>) {
     const scope = this.requireWorkspaceSingleScope(request.adminUser, 'lifecycle_verify');
     const version = instanceVersion(expectedVersion);
-    const withOrigin = <T>(work: (tx: Tx, repo: AdminRepository, row: RangeInstanceRecord, proven: string[]) => Promise<T>) =>
+    const withOrigin = <T>(work: (tx: Tx, db: PrismaService, row: RangeInstanceRecord, proven: string[]) => Promise<T>) =>
       runInSystemCloudWorkspaceScope(() => this.db.$transaction(async tx => {
         const row = await this.lockSingleTarget(tx, request, id, 'lifecycle_verify', undefined, scope);
         const current = verifiedJob(row), config = jsonMap(row.singleInstanceConfig);
@@ -683,31 +682,34 @@ export class TeachingInstancesService {
             row.teachingPaperItem?.paperVersionId !== (row.teachingAttempt?.paperSnapshot ?? row.teachingAttempt?.participant.task)?.paperVersionId))
           throw new ConflictException('实例的账号、地域或教学归属无法核验。');
         return runInCloudWorkspace(scope, async () => {
-          const repo = new PrismaAdminRepository(tx as PrismaService);
-          const [instance, job] = await Promise.all([repo.getRangeInstanceById(id), repo.getProvisionJobById(jobId)]);
+          const db = tx as unknown as PrismaService;
+          const [instance, job] = await Promise.all([
+            db.rangeInstance.findUnique({ where: { id } }) as unknown as Promise<RangeInstanceRecord | null>,
+            db.provisionJob.findUnique({ where: { id: jobId } }) as unknown as Promise<ProvisionJobRecord | null>,
+          ]);
           const operation = job?.jobType === 'retry' ? job.topologySnapshot?.operation : job?.jobType;
           if (!instance || operation !== (row.status === 'create_failed' ? 'create' : 'destroy')) throw new ConflictException('作业用途与当前失败状态不一致。');
           const sourceId = config.opentofuCreateJobId ?? config.nativeCreateJobId;
-          const source = typeof sourceId === 'string' ? await repo.getProvisionJobById(sourceId) : null;
+          const source = typeof sourceId === 'string' ? await db.provisionJob.findUnique({ where: { id: sourceId } }) as unknown as ProvisionJobRecord | null : null;
           const proven = source?.startedAt && source.rangeInstanceId === id && source.cloudWorkspaceId === scope.cloudWorkspaceId &&
             (source.jobType === 'create' || source.jobType === 'retry' && source.topologySnapshot?.operation === 'create')
-            ? [...await readProvenSingleInstanceIds(repo, instance, { independentOnly: true })].sort() : [];
-          return work(tx, repo, instance, proven);
+            ? [...await readProvenSingleInstanceIds(db, instance, { independentOnly: true })].sort() : [];
+          return work(tx, db, instance, proven);
         });
       }));
-    const initial = await withOrigin(async (_tx, _repo, row, proven) => ({ row, proven }));
+    const initial = await withOrigin(async (_tx, _db, row, proven) => ({ row, proven }));
     // Cloud reads run outside database locks. Only an independent creation receipt can identify a matching host.
     const observation = initial.proven.length ? await observe(initial.row) : null;
     const checkedAt = new Date();
-    return withOrigin(async (tx, repo, row, proven) => {
+    return withOrigin(async (tx, db, row, proven) => {
       if (JSON.stringify(proven) !== JSON.stringify(initial.proven) || observation && observation.regionId !== row.singleInstanceConfig?.regionId)
         throw new ConflictException('实例来源在核验期间发生变化。');
       const matches = observation?.matchedInstances ?? [];
       const verified = proven.length === 1 && matches.length === 1 && matches[0].instanceId === proven[0] && matches[0].ownerUserId === row.ownerUserId;
       const result = { jobId, checkedAt: checkedAt.toISOString(), state: verified ? 'matched' : 'unconfirmed',
         message: verified ? '已核对原创建回执、云账号、地域和当前云主机。' : '现有回执和云端记录不足以确认原主机。' };
-      await repo.createProvisionJobStepLog({ cloudWorkspaceId: scope.cloudWorkspaceId, jobId, stepName: 'workspace_lifecycle_source_observation',
-        status: 'succeeded', message: JSON.stringify({ ...result, actorUserId: request.adminUser.id }), finishedAt: checkedAt });
+      await db.provisionJobStepLog.create({ data: { cloudWorkspaceId: scope.cloudWorkspaceId, jobId, stepName: 'workspace_lifecycle_source_observation',
+        status: 'succeeded', message: JSON.stringify({ ...result, actorUserId: request.adminUser.id }), finishedAt: checkedAt } });
       await recordPlatformAudit(tx, request, 'workspace_single_instance_lifecycle_verify', id, { jobId, state: result.state }, 'single_instance');
       return result;
     });
@@ -724,10 +726,13 @@ export class TeachingInstancesService {
       if (current.status === 'failed' && row.updatedAt.toISOString() !== version)
         throw new ConflictException('实例状态已变化，请核对当前状态。');
       const result = await runInCloudWorkspace(scope, async () => {
-        const repository = new PrismaAdminRepository(tx as PrismaService);
-        const [instance, job] = await Promise.all([repository.getRangeInstanceById(id), repository.getProvisionJobById(jobId)]);
+        const db = tx as unknown as PrismaService;
+        const [instance, job] = await Promise.all([
+          db.rangeInstance.findUnique({ where: { id } }) as unknown as Promise<RangeInstanceRecord | null>,
+          db.provisionJob.findUnique({ where: { id: jobId } }) as unknown as Promise<ProvisionJobRecord | null>,
+        ]);
         if (!instance || !job) throw new NotFoundException('未找到当前实例的原电源作业。');
-        return service.reconcileOriginalPowerJob(repository, instance, job);
+        return service.reconcileOriginalPowerJob(db, instance, job);
       });
       if (result.observeOnly) await recordPlatformAudit(tx, request, 'workspace_single_instance_power_verify', id,
         { jobId }, row.teachingAttemptId ? 'teaching_instance' : 'single_instance');
@@ -822,10 +827,10 @@ export class TeachingInstancesService {
     if (!account) throw new ConflictException('原创建云账号不可用，请核对账号。');
     if (reboot || packing) throw new ConflictException('请核对原重启或等待镜像任务结束后回收。');
     const existing = await runInCloudWorkspace(scope, async () => {
-      const repository = new PrismaAdminRepository(tx as PrismaService);
-      const instance = await repository.getRangeInstanceById(row.id);
+      const db = tx as unknown as PrismaService;
+      const instance = await db.rangeInstance.findUnique({ where: { id: row.id } }) as unknown as RangeInstanceRecord | null;
       if (!instance) return false;
-      try { return (await readProvenSingleInstanceIds(repository, instance, { independentOnly: true })).has(origin.host); }
+      try { return (await readProvenSingleInstanceIds(db, instance, { independentOnly: true })).has(origin.host); }
       catch { return false; }
     });
     if (!existing) throw new ConflictException('未能核验原开通作业与主机来源。');
@@ -969,10 +974,10 @@ export class TeachingInstancesService {
   private async queuePower(tx: Tx, row: Instance, account: FrozenAccount, actorId: string, plan: PowerPlan, action: PowerAction, service: InstancePowerService) {
     const result = await runInCloudWorkspace({ cloudWorkspaceId: row.cloudWorkspaceId, provider: account.provider,
       accountUid: account.accountUid, cloudAccountContextId: account.id, actorUserId: actorId }, async () => {
-      const repository = new PrismaAdminRepository(tx as PrismaService);
-      const original = await repository.getRangeInstanceById(row.id);
+      const db = tx as unknown as PrismaService;
+      const original = await db.rangeInstance.findUnique({ where: { id: row.id } }) as unknown as RangeInstanceRecord | null;
       if (!original) throw new NotFoundException('原实例不存在。');
-      return service.queueTask(repository, original, plan, action, actorId);
+      return service.queueTask(db, original, plan, action, actorId);
     });
     if (!result?.job) throw new ConflictException('原实例已变化，未受理电源任务。');
     return result.job;

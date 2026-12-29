@@ -1,7 +1,10 @@
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
-import { ADMIN_REPOSITORY, type AdminRepository, type BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { createBillingLedgerResourceQuery, findBillingLedgerResourceQuery } from '../database/admin-queries';
 import { readPlatformBillingStartedAt } from './billing-current-scope';
 import { ALIYUN_OSS_DEDICATED_BILLING_KEY, OSS_BUCKET_NAME_PATTERN, readAliyunOssBucketIdentity, readAliyunOssDedicatedBilling, type AliyunOssDedicatedBillingProof, type AliyunOssBucketIdentity, type AliyunOssPlatformCreationProof } from './billing-oss-binding-proof';
 import type { BindBillingOssBucketDto, OssBillingBindingDto } from './dto/billing-oss-binding.dto';
@@ -9,11 +12,15 @@ import { SystemConfigService, type SystemCloudAccountContext } from './system-co
 
 @Injectable()
 export class BillingOssBindingService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository, private readonly config: SystemConfigService) {}
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService, private readonly config: SystemConfigService, @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async list(): Promise<OssBillingBindingDto[]> {
     const workspaceId = requireCurrentCloudWorkspaceId();
-    return (await this.repository.listBillingLedgerResources()).flatMap(ledger => {
+    const ledgers = await this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+    return ledgers.flatMap(ledger => {
       const proof = readAliyunOssDedicatedBilling(ledger);
       return proof && proof.cloudWorkspaceId === workspaceId ? [this.dto(ledger, proof)] : [];
     });
@@ -59,7 +66,7 @@ export class BillingOssBindingService {
         || platformCreation && proof.platformCreation?.managedBucketId !== platformCreation.managedBucketId) throw new ConflictException('该桶已有不同来源或已终止的费用声明，不能覆盖历史归属。');
       return this.dto(ledger, proof);
     };
-    const existing = await this.repository.findBillingLedgerResource(find);
+    const existing = await findBillingLedgerResourceQuery(this.prisma, find);
     if (existing) return acceptExisting(existing);
     const declaredAt = new Date().toISOString();
     const scope = getCurrentCloudWorkspaceScope();
@@ -69,11 +76,11 @@ export class BillingOssBindingService {
       officialRequestId: identity.officialRequestId, declaredAt, declaredByUserId: scope && !('system' in scope) ? scope.actorUserId! : '',
       effectiveStartAt: billingStartAt.toISOString(), effectiveEndAt: null, ...(platformCreation ? { platformCreation } : {}) };
     try {
-      const ledger = await this.repository.createBillingLedgerResource({ ...find, cloudAccountUid: context.accountUid,
+      const ledger = await createBillingLedgerResourceQuery(this.prisma, { ...find, cloudAccountUid: context.accountUid,
         billingScope: 'platform', billingStartAt, tagsSnapshot: { [ALIYUN_OSS_DEDICATED_BILLING_KEY]: proof } });
       return this.dto(ledger, proof);
     } catch (error) {
-      const concurrent = await this.repository.findBillingLedgerResource(find);
+      const concurrent = await findBillingLedgerResourceQuery(this.prisma, find);
       if (concurrent) return acceptExisting(concurrent);
       throw error;
     }
@@ -92,7 +99,7 @@ export class BillingOssBindingService {
     const { ledger, proof } = await this.boundLedger(ledgerId);
     if (proof.effectiveEndAt !== null) return this.dto(ledger, proof);
     const endedAt = new Date();
-    await this.repository.endOssBillingBinding(ledger, endedAt);
+    await this.adminTx.endOssBillingBinding(ledger, endedAt);
     const latest = await this.boundLedger(ledgerId);
     if (latest.proof.effectiveEndAt === null) throw new ConflictException('费用声明已经变化，请重新读取后操作。');
     return this.dto(latest.ledger, latest.proof);
@@ -127,7 +134,8 @@ export class BillingOssBindingService {
 
   private async boundLedger(ledgerId: string) {
     const workspaceId = requireCurrentCloudWorkspaceId();
-    const ledger = (await this.repository.listBillingLedgerResources()).find(row => row.id === ledgerId && row.cloudWorkspaceId === workspaceId);
+    const ledgers = await this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+    const ledger = ledgers.find(row => row.id === ledgerId && row.cloudWorkspaceId === workspaceId);
     const proof = ledger && readAliyunOssDedicatedBilling(ledger);
     if (!ledger || !proof) throw new NotFoundException('当前工作空间没有该专用桶费用声明。');
     return { ledger, proof };

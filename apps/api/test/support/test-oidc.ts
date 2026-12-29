@@ -5,7 +5,6 @@ import type { TestingModuleBuilder } from '@nestjs/testing';
 
 import { OidcJwtVerifier } from '../../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../../src/admin/oidc-principal-resolver';
-import type { AdminRepository } from '../../src/admin/admin.repository';
 import { PrismaService } from '../../src/database/prisma.service';
 
 export const TEST_OIDC_ISSUER = 'https://test-issuer.example/realms/cyber-range';
@@ -17,33 +16,30 @@ type TestClaims = {
   audience: string[];
 };
 
-export function overrideTestOidc(moduleBuilder: TestingModuleBuilder, repository?: AdminRepository) {
+export function overrideTestOidc(moduleBuilder: TestingModuleBuilder, prisma?: PrismaService) {
   moduleBuilder.overrideProvider(OidcJwtVerifier).useValue({
     verifyAccessToken: async (token: string): Promise<TestClaims> => decodeTestToken(token),
   });
-  if (repository) {
-    moduleBuilder.overrideProvider(OidcPrincipalResolver).useValue(new OidcPrincipalResolver(repository, undefined, {
-      platformUser: {
-        findUnique: async ({ where }: { where: { id: string } }) => {
-          const user = await repository.getPlatformUserById(where.id);
-          return user ? { ...user, lifecycleType: 'staff', accessBlockReasons: [], classEnrollments: [], accountDeletedAt: null } : null;
-        },
-      },
-    } as unknown as PrismaService));
+  if (prisma) {
+    moduleBuilder.overrideProvider(OidcPrincipalResolver).useValue(new OidcPrincipalResolver(prisma, undefined));
   }
   return moduleBuilder;
 }
 
-export async function loginAsRepositoryUser(repository: AdminRepository, username: string) {
-  let user = await repository.getPlatformUserByUsername(username);
+export async function loginAsStubUser(prisma: PrismaService, username: string) {
+  let user = await prisma.platformUser.findFirst({ where: { username } });
 
   if (!user && username === process.env.ADMIN_USERNAME?.trim()) {
-    user = await repository.createPlatformUser({
-      id: username,
-      username,
-      passwordHash: 'unused',
-      role: 'admin',
-      status: 'active',
+    user = await prisma.platformUser.create({
+      data: {
+        id: username,
+        username,
+        loginUsername: username,
+        passwordHash: 'unused',
+        role: 'admin',
+        status: 'active',
+        isPlatformManager: true,
+      },
     });
   }
 
@@ -53,9 +49,12 @@ export async function loginAsRepositoryUser(repository: AdminRepository, usernam
 
   const subject = `${user.id}-oidc`;
 
-  await repository.updatePlatformUser(user.id, {
-    oidcIssuer: TEST_OIDC_ISSUER,
-    oidcSubject: subject,
+  await prisma.platformUser.update({
+    where: { id: user.id },
+    data: {
+      oidcIssuer: TEST_OIDC_ISSUER,
+      oidcSubject: subject,
+    },
   });
 
   return signTestToken(subject);

@@ -1,4 +1,4 @@
-import type { BillingLedgerResourceRecord, PackedImageArtifactRecord, ProvisionJobRecord } from '../src/admin/admin.repository';
+import type { BillingLedgerResourceRecord, PackedImageArtifactRecord, ProvisionJobRecord } from '../src/admin/admin-record.types';
 import { AliyunImageRpcError, imageRpc } from '../src/admin/aliyun-image-rpc';
 import { readAliyunPackedImageRejection } from '../src/admin/aliyun-packed-image-rejection';
 import { ALIYUN_PACK_SNAPSHOT_BASELINE_KIND, type AliyunSnapshotEvent, type AliyunSnapshotHistory, aliyunSnapshotHistoryStartAt, collectAliyunPackSnapshotBaseline, collectAliyunSnapshotHistory, readAliyunPackSnapshotBaseline, readAliyunSnapshotEcsScope, verifyAliyunSnapshotEcsBillEvidence } from '../src/admin/aliyun-snapshot-ecs-evidence';
@@ -10,7 +10,7 @@ import { SingleInstanceBatchExecutionService } from '../src/admin/single-instanc
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { expiredSingleDestroyDecision } from '../src/provisioning/automatic-destroy-policy';
 import { resolveAliyunWindowsDnsHostImages } from '../src/provisioning/open-tofu-range-provisioner';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 
 describe('aliyun-packed-image-rejection', () => {
 const context = { id: 'context', provider: 'alibaba_cloud', accountUid: '123456', regionId: 'cn-beijing', accessKeyId: 'synthetic-key', accessKeySecret: 'synthetic-secret' } as CloudAccountContextCredentials;
@@ -163,7 +163,7 @@ function proof(): PlatformBillingProof {
   const host = source();
   const disk = { ...host, id: 'ledger-disk', cloudResourceType: 'disk', cloudResourceId: 'd-owned' } as BillingLedgerResourceRecord;
   const snapshot = { ...host, id: 'ledger-snapshot', cloudResourceType: 'snapshot', cloudResourceId: 's-owned', billingStartAt: new Date('2026-10-09T01:00:00Z'), releasedAt: new Date('2026-10-10T01:00:00Z') } as BillingLedgerResourceRecord;
-  return { ledgers: [host, disk, snapshot], packedImages: [artifact()], imageImports: [], cosBuckets: [], createdLedgerIds: new Set([host.id, disk.id, snapshot.id]), unverifiedSourceLedgerIds: new Set(),
+  return { ledgers: [host, disk, snapshot], packedImages: [artifact()], imageImports: [], createdLedgerIds: new Set([host.id, disk.id, snapshot.id]), unverifiedSourceLedgerIds: new Set(),
     creationJobs: new Map([[host.id, { id: 'job-create', createdAt: new Date('2026-10-09T00:00:00Z'), startedAt: new Date('2026-10-09T00:00:00Z') } as ProvisionJobRecord]]) };
 }
 
@@ -418,7 +418,7 @@ describe('Submission-time Alibaba snapshot baseline', () => {
     expect(value?.sourceDisks[0].snapshotIds).toEqual(['s-foreign']);
   });
   it.each([true, false])('pack begin persists baseline when complete=%s while never creating or retrying cloud resources', async complete => {
-    const repository = createMemoryAdminRepository();
+    const { prisma, adminTx } = createPrismaStub();
     const context: CloudAccountContextCredentials = { id: 'ctx-owned', provider: 'alibaba_cloud', accountUid: '123456', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h',
       accessKeyId: 'mock-ak', accessKeySecret: 'mock-sk', imageImportBucket: '', status: 'ready' };
     const calls: URLSearchParams[] = [];
@@ -428,10 +428,10 @@ describe('Submission-time Alibaba snapshot baseline', () => {
     });
     const spy = jest.spyOn(globalThis, 'fetch').mockImplementation(fetcher as typeof fetch);
     try {
-      const service = new PackedImagesService(repository, {} as CloudAccountContextsService);
+      const service = new PackedImagesService(prisma, {} as CloudAccountContextsService, undefined, adminTx);
       const value = await service.begin({ cloudAccountContextId: 'ctx-owned', cloudAccountUid: '123456', regionId: 'cn-hangzhou', ownerUserId: 'user-owned', sourceRangeInstanceId: 'range-owned', sourceHostKey: 'ecs-owned', sourceInstanceId: 'i-owned' }, context);
       expect(Boolean(value.sourceSnapshotBaseline)).toBe(complete);
-      expect(await repository.listPackedImageArtifacts()).toHaveLength(1);
+      expect(await prisma.packedImageArtifact.findMany()).toHaveLength(1);
       expect(calls.every(params => params.get('Action')?.startsWith('Describe'))).toBe(true);
     } finally { spy.mockRestore(); }
   });

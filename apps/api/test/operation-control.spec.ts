@@ -1,11 +1,14 @@
 import { ConflictException } from '@nestjs/common';
 
 import { OperationControlService } from '../src/operations/operation-control.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import * as adminQueries from '../src/database/admin-queries';
+
 const workspace = { cloudWorkspaceId: 'workspace-a', provider: 'alibaba_cloud' as const, accountUid: 'synthetic-account-a' };
 
 describe('OperationControlService', () => {
+  afterEach(() => jest.restoreAllMocks());
   const context = {
     user: { id: 'user-1', username: 'alice', role: 'user' as const },
     source: 'mcp' as const,
@@ -13,7 +16,8 @@ describe('OperationControlService', () => {
   };
 
   it('generates a fresh key for each implicit operation and binds a keyless replay to its confirmation', async () => runInCloudWorkspace(workspace, async () => {
-    const service = new OperationControlService(createMemoryAdminRepository());
+    const { prisma, adminTx } = createPrismaStub();
+    const service = new OperationControlService(prisma, adminTx);
     const execute = jest.fn().mockResolvedValue({ status: 'submitted' });
     const input = {
       context,
@@ -36,7 +40,8 @@ describe('OperationControlService', () => {
   }));
 
   it.each(['actor', 'client', 'tool', 'arguments', 'key'])('rejects a confirmation with a different %s', async (changed) => runInCloudWorkspace(workspace, async () => {
-    const service = new OperationControlService(createMemoryAdminRepository());
+    const { prisma, adminTx } = createPrismaStub();
+    const service = new OperationControlService(prisma, adminTx);
     const execute = jest.fn().mockResolvedValue({ status: 'submitted' });
     const input = {
       context,
@@ -57,53 +62,27 @@ describe('OperationControlService', () => {
   }));
 
   it('requires one matching confirmation and reuses an idempotent result', async () => runInCloudWorkspace(workspace, async () => {
-    const repository = createMemoryAdminRepository();
-    const service = new OperationControlService(repository);
+    const { prisma, adminTx } = createPrismaStub();
+    const service = new OperationControlService(prisma, adminTx);
     const execute = jest.fn().mockResolvedValue({ batchId: 'batch-1' });
     const input = {
-      context: {
-        user: { id: 'user-1', username: 'alice', role: 'user' as const },
-        source: 'mcp' as const,
-        oauthClientId: 'mcp-gateway',
-      },
-      metadata: { requestId: 'request-1', idempotencyKey: 'idem-1', confirmationId: null },
-      toolName: 'single_instance_batch_launch',
-      arguments: { name: 'exercise', password: 'secret' },
-      targetType: 'single_instance_batch',
-      resolveConfirmation: jest.fn().mockResolvedValue({
-        targetId: 'image-1',
-        targetSnapshot: { imageId: 'image-1' },
-        summary: { targetName: 'exercise' },
-      }),
+      context, metadata: { requestId: 'request-1', idempotencyKey: 'idem-1', confirmationId: null },
+      toolName: 'single_instance_batch_launch', arguments: { name: 'exercise', password: 'secret' }, targetType: 'single_instance_batch',
+      resolveConfirmation: jest.fn().mockResolvedValue({ targetId: 'image-1', targetSnapshot: { imageId: 'image-1' }, summary: { targetName: 'exercise' } }),
       execute,
     };
 
-    let confirmationId: string;
-    try {
-      await service.executeConfirmed(input);
-      throw new Error('expected confirmation requirement');
-    } catch (error) {
-      expect(error).toBeInstanceOf(ConflictException);
-      const response = (error as ConflictException).getResponse() as { confirmationId: string; idempotencyKey: string };
-      confirmationId = response.confirmationId;
-      expect(response.idempotencyKey).toBe('idem-1');
-    }
-
-    await expect(
-      service.executeConfirmed({ ...input, metadata: { ...input.metadata, confirmationId: confirmationId! } }),
-    ).resolves.toMatchObject({ batchId: 'batch-1' });
-
-    await expect(
-      service.executeConfirmed({ ...input, metadata: { ...input.metadata, confirmationId: null } }),
-    ).resolves.toMatchObject({ status: 'succeeded', result: { batchId: 'batch-1' } });
+    const req = await confirmationRequired(() => service.executeConfirmed(input));
+    expect(req.idempotencyKey).toBe('idem-1');
+    await expect(service.executeConfirmed({ ...input, metadata: { ...input.metadata, confirmationId: req.confirmationId } })).resolves.toMatchObject({ batchId: 'batch-1' });
+    await expect(service.executeConfirmed({ ...input, metadata: { ...input.metadata, confirmationId: null } })).resolves.toMatchObject({ status: 'succeeded', result: { batchId: 'batch-1' } });
     expect(execute).toHaveBeenCalledTimes(1);
   }));
 
   it('rejects a confirmation replay after changing workspace and binds audits to the selected account', async () => {
-    const base = createMemoryAdminRepository();
-    const audit = jest.fn(base.appendOperationAuditEvent);
-    const repository = { ...base, appendOperationAuditEvent: audit };
-    const service = new OperationControlService(repository);
+    const { prisma, adminTx } = createPrismaStub();
+    const audit = jest.spyOn(adminQueries, 'appendOperationAuditEventQuery');
+    const service = new OperationControlService(prisma, adminTx);
     const execute = jest.fn().mockResolvedValue({ status: 'submitted' });
     const input = {
       context, metadata: { requestId: 'request-cross-space', idempotencyKey: 'same-key', confirmationId: null as string | null },
@@ -115,11 +94,12 @@ describe('OperationControlService', () => {
       ...input, metadata: { ...input.metadata, confirmationId: required.confirmationId },
     }))).rejects.toThrow('Operation confirmation does not match this request');
     expect(execute).not.toHaveBeenCalled();
-    expect(audit.mock.calls.map(([row]) => row.cloudWorkspaceId)).toEqual(['workspace-a', 'workspace-a', 'workspace-b']);
+    expect(audit.mock.calls.map(([, row]) => row.cloudWorkspaceId)).toEqual(['workspace-a', 'workspace-a', 'workspace-b']);
   });
 
   it('runs the same explicit idempotency key independently in two account workspaces', async () => {
-    const service = new OperationControlService(createMemoryAdminRepository());
+    const { prisma, adminTx } = createPrismaStub();
+    const service = new OperationControlService(prisma, adminTx);
     const execute = jest.fn().mockResolvedValue({ status: 'submitted' });
     const input = {
       context, metadata: { requestId: 'request-1', idempotencyKey: 'shared-key', confirmationId: null as string | null },
@@ -137,10 +117,9 @@ describe('OperationControlService', () => {
   });
 
   it('rejects a forged audit workspace even when its actor is unchanged', async () => {
-    const base = createMemoryAdminRepository();
-    const audit = jest.fn(base.appendOperationAuditEvent);
-    const repository = { ...base, appendOperationAuditEvent: audit };
-    const service = new OperationControlService(repository);
+    const { prisma, adminTx } = createPrismaStub();
+    const audit = jest.spyOn(adminQueries, 'appendOperationAuditEventQuery');
+    const service = new OperationControlService(prisma, adminTx);
     await expect(runInCloudWorkspace(workspace, () => service.audit({
       cloudWorkspaceId: 'workspace-b', operationId: 'operation-a', requestId: 'request-a', actorUserId: context.user.id,
       source: 'mcp', toolName: 'admin_user_create', phase: 'requested',

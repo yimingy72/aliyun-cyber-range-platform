@@ -1,6 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PrismaClient } from '@aliyun-cyber-range/database/generated/client';
+import {
+  openPackedEnvelope,
+  parseHexAes256Key,
+  sealPackedEnvelope,
+} from '@aliyun-cyber-range/scenario-runtime/server';
 import type { McpConfig } from './config';
 import { ADMIN_SCOPES } from './auth';
 import { consent, returnToAgent, serveOAuthPageAsset } from './oauth-pages';
@@ -27,20 +32,15 @@ class OAuthError extends Error {
 }
 
 function cryptoKey() {
-  const key = process.env.OIDC_MCP_BROKER_KEY;
-  if (!key || !/^[0-9a-f]{64}$/i.test(key)) throw new OAuthError('temporarily_unavailable', 503);
-  return Buffer.from(key, 'hex');
+  const key = parseHexAes256Key(process.env.OIDC_MCP_BROKER_KEY);
+  if (!key) throw new OAuthError('temporarily_unavailable', 503);
+  return key;
 }
 function seal(token: string) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', cryptoKey(), iv);
-  return Buffer.concat([iv, cipher.update(token), cipher.final(), cipher.getAuthTag()]).toString('base64url');
+  return sealPackedEnvelope(cryptoKey(), token, { tagPosition: 'end' });
 }
 function open(sealed: string) {
-  const bytes = Buffer.from(sealed, 'base64url');
-  const cipher = createDecipheriv('aes-256-gcm', cryptoKey(), bytes.subarray(0, 12));
-  cipher.setAuthTag(bytes.subarray(-16));
-  return Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString();
+  return openPackedEnvelope(cryptoKey(), sealed, { tagPosition: 'end', allowEmptyCiphertext: true });
 }
 async function save(kind: string, payload: object, seconds: number, handle = random()) {
   const id = digest(handle);

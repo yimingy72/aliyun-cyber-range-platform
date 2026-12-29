@@ -1,4 +1,4 @@
-import type { RangeInstanceRecord } from '../src/admin/admin.repository';
+import type { RangeInstanceRecord } from '../src/admin/admin-record.types';
 import { imageRpc } from '../src/admin/aliyun-image-rpc';
 import { PackedImagesService } from '../src/admin/packed-images.service';
 import { RangeInstanceNodeActionsService } from '../src/admin/range-instance-node-actions.service';
@@ -14,7 +14,7 @@ import type { AuthenticatedPlatformRequest } from '../src/auth/request-auth-cont
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { attachmentObject, DEFAULT_LOCAL_ATTACHMENT_ROOT } from '../src/teaching/practical-attachment-store';
 import { WorkspaceAttachmentStorage } from '../src/teaching/workspace-attachment-storage';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 
@@ -113,7 +113,7 @@ describe('MCP controller confirmation cycles', () => {
     const submit = jest.fn().mockResolvedValue({ status: 'pending', jobId: 'original-job' });
     const controller = new SingleInstancesController({ mcpUsesDelegation: delegated, workspacePower: submit,
       prepareWorkspacePowerConfirmation: async () => ({ targetId: 'one', targetSnapshot: { mode: 'workspace', targetId: 'one', action: 'resume', expectedVersion: 'v1', requestId: 'one-request' }, summary: {} }),
-    } as never, new OperationControlService(createMemoryAdminRepository()), {} as never, { validateTarget: () => ({ kind: 'single', id: 'one' }) } as never);
+    } as never, new OperationControlService(createPrismaStub().prisma), {} as never, { validateTarget: () => ({ kind: 'single', id: 'one' }) } as never);
     const req = { ...request, headers: { 'x-idempotency-key': 'stable' } };
     const send = (current: AuthenticatedPlatformRequest) => controller.immediatePower(current, 'one', { action: 'resume' });
     await expect(confirm(send, req)).resolves.toMatchObject({ jobId: 'original-job' });
@@ -129,7 +129,7 @@ describe('MCP controller confirmation cycles', () => {
     const controller = new RangesController(
       { prepareActionConfirmation: async () => ({ targetId: 'range-1', targetSnapshot: null, summary: {} }) } as unknown as RangeInstancesService,
       { run } as unknown as RangeInstanceNodeActionsService,
-      new OperationControlService(createMemoryAdminRepository()),
+      new OperationControlService(createPrismaStub().prisma),
     );
     const action = (current: AuthenticatedPlatformRequest) => controller.runNodeAction(current, 'range-1', 'ecs-1', 'reboot', {});
     await confirm(action);
@@ -141,7 +141,7 @@ describe('MCP controller confirmation cycles', () => {
     const updateSnapshot = jest.fn().mockResolvedValue({ accessKeyId: 'test-key', accessKeySecret: 'test-secret' });
     const controller = new SystemConfigController(
       { updateSnapshot } as unknown as SystemConfigService,
-      new OperationControlService(createMemoryAdminRepository()),
+      new OperationControlService(createPrismaStub().prisma),
     );
     const managerRequest = { ...request, adminUser: manager, authContext: { ...request.authContext, user: manager } };
     await confirm((current) => controller.updateSnapshot(current, { defaultRegion: 'cn-hangzhou' }), managerRequest);
@@ -162,7 +162,7 @@ describe('Unsupported cloud execution fences', () => {
   it('blocks unverified Tencent instances before reading any account credentials', async () => {
     const getAccountContextById = jest.fn();
     const service = new SingleInstanceBatchExecutionService({} as never, { getAccountContextById } as never);
-    await expect(service.resolveInstanceAccount({ cloudProvider: 'tencent_cloud' } as RangeInstanceRecord)).rejects.toThrow('完整冻结');
+    await expect(service.resolveInstanceAccount({ cloudProvider: 'tencent_cloud' } as RangeInstanceRecord)).rejects.toThrow('尚未开放');
     expect(getAccountContextById).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -176,12 +176,12 @@ describe('Unsupported cloud execution fences', () => {
 
   it('does not create or persist a network for an unknown provider', async () => {
     const bootstrapDefaultProfile = jest.fn();
-    const getSingleInstanceNetworkProfile = jest.fn();
-    const service = new SingleInstanceNetworkService({ getSingleInstanceNetworkProfile } as never, {} as never,
+    const findFirst = jest.fn();
+    const service = new SingleInstanceNetworkService({ singleInstanceNetworkProfile: { findFirst } } as never, {} as never,
       { bootstrapDefaultProfile } as never, { serialize: async (work: () => unknown) => work() } as never);
     await expect(service.ensureDefaultProfile({ ...account, provider: 'unknown_cloud' } as never)).rejects.toThrow('尚未开放');
     expect(bootstrapDefaultProfile).not.toHaveBeenCalled();
-    expect(getSingleInstanceNetworkProfile).not.toHaveBeenCalled();
+    expect(findFirst).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -191,17 +191,17 @@ describe('Unsupported cloud execution fences', () => {
   });
 
   it('rejects a missing Tencent physical node without any cloud operation', async () => {
-    const getRangeInstanceById = jest.fn().mockResolvedValue({ id: 'tc-range', cloudProvider: 'tencent_cloud', ownerUserId: 'owner' });
-    const service = new RangeInstanceNodeActionsService({ getRangeInstanceById } as never, {} as never, {} as never);
-    await expect(service.run('tc-range', 'host', 'reboot', {}, { id: 'owner', role: 'user' })).rejects.toThrow('host node not found');
+    const findUnique = jest.fn().mockResolvedValue({ id: 'tc-range', cloudProvider: 'tencent_cloud', ownerUserId: 'owner' });
+    const service = new RangeInstanceNodeActionsService({ rangeInstance: { findUnique } } as never, {} as never, {} as never);
+    await expect(service.run('tc-range', 'host', 'reboot', {}, { id: 'owner', role: 'user' })).rejects.toThrow('尚未开放');
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it('never submits an Alibaba image pack using a verified Tencent account', async () => {
-    const createPackedImageArtifact = jest.fn();
-    const service = new PackedImagesService({ createPackedImageArtifact, getRangeInstanceById: async () => null } as never, {} as never);
-    await expect(service.begin({ cloudAccountContextId: 'tc-context', cloudAccountUid: account.accountUid, regionId: account.defaultRegion, ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'ins-existing' }, { ...account, id: 'tc-context', regionId: account.defaultRegion, zoneId: account.defaultZoneId, status: 'ready' } as never)).rejects.toThrow('源实例缺少冻结');
-    expect(createPackedImageArtifact).not.toHaveBeenCalled();
+    const createPacked = jest.fn();
+    const service = new PackedImagesService({ packedImageArtifact: { create: createPacked }, rangeInstance: { findUnique: async () => null } } as never, {} as never);
+    await expect(service.begin({ cloudAccountContextId: 'tc-context', cloudAccountUid: account.accountUid, regionId: account.defaultRegion, ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'ins-existing' }, { ...account, id: 'tc-context', regionId: account.defaultRegion, zoneId: account.defaultZoneId, status: 'ready' } as never)).rejects.toThrow('尚未开放');
+    expect(createPacked).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 });

@@ -1,18 +1,34 @@
 import { resourceListFilter, type ResourceListFilterInput } from './resource-list-filter';
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
+import {
+  collectImageCatalogItemQuery,
+  collectPlatformImageAssetQuery,
+  getPlatformImageAssetByIdQuery,
+  hasActiveImageImportForArtifactQuery,
+  updateBillingLedgerResourceQuery,
+} from '../database/admin-queries';
+import {
+  AdminTransactionsService,
+  listPlatformImageAssetsQuery,
+  PLATFORM_IMAGE_ASSET_TAG_INCLUDE,
+  toPlatformImageAssetRecord,
+} from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
 
 import {
-  ADMIN_REPOSITORY,
-  type AdminRepository,
   type CloudImageScope,
   type CloudImageSnapshotRecord,
   type ImageCatalogItemRecord,
+  type PackedImageArtifactRecord,
   type PlatformImageAssetRecord,
   type PlatformImageTagRecord,
+  type RangeInstanceRecord,
+  type RangeTemplateRecord,
+  type RangeTemplateVersionRecord,
   type UpsertImageSnapshotInput,
-} from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+} from './admin-record.types';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames } from './creator-display';
 import type { PlatformImageView, UpdatePlatformImageDto } from './dto/platform-image.dto';
 import type { DeleteCustomImageDto } from './dto/image-catalog.dto';
@@ -23,7 +39,6 @@ import { aliyunImageMinimumSystemDiskSize, readAliyunImageSystemDisk } from './a
 import { isImageDeletionRejection } from './image-deletion-rejection';
 import { PackedImagesService } from './packed-images.service';
 import { SystemConfigService } from './system-config.service';
-import { deleteTencentImage, describeTencentImages } from './tencent-image-rpc';
 import {
   classifyOpenStackImageScope,
   createOpenStackImageClient,
@@ -164,11 +179,16 @@ export class ImageCatalogService {
   private readonly pendingSyncs = new Map<string, Promise<ImageCatalogScopePayload>>();
   private readonly pendingOpenStackSnapshotDeletions = new Map<string, string[]>();
 
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     @Optional() private readonly packedImages?: PackedImagesService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   listPublic() {
     return this.listScope('public');
@@ -213,13 +233,14 @@ export class ImageCatalogService {
     };
     const combined = Boolean(filter.creatorUserId) || view === 'selectable';
     const [published, owned] = await Promise.all([
-      combined || view === 'platform' ? this.adminRepository.listPlatformImageAssets({ ...baseFilter, visibility: 'platform', onlyAvailableSourceSnapshots: currentUser.role !== 'admin' }) : [],
-      canReadOwn && (combined || view === 'mine') ? this.adminRepository.listPlatformImageAssets({ ...baseFilter, ownerUserId: currentUser.id }) : [],
+      combined || view === 'platform' ? listPlatformImageAssetsQuery(this.prisma, { ...baseFilter, visibility: 'platform', onlyAvailableSourceSnapshots: currentUser.role !== 'admin' }) : [],
+      canReadOwn && (combined || view === 'mine') ? listPlatformImageAssetsQuery(this.prisma, { ...baseFilter, ownerUserId: currentUser.id }) : [],
     ]);
     const items = [...new Map([...published, ...owned].map(item => [item.id, item])).values()];
     const ids = [...new Set(items.flatMap(item => item.sourceSnapshotId ? [item.sourceSnapshotId] : []))];
     const [itemsWithCreatedBy, sourceSnapshots] = await Promise.all([
-      attachCreatedByUsernames(this.adminRepository, items), ids.length ? this.adminRepository.listImageSnapshots({ ids }) : [],
+      attachCreatedByUsernames(this.prisma, items),
+      ids.length ? (this.prisma.cloudImageSnapshot.findMany({ where: { id: { in: ids } }, orderBy: { createdAt: 'desc' } }) as Promise<CloudImageSnapshotRecord[]>) : [],
     ]);
     const sourceSnapshotsById = new Map(sourceSnapshots.map(snapshot => [snapshot.id, snapshot]));
     const liveCapacities = new Map<string, number>();
@@ -262,7 +283,7 @@ export class ImageCatalogService {
   }
 
   async listPlatformImageTags() {
-    const tags = await this.adminRepository.listPlatformImageTags();
+    const tags = await this.prisma.platformImageTag.findMany({ orderBy: { name: 'asc' } }) as PlatformImageTagRecord[];
 
     return {
       items: tags.map((tag) => this.toPlatformImageTagView(tag)),
@@ -276,7 +297,7 @@ export class ImageCatalogService {
 
     const name = input.name.trim();
     const normalizedName = this.normalizePlatformImageTagName(name);
-    const existingTags = await this.adminRepository.listPlatformImageTags();
+    const existingTags = await this.prisma.platformImageTag.findMany({ orderBy: { name: 'asc' } });
 
     if (existingTags.some((tag) => tag.normalizedName === normalizedName)) {
       throw new ConflictException('镜像标签已存在');
@@ -288,11 +309,13 @@ export class ImageCatalogService {
     const { name, normalizedName } = await this.preparePlatformImageTagCreation(input, currentUser);
 
     try {
-      const tag = await this.adminRepository.createPlatformImageTag({
-        name,
-        normalizedName,
-        createdByUserId: currentUser.id,
-      });
+      const tag = await this.prisma.platformImageTag.create({
+        data: {
+          name,
+          normalizedName,
+          createdByUserId: currentUser.id,
+        },
+      }) as PlatformImageTagRecord;
       return this.toPlatformImageTagView(tag);
     } catch (error) {
       if (this.isPlatformImageTagUniqueViolation(error)) {
@@ -305,21 +328,21 @@ export class ImageCatalogService {
 
   async preparePlatformImageTagDeletion(id: string, currentUser: SessionUserProfile) {
     if (currentUser.role !== 'admin') throw new ForbiddenException('Admin access required to delete platform image tags');
-    const [tag] = await this.adminRepository.listPlatformImageTagsByIds([id]);
+    const [tag] = await this.prisma.platformImageTag.findMany({ where: { id: { in: [id] } } }) as PlatformImageTagRecord[];
     if (!tag) throw new NotFoundException('镜像标签不存在');
     return this.toPlatformImageTagView(tag);
   }
 
   async deletePlatformImageTag(id: string, currentUser: SessionUserProfile) {
     await this.preparePlatformImageTagDeletion(id, currentUser);
-    if (!await this.adminRepository.deletePlatformImageTag(id)) throw new NotFoundException('镜像标签不存在');
+    if ((await this.prisma.platformImageTag.deleteMany({ where: { id } })).count !== 1) throw new NotFoundException('镜像标签不存在');
     return { removed: true, platformImageTagId: id };
   }
 
   private async prepareTagAssociation(id: string, input: SetPlatformImageTagsDto, currentUser: SessionUserProfile) {
     const asset = await this.getScopedPlatformAssetOrThrow(id, currentUser);
     const tagIds = [...new Set(input.tagIds)];
-    const tags = await this.adminRepository.listPlatformImageTagsByIds(tagIds);
+    const tags = tagIds.length ? await this.prisma.platformImageTag.findMany({ where: { id: { in: tagIds } } }) : [];
 
     if (tags.length !== tagIds.length) {
       throw new BadRequestException('镜像标签不存在');
@@ -336,7 +359,11 @@ export class ImageCatalogService {
     const { tagIds } = await this.prepareTagAssociation(id, input, currentUser);
 
     try {
-      const updatedAsset = await this.adminRepository.replacePlatformImageAssetTags(id, tagIds);
+      const updatedAsset = toPlatformImageAssetRecord(await this.prisma.platformImageAsset.update({
+        where: { id },
+        data: { tags: { deleteMany: {}, create: tagIds.map((tagId) => ({ tag: { connect: { id: tagId } } })) } },
+        include: PLATFORM_IMAGE_ASSET_TAG_INCLUDE,
+      }) as unknown as Omit<PlatformImageAssetRecord, 'tags'> & { tags: Array<{ tag: PlatformImageTagRecord }> });
       return this.withCreatorUsername(updatedAsset, currentUser);
     } catch (error) {
       // Deletion may win after validation; the nested write rolls back instead of leaving partial tags.
@@ -352,12 +379,8 @@ export class ImageCatalogService {
     return this.collectAvailableAsset(snapshotId, displayName, currentUser, visibility);
   }
 
-  collectMogongAsset(snapshotId: string, displayName: string, currentUser: SessionUserProfile) {
-    return this.collectAvailableAsset(snapshotId, displayName, currentUser, 'platform');
-  }
-
   private async collectAvailableAsset(snapshotId: string, displayName: string, currentUser: SessionUserProfile, visibility: 'private' | 'platform') {
-    const snapshot = await this.adminRepository.getImageSnapshotById(snapshotId);
+    const snapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as CloudImageSnapshotRecord | null;
 
     if (!snapshot) {
       throw new NotFoundException('Image snapshot not found');
@@ -369,16 +392,19 @@ export class ImageCatalogService {
       throw new NotFoundException('Image snapshot not found');
     }
 
-    if (!snapshot.isAvailable || snapshot.status === 'Missing' || await this.adminRepository.hasActiveImageImportForArtifact({ regionId: snapshot.regionId, sourceSnapshotId: snapshot.id, imageId: snapshot.imageId }) || await this.packedImages?.hasPending({ regionId: snapshot.regionId, imageId: snapshot.imageId, sourceSnapshotId: snapshot.id })) throw new ConflictException('来源镜像尚不可用或正在处理，不能收录。');
+    if (!snapshot.isAvailable || snapshot.status === 'Missing' || await hasActiveImageImportForArtifactQuery(this.prisma, { regionId: snapshot.regionId, sourceSnapshotId: snapshot.id, imageId: snapshot.imageId }) || await this.packedImages?.hasPending({ regionId: snapshot.regionId, imageId: snapshot.imageId, sourceSnapshotId: snapshot.id })) throw new ConflictException('来源镜像尚不可用或正在处理，不能收录。');
     if (accountContext.cloudAccountContextId && snapshot.regionId !== accountContext.defaultRegion) {
       await this.systemConfigService.prepareImageRegion(accountContext, snapshot.regionId);
     }
-    const [existing] = await this.adminRepository.listPlatformImageAssets({ provider: snapshot.provider, accountUid: snapshot.accountUid, regionId: snapshot.regionId, imageId: snapshot.imageId });
+    const [existing] = await listPlatformImageAssetsQuery(this.prisma, { provider: snapshot.provider, accountUid: snapshot.accountUid, regionId: snapshot.regionId, imageId: snapshot.imageId });
     if (existing) {
       if (existing.visibility === 'private' && existing.ownerUserId !== currentUser.id) throw new NotFoundException('Image snapshot not found');
       return this.withCreatorUsername(existing, currentUser);
     }
-    const [packed] = await this.adminRepository.listPackedImageArtifacts({ imageId: snapshot.imageId, cloudAccountUid: snapshot.accountUid ?? undefined, regionId: snapshot.regionId });
+    const [packed] = await this.prisma.packedImageArtifact.findMany({
+      where: { imageId: snapshot.imageId, cloudAccountUid: snapshot.accountUid ?? undefined, regionId: snapshot.regionId },
+      orderBy: { createdAt: 'desc' },
+    });
     if (packed && packed.status !== 'deleted') {
       if (packed.ownerUserId !== currentUser.id) throw new NotFoundException('Image snapshot not found');
       if (visibility === 'private') throw new ConflictException('请先按原打包来源恢复镜像资产。');
@@ -386,7 +412,7 @@ export class ImageCatalogService {
       const asset = await this.packedImages.restoreAsset(packed.id, snapshotId, displayName);
       return this.withCreatorUsername(asset, currentUser);
     }
-    const asset = await this.adminRepository.collectPlatformImageAsset({
+    const asset = await collectPlatformImageAssetQuery(this.prisma, {
       preserveExisting: true,
       snapshotId,
       displayName,
@@ -486,7 +512,7 @@ export class ImageCatalogService {
         if (resolvedProps.os_type) {
           const source = await this.resolvePlatformAssetSnapshot(asset);
           if (source) {
-            await this.adminRepository.upsertImageSnapshots({
+            await this.adminTx.upsertImageSnapshots({
               provider: 'openstack',
               accountUid: source.accountUid,
               regionId: source.regionId,
@@ -513,14 +539,14 @@ export class ImageCatalogService {
     try {
       const updated =
         input.displayName !== undefined || visibility !== undefined
-          ? await this.adminRepository.updatePlatformImageAsset(
-              id,
-              {
+          ? toPlatformImageAssetRecord(await this.prisma.platformImageAsset.update({
+              where: { id, ownerUserId: asset.ownerUserId, visibility: asset.visibility },
+              data: {
                 displayName: input.displayName ?? asset.displayName,
                 ...(visibility !== undefined ? { visibility } : {}),
               },
-              { ownerUserId: asset.ownerUserId, visibility: asset.visibility },
-            )
+              include: PLATFORM_IMAGE_ASSET_TAG_INCLUDE,
+            }) as unknown as Omit<PlatformImageAssetRecord, 'tags'> & { tags: Array<{ tag: PlatformImageTagRecord }> })
           : asset;
       const view = await this.withCreatorUsername(updated, currentUser);
       return updatedGlanceProperties ? { ...view, glanceProperties: updatedGlanceProperties } : view;
@@ -540,13 +566,13 @@ export class ImageCatalogService {
     }
     await this.assertPlatformAssetNotImporting(asset);
     await this.assertPlatformAssetNotReferencedByPublishedTemplates(asset);
-    await this.adminRepository.deletePlatformImageAsset(id);
+    await this.prisma.platformImageAsset.delete({ where: { id } });
   }
 
   async prepareOwnedImageDeletion(id: string, currentUser: SessionUserProfile) {
     const asset = await this.getScopedPlatformAssetOrThrow(id, currentUser);
     if (asset.ownerUserId !== currentUser.id) throw new ForbiddenException('只能删除自己创建的云镜像。');
-    const snapshot = asset.sourceSnapshotId && await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId);
+    const snapshot = asset.sourceSnapshotId ? await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } }) as CloudImageSnapshotRecord | null : null;
     const account = await this.selectedContext();
     if (!snapshot || snapshot.scope !== 'custom' || snapshot.imageId !== asset.imageId ||
       !account.accountUidResolved || !account.accountUid || !this.isSnapshotInScope(snapshot, account)) {
@@ -554,7 +580,14 @@ export class ImageCatalogService {
     }
     await this.assertPlatformAssetNotImporting(asset);
     const packedOwner = await this.readPackedImageOwner(snapshot, asset.id);
-    const importOwner = await this.adminRepository.findImageImportOwner(snapshot, asset.id);
+    const importJob = await this.prisma.imageImportJob.findFirst({
+      where: {
+        cloudProvider: snapshot.provider, cloudAccountUid: snapshot.accountUid, regionId: snapshot.regionId,
+        imageId: snapshot.imageId, sourceSnapshotId: snapshot.id, platformImageAssetId: asset.id,
+      },
+      select: { ownerUserId: true },
+    });
+    const importOwner = importJob?.ownerUserId ?? null;
     if ([packedOwner, importOwner].some(owner => owner && owner !== currentUser.id) ||
       (packedOwner !== currentUser.id && importOwner !== currentUser.id)) {
       throw new ForbiddenException('仅支持删除来源可核验的本人导入或打包镜像。');
@@ -569,20 +602,20 @@ export class ImageCatalogService {
   }
 
   private async readPackedImageOwner(snapshot: CloudImageSnapshotRecord, assetId?: string) {
-    const artifacts = await this.adminRepository.listPackedImageArtifacts({ sourceSnapshotId: snapshot.id });
+    const artifacts = await this.prisma.packedImageArtifact.findMany({ where: { sourceSnapshotId: snapshot.id }, orderBy: { createdAt: 'desc' } });
     return artifacts.find(artifact => artifact.imageId === snapshot.imageId && artifact.cloudAccountUid === snapshot.accountUid &&
       artifact.regionId === snapshot.regionId && (artifact.cloudProvider ?? 'alibaba_cloud') === snapshot.provider &&
       (!assetId || artifact.platformImageAssetId === assetId))?.ownerUserId ?? null;
   }
 
   async collectFromSnapshot(snapshotId: string, displayName: string) {
-    const snapshot = await this.adminRepository.getImageSnapshotById(snapshotId);
+    const snapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as CloudImageSnapshotRecord | null;
 
     if (!snapshot) {
       throw new NotFoundException('Image snapshot not found');
     }
 
-    return this.adminRepository.collectImageCatalogItem({
+    return collectImageCatalogItemQuery(this.prisma, {
       displayName,
       imageId: snapshot.imageId,
       provider: snapshot.provider,
@@ -595,10 +628,10 @@ export class ImageCatalogService {
   }
 
   async prepareCustomDelete(snapshotId: string, currentUser: SessionUserProfile, deleteOwnedSnapshots: boolean) {
-    const snapshot = await this.adminRepository.getImageSnapshotById(snapshotId);
+    const snapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as CloudImageSnapshotRecord | null;
     if (!snapshot || snapshot.scope !== 'custom') throw new NotFoundException('Image snapshot not found');
     if (deleteOwnedSnapshots) {
-      const [artifact] = await this.adminRepository.listPackedImageArtifacts({ sourceSnapshotId: snapshotId });
+      const [artifact] = await this.prisma.packedImageArtifact.findMany({ where: { sourceSnapshotId: snapshotId }, orderBy: { createdAt: 'desc' } });
       if (!artifact || artifact.cloudAccountUid !== snapshot.accountUid || artifact.regionId !== snapshot.regionId || artifact.imageId !== snapshot.imageId
         || (currentUser.role !== 'admin' && artifact.ownerUserId !== currentUser.id)) throw new ForbiddenException('仅 owner 或管理员可完整回收已验证的平台打包镜像。');
     } else {
@@ -611,7 +644,7 @@ export class ImageCatalogService {
   }
 
   async deleteCustomSnapshot(snapshotId: string, options: DeleteCustomImageDto = {}, currentUser?: SessionUserProfile) {
-    const snapshot = await this.adminRepository.getImageSnapshotById(snapshotId);
+    const snapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as CloudImageSnapshotRecord | null;
 
     if (!snapshot) {
       throw new NotFoundException('Image snapshot not found');
@@ -656,7 +689,7 @@ export class ImageCatalogService {
       this.pendingOpenStackSnapshotDeletions.set(pendingKey, openStackAssociatedSnapshotIds);
       // Persist pending Cinder snapshot IDs BEFORE guardCloudImageRemoval so reservation.reservedAt
       // stays untouched (allowing exact restore on Glance rejection) while surviving crashes/restarts.
-      await this.adminRepository.upsertImageSnapshots({
+      await this.adminTx.upsertImageSnapshots({
         provider: 'openstack',
         accountUid: snapshot.accountUid,
         regionId: snapshot.regionId,
@@ -676,12 +709,10 @@ export class ImageCatalogService {
         ],
       });
     }
-    const reservation = await this.adminRepository.guardCloudImageRemoval(snapshot, true);
+    const reservation = await this.adminTx.guardCloudImageRemoval(snapshot, true);
     if (currentImage && reservation && !/^deleting\b/i.test(currentImage.Status ?? '')) {
       try {
-        if (accountContext.provider === 'tencent_cloud') {
-          await deleteTencentImage(this.tencentCredentials(accountContext), snapshot.imageId);
-        } else if (accountContext.provider === 'openstack') {
+        if (accountContext.provider === 'openstack') {
           const client = createOpenStackImageClient(accountContext, snapshot.regionId);
           await client.deleteImage(snapshot.imageId, { regionId: snapshot.regionId, ignoreNotFound: true });
         } else {
@@ -695,11 +726,11 @@ export class ImageCatalogService {
         }
       } catch (error) {
         if (isImageDeletionRejection(error)) {
-          await this.adminRepository.restoreRejectedCloudImageRemoval(reservation);
+          await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
           if (accountContext.provider === 'openstack' && openStackAssociatedSnapshotIds.length > 0) {
             this.pendingOpenStackSnapshotDeletions.delete(pendingKey);
             const original = reservation.snapshots.find((row) => row.id === snapshot.id) ?? reservation.snapshots[0];
-            await this.adminRepository.upsertImageSnapshots({
+            await this.adminTx.upsertImageSnapshots({
               provider: 'openstack',
               accountUid: snapshot.accountUid,
               regionId: snapshot.regionId,
@@ -722,7 +753,7 @@ export class ImageCatalogService {
         }
         throw error;
       }
-      await this.adminRepository.disableCloudImageAssets(snapshot);
+      await this.adminTx.disableCloudImageAssets(snapshot);
       currentImage = await this.describeImageById(snapshot.imageId, accountContext);
     }
     if (currentImage) throw new ConflictException('云镜像删除尚未确认，请用相同目标重试。');
@@ -736,7 +767,7 @@ export class ImageCatalogService {
         remaining.shift();
         if (remaining.length > 0) {
           this.pendingOpenStackSnapshotDeletions.set(pendingKey, [...remaining]);
-          await this.adminRepository.upsertImageSnapshots({
+          await this.adminTx.upsertImageSnapshots({
             provider: 'openstack',
             accountUid: snapshot.accountUid,
             regionId: snapshot.regionId,
@@ -761,7 +792,7 @@ export class ImageCatalogService {
     }
 
     // ponytail: O(n) ledger scan is fine for now; add a dedicated repository query once image billing volume grows.
-    const ledgerResources = await this.adminRepository.listBillingLedgerResources();
+    const ledgerResources = await this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } });
     const associatedSnapshotSet = new Set(openStackAssociatedSnapshotIds);
     await Promise.all(
       ledgerResources
@@ -775,15 +806,15 @@ export class ImageCatalogService {
               (item.cloudResourceType === 'snapshot' && associatedSnapshotSet.has(item.cloudResourceId))),
         )
         .map((item) =>
-          this.adminRepository.updateBillingLedgerResource(item.id, {
+          updateBillingLedgerResourceQuery(this.prisma, item.id, {
             releasedAt: new Date(),
           }),
         ),
     );
 
-    await this.adminRepository.deletePlatformImageAssetsBySnapshotId(snapshot.id);
+    await this.prisma.platformImageAsset.deleteMany({ where: { sourceSnapshotId: snapshot.id } });
 
-    await this.adminRepository.completeCloudImageRemoval(snapshot);
+    await this.adminTx.completeCloudImageRemoval(snapshot);
     return { removed: true, snapshotId: snapshot.id };
   }
 
@@ -809,7 +840,7 @@ export class ImageCatalogService {
       }
     }
     const expectedWorkspaceId = snapshot.cloudWorkspaceId ?? 'legacy-unbound';
-    const artifacts = await this.adminRepository.listPackedImageArtifacts({ sourceSnapshotId: snapshot.id });
+    const artifacts = await this.prisma.packedImageArtifact.findMany({ where: { sourceSnapshotId: snapshot.id }, orderBy: { createdAt: 'desc' } }) as unknown as PackedImageArtifactRecord[];
     for (const artifact of artifacts) {
       if (
         (artifact.cloudProvider ?? 'alibaba_cloud') === 'openstack' &&
@@ -834,15 +865,15 @@ export class ImageCatalogService {
         ...(!accountContext.accountUid ? { regionId: accountContext.defaultRegion } : {}) };
 
     const [snapshots, catalogItems, packedArtifacts] = await Promise.all([
-      this.adminRepository.listImageSnapshots({
-        ...placement,
-        scope,
-      }),
-      this.adminRepository.listImageCatalogItems({
-        ...placement,
-        scope,
-      }),
-      scope === 'custom' ? this.adminRepository.listPackedImageArtifacts() : Promise.resolve([]),
+      this.prisma.cloudImageSnapshot.findMany({
+        where: { ...placement, scope },
+        orderBy: { createdAt: 'desc' },
+      }) as Promise<CloudImageSnapshotRecord[]>,
+      this.prisma.imageCatalogItem.findMany({
+        where: { ...placement, scope },
+        orderBy: { createdAt: 'desc' },
+      }) as Promise<ImageCatalogItemRecord[]>,
+      scope === 'custom' ? this.prisma.packedImageArtifact.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<PackedImageArtifactRecord[]> : Promise.resolve([]),
     ]);
     const cleanupBySnapshot = new Map(packedArtifacts.filter(artifact =>
       artifact.cloudAccountUid === accountContext.accountUid && (artifact.cloudProvider ?? 'alibaba_cloud') === accountContext.provider
@@ -914,7 +945,7 @@ export class ImageCatalogService {
     id: string,
     currentUser: SessionUserProfile,
   ): Promise<PlatformImageAssetRecord> {
-    const asset = await this.adminRepository.getPlatformImageAssetById(id);
+    const asset = await getPlatformImageAssetByIdQuery(this.prisma, id);
     const accountContext = await this.selectedContext();
 
     if (
@@ -929,7 +960,7 @@ export class ImageCatalogService {
   }
 
   private async assertPlatformAssetNotImporting(asset: PlatformImageAssetRecord) {
-    const importing = await this.adminRepository.hasActiveImageImportForArtifact({
+    const importing = await hasActiveImageImportForArtifactQuery(this.prisma, {
       regionId: asset.regionId,
       platformImageAssetId: asset.id,
       sourceSnapshotId: asset.sourceSnapshotId,
@@ -942,7 +973,7 @@ export class ImageCatalogService {
   }
 
   private async assertImageSnapshotNotImporting(snapshot: CloudImageSnapshotRecord) {
-    const importing = await this.adminRepository.hasActiveImageImportForArtifact({
+    const importing = await hasActiveImageImportForArtifactQuery(this.prisma, {
       regionId: snapshot.regionId,
       sourceSnapshotId: snapshot.id,
       imageId: snapshot.imageId,
@@ -954,7 +985,10 @@ export class ImageCatalogService {
   }
 
   private async assertPlatformAssetNotReferencedByPublishedTemplates(asset: PlatformImageAssetRecord) {
-    const templates = await this.adminRepository.listRangeTemplates();
+    const templates = await this.prisma.rangeTemplate.findMany({
+      include: { currentDraftVersion: true, currentPublishedVersion: true },
+      orderBy: { createdAt: 'desc' },
+    }) as unknown as RangeTemplateRecord[];
     const publishedTemplates = templates.filter(
       (template) => template.visibility === 'platform' && Boolean(template.currentPublishedVersionId),
     );
@@ -964,7 +998,7 @@ export class ImageCatalogService {
         snapshot:
           template.currentPublishedVersion ??
           (template.currentPublishedVersionId
-            ? await this.adminRepository.getRangeTemplateVersionById(template.currentPublishedVersionId)
+            ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentPublishedVersionId } }) as unknown as RangeTemplateVersionRecord | null
             : null),
       })),
     );
@@ -994,7 +1028,7 @@ export class ImageCatalogService {
   }
 
   private async withCreatorUsername(asset: PlatformImageAssetRecord, currentUser?: SessionUserProfile) {
-    const [normalizedAsset] = await attachCreatedByUsernames(this.adminRepository, [asset]);
+    const [normalizedAsset] = await attachCreatedByUsernames(this.prisma, [asset]);
     return this.toPlatformImageAssetView(normalizedAsset, currentUser);
   }
 
@@ -1042,27 +1076,30 @@ export class ImageCatalogService {
 
   private async resolvePlatformAssetSnapshot(asset: PlatformImageAssetRecord): Promise<CloudImageSnapshotRecord | null> {
     if (asset.sourceSnapshotId) {
-      const sourceSnapshot = await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId);
+      const sourceSnapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } }) as CloudImageSnapshotRecord | null;
 
       if (sourceSnapshot) {
         return sourceSnapshot;
       }
     }
 
-    const [matchingSnapshot] = await this.adminRepository.listImageSnapshots({
-      provider: asset.provider,
-      accountUid: asset.accountUid,
-      regionId: asset.regionId,
-      scope: asset.sourceScope,
-      imageId: asset.imageId,
-    });
+    const [matchingSnapshot] = await this.prisma.cloudImageSnapshot.findMany({
+      where: {
+        provider: asset.provider,
+        accountUid: asset.accountUid,
+        regionId: asset.regionId,
+        scope: asset.sourceScope,
+        imageId: asset.imageId,
+      },
+      orderBy: { createdAt: 'desc' },
+    }) as CloudImageSnapshotRecord[];
 
     return matchingSnapshot ?? null;
   }
 
   private async assertCustomSnapshotNotInUse(snapshot: CloudImageSnapshotRecord, currentUser?: SessionUserProfile) {
-    await this.adminRepository.guardCloudImageRemoval(snapshot, false);
-    const assets = await this.adminRepository.listPlatformImageAssets({
+    await this.adminTx.guardCloudImageRemoval(snapshot, false);
+    const assets = await listPlatformImageAssetsQuery(this.prisma, {
       provider: snapshot.provider,
       accountUid: snapshot.accountUid,
       regionId: snapshot.regionId,
@@ -1071,11 +1108,11 @@ export class ImageCatalogService {
     const assetIds = new Set(assets.map((asset) => asset.id));
     const imageIds = new Set([snapshot.imageId]);
 
-    const instances = await this.adminRepository.listRangeInstances();
+    const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
     const sourceVersions = await Promise.all(instances.map((instance) =>
       instance.status !== 'destroyed' && !instance.singleInstanceConfig &&
       !instance.runtimeScenarioTemplateSpec && !instance.runtimeCompiledProvisionSpec && instance.sourceTemplateVersionId
-        ? this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId) : null,
+        ? this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as Promise<RangeTemplateVersionRecord | null> : null,
     ));
     const instanceBasis = new Map<string, string[]>();
     const referencingInstances = instances.filter((instance, index) => {
@@ -1101,14 +1138,17 @@ export class ImageCatalogService {
       return basis.length > 0;
     });
 
-    const templates = await this.adminRepository.listRangeTemplates();
+    const templates = await this.prisma.rangeTemplate.findMany({
+      include: { currentDraftVersion: true, currentPublishedVersion: true },
+      orderBy: { createdAt: 'desc' },
+    }) as unknown as RangeTemplateRecord[];
     const referencingTemplates: typeof templates = [];
     const templateBasis = new Map<string, string[]>();
     for (const template of templates) {
       const draft = template.currentDraftVersion ?? (template.currentDraftVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(template.currentDraftVersionId) : null);
+        ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentDraftVersionId } }) as unknown as RangeTemplateVersionRecord | null : null);
       const published = template.currentPublishedVersion ?? (template.currentPublishedVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(template.currentPublishedVersionId) : null);
+        ? await this.prisma.rangeTemplateVersion.findUnique({ where: { id: template.currentPublishedVersionId } }) as unknown as RangeTemplateVersionRecord | null : null);
       // Owners consume the current draft; other users consume the current public version, never historical versions.
       const consumedVersions = [{ version: draft ?? published,
         basis: draft ? 'current-draft' : published
@@ -1220,7 +1260,7 @@ export class ImageCatalogService {
         try {
           const observedAt = new Date();
           const snapshots = await this.readRegionImages({ ...account, defaultRegion: regionId }, scope, imageOwnerAlias, observedAt);
-          await this.adminRepository.reconcileImageSnapshots({ provider: account.provider, accountUid: account.accountUid, regionId, scope, snapshots, observedAt });
+          await this.adminTx.reconcileImageSnapshots({ provider: account.provider, accountUid: account.accountUid, regionId, scope, snapshots, observedAt });
         } catch (error) { failures.set(regionId, error); }
       }
     }));
@@ -1234,11 +1274,6 @@ export class ImageCatalogService {
 
   private async readRegionImages(accountContext: Awaited<ReturnType<ImageCatalogService['selectedContext']>>, scope: CloudImageScope,
     imageOwnerAlias: 'system' | 'self', lastSyncedAt: Date): Promise<UpsertImageSnapshotInput[]> {
-    if (accountContext.provider === 'tencent_cloud') {
-      const images = await describeTencentImages(this.tencentCredentials(accountContext), { scope });
-      return images.map(image => ({ imageId: image.ImageId, sourceImageName: image.ImageName, osType: image.OSType, platform: image.Platform,
-        architecture: image.Architecture, minimumSystemDiskSize: image.ImageSize, status: image.Status, isAvailable: image.Status === 'Available', lastSyncedAt }));
-    }
     if (accountContext.provider === 'openstack') {
       const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
       const primaryImages = await client.listImages({ status: 'active' }, accountContext.defaultRegion);
@@ -1339,9 +1374,6 @@ export class ImageCatalogService {
     imageId: string,
     accountContext: Awaited<ReturnType<SystemConfigService['getSelectedAccountContext']>>,
   ) {
-    if (accountContext.provider === 'tencent_cloud') {
-      return (await describeTencentImages(this.tencentCredentials(accountContext), { ImageId: imageId }))[0] ?? null;
-    }
     if (accountContext.provider === 'openstack') {
       const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
       const image = await client.getImage(imageId, accountContext.defaultRegion);
@@ -1372,14 +1404,6 @@ export class ImageCatalogService {
     const items = this.normalizeImages(response);
     if (cloudPage(response, 1, 100, items.length) !== items.length || items.length > 1 || items.some(item => item.ImageId !== imageId || !item.Status)) throw new Error('Invalid exact image query');
     return items[0] ?? null;
-  }
-
-  private tencentCredentials(account: Awaited<ReturnType<SystemConfigService['getSelectedAccountContext']>>) {
-    if (account.provider !== 'tencent_cloud' || !account.accountUidResolved || !account.accountUid || !account.cloudAccountContextId) {
-      throw new BadRequestException('腾讯云镜像操作缺少已验证账号配置。');
-    }
-    return { provider: account.provider, id: account.cloudAccountContextId, accountUid: account.accountUid,
-      regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret };
   }
 
   private async performAliyunRpcRequest<ResponsePayload>(input: {

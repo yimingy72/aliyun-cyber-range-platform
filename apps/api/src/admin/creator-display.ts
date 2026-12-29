@@ -1,4 +1,4 @@
-import type { AdminRepository } from './admin.repository';
+import { listVisibleCreatorUsernames, type PrismaDb } from '../database/admin-transactions.service';
 
 export const UNKNOWN_CREATOR_DISPLAY = '未记录';
 
@@ -7,8 +7,6 @@ export type CreatorRecord = {
   ownerUserId?: string | null;
   createdBy?: string | null;
 };
-
-type CreatorDirectory = Pick<AdminRepository, 'listCreatorUsernames'>;
 
 export function normalizeCreatorDisplayName(value?: string | null): string | null {
   const trimmed = value?.trim();
@@ -32,12 +30,12 @@ export function matchesCreatorFilter(
   return record.ownerUserId === creatorUserId;
 }
 
-export async function loadCreatorDisplay(repository: CreatorDirectory, records: CreatorRecord[]) {
+export async function loadCreatorDisplay(prisma: PrismaDb, records: CreatorRecord[]) {
   const ids = [...new Set(records.flatMap(record => [
     ...(record.creatorUserId ? [record.creatorUserId] : []),
     ...(record.ownerUserId ? [record.ownerUserId] : []),
   ]))];
-  const users = ids.length ? await repository.listCreatorUsernames(ids) : [];
+  const users = ids.length ? await listVisibleCreatorUsernames(prisma, ids) : [];
   const usernames = new Map(users.map(user => [user.id, user.username]));
   return <T extends CreatorRecord>(record: T): Omit<T, 'createdBy'> & { createdBy: string } => ({
     ...record,
@@ -46,8 +44,8 @@ export async function loadCreatorDisplay(repository: CreatorDirectory, records: 
 }
 
 export async function attachCreatedByUsernames<T extends CreatorRecord>(
-  repository: CreatorDirectory,
+  prisma: PrismaDb,
   records: T[],
 ): Promise<Array<Omit<T, 'createdBy'> & { createdBy: string }>> {
-  return records.map(await loadCreatorDisplay(repository, records));
+  return records.map(await loadCreatorDisplay(prisma, records));
 }

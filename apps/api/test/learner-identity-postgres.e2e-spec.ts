@@ -5,7 +5,6 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import http from 'supertest';
 
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
 import { PlatformSessionController } from '../src/admin/cloud-workspaces.controller';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
@@ -16,7 +15,6 @@ import { PlatformAccessService } from '../src/authorization/platform-access.serv
 import { PrismaService } from '../src/database/prisma.service';
 import { LearnerAuthController } from '../src/identity/learner-auth.controller';
 import { LearnerAuthService } from '../src/identity/learner-auth.service';
-import { IdentityImportService } from '../src/identity/identity-import.service';
 import { KeycloakAccountProvisioner } from '../src/identity/keycloak-account-provisioner';
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
 
@@ -35,7 +33,6 @@ isolated('learner identities (real PostgreSQL, signed JWT, HTTP)', () => {
   let auth: LearnerAuthService;
   let resolver: OidcPrincipalResolver;
   let classes: TeachingClassService;
-  let imports: IdentityImportService;
   let app: INestApplication;
   let issuer: string;
   let prefix: string;
@@ -74,11 +71,10 @@ isolated('learner identities (real PostgreSQL, signed JWT, HTTP)', () => {
     process.env.OIDC_UNIFIED_CLIENT_SECRET = browserSecret;
     db = new PrismaService({ datasources: { db: { url: databaseUrl! } } });
     const module = await Test.createTestingModule({ controllers: [LearnerAuthController, PlatformSessionController, LegacyRangeBoundaryController], providers: [
-      LearnerAuthService, OidcJwtVerifier, OidcPrincipalResolver, AdminAuthGuard, PlatformAccessService, IdentityImportService, TeachingClassService,
+      LearnerAuthService, OidcJwtVerifier, OidcPrincipalResolver, AdminAuthGuard, PlatformAccessService, TeachingClassService,
       { provide: PrismaService, useValue: db }, { provide: KeycloakIdentityService, useValue: identity }, { provide: KeycloakAccountProvisioner, useValue: directory },
-      { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
     ] }).compile();
-    auth = module.get(LearnerAuthService); resolver = module.get(OidcPrincipalResolver); classes = module.get(TeachingClassService); imports = module.get(IdentityImportService);
+    auth = module.get(LearnerAuthService); resolver = module.get(OidcPrincipalResolver); classes = module.get(TeachingClassService);
     await module.get(PlatformAccessService).ensurePresetRoles();
     app = module.createNestApplication(); await app.init();
   });
@@ -330,34 +326,6 @@ isolated('learner identities (real PostgreSQL, signed JWT, HTTP)', () => {
     const created = await classes.create(actor, '新班', undefined, '2099-01-01T00:00:00Z');
     expect(created.code).toBeTruthy(); expect(created.expiresAt).toBe('2099-01-01T00:00:00.000Z');
     await expect(db.teachingClass.update({ where: { id: created.id }, data: { code: 'changed' } })).rejects.toThrow('immutable');
-  });
-
-  it('retires synchronous import writes while preserving historical results and refusing directory takeover', async () => {
-    const actor = { id: id('staff'), role: 'user' as const };
-    await db.teachingClass.update({ where: { id: id('class-a') }, data: { name: '一班' } });
-    const csv = (username: string) => Buffer.from(`username,displayName,studentNo,className\n${username},学员,,一班\n`);
-    const usersBefore = await db.platformUser.count(), enrollmentsBefore = await db.classEnrollment.count();
-    const rejected = await imports.confirm(actor, 'fixture.csv', csv('same-new')).catch(error => error);
-    expect(rejected.getResponse()).toMatchObject({ code: 'LEGACY_IMPORT_READ_ONLY' });
-    expect(directory.createUser).not.toHaveBeenCalled();
-    expect(await db.platformUser.count()).toBe(usersBefore);
-    expect(await db.classEnrollment.count()).toBe(enrollmentsBefore);
-    // Class aliases, stable IDs and technical usernames are now exercised by the R1.2 durable import suite.
-    const legacy = await db.importBatch.create({ data: { id: id('legacy-import'), actorUserId: actor.id, cloudWorkspaceId: id('space-a') } });
-    const row = await db.importRow.create({ data: { id: id('legacy-row'), batchId: legacy.id, operationKey: id('legacy-key'), lineNumber: 2,
-      username: 'legacy-pending', displayName: '历史待核验', classId: id('class-a'), platformUserId: id('legacy-target'), action: 'create', status: 'pending' } });
-    const original = await db.identityProvisioning.create({ data: { id: id('legacy-provisioning'), operationKey: row.operationKey, username: row.username,
-      platformUserId: row.platformUserId, externalSubject: id('original-legacy-subject'), phase: 'identity_unconfirmed' } });
-    const retried = await imports.retry(actor, legacy.id, row.operationKey).catch(error => error);
-    expect(retried.getResponse()).toMatchObject({ code: 'LEGACY_IMPORT_READ_ONLY' });
-    await expect(imports.result(actor, legacy.id)).resolves.toContain('legacy-pending');
-    expect(await db.importRow.findUnique({ where: { id: row.id } })).toEqual(row);
-    expect(await db.identityProvisioning.findUnique({ where: { id: original.id } })).toEqual(original);
-    directory.findByUsername.mockResolvedValue({ id: 'unowned-directory-subject', enabled: true });
-    const collision = await imports.confirm(actor, 'fixture.csv', csv('no-takeover')).catch(error => error);
-    expect(collision.getResponse()).toMatchObject({ code: 'LEGACY_IMPORT_READ_ONLY' });
-    expect(directory.findByUsername).not.toHaveBeenCalled(); expect(directory.createUser).not.toHaveBeenCalled();
-    expect(await db.platformUser.count()).toBe(usersBefore); expect(await db.classEnrollment.count()).toBe(enrollmentsBefore);
   });
 
   it('limits public enumeration by address and never returns more than ten locators', async () => {

@@ -3,23 +3,22 @@ import { cloudExecutionHeld } from '@aliyun-cyber-range/database/backup-runtime'
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 
-import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 
-import {
-  ADMIN_REPOSITORY,
-  AdminRepository,
-  type BillingLedgerResourceRecord,
-  type CreateBillingLineItemInput,
-  type CreateBillingAnomalyInput,
-  type BillingLineItemRecord,
-} from './admin.repository';
+import type {
+  BillingLedgerResourceRecord,
+  CreateBillingLineItemInput,
+  CreateBillingAnomalyInput,
+  BillingLineItemRecord,
+} from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService, listBillingLineItemsQuery } from '../database/admin-transactions.service';
+import { createBillingLedgerResourceQuery, updateBillingLedgerResourceQuery } from '../database/admin-queries';
 import { assertAlibabaBillingContext, BillingBssClient, type SplitBillingProduct } from './billing-bss-client';
 import { BillingDecimal, billingAmountFields, isSupportedBillingAmount, parseBillingAmount } from './billing-amount';
 import { billingExpenseScope } from './billing-expense-scope';
 import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
 import { billRegionId, billRegionConflict, classifyPlatformBillLine, isAlibabaBillingPayload, isPlatformCreatedLedger, loadPlatformBillingProof, type PlatformBillingProof, ledgerBillingDateMatches, pendingPlatformBillingEvidence } from './billing-platform-scope';
-import { TencentBillingClient, type TencentBillingContext } from './tencent-billing-client';
-import { classifyTencentBillLine, isTencentBillingPayload, pendingTencentBillingEvidence, tencentBillRegionId, tencentCosBillLifetimeMatches } from './billing-platform-scope';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { currentBillingRows, currentBillingSyncBatchId, currentPlatformBillingProof, readPlatformBillingStartedAt } from './billing-current-scope';
 import { billingDayText, resolveBillingWindow } from './billing-window';
@@ -91,14 +90,18 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   private readonly runningWorkspaces = new Set<string>();
   private scheduledRunning = false;
 
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly billingBssClient: BillingBssClient,
     private readonly systemConfigService: SystemConfigService,
-    @Optional() private readonly tencentBillingClient?: TencentBillingClient,
     @Optional() private readonly openStackPricing?: OpenStackPricingService,
     @Optional() private readonly containerPersistence?: ContainerHostPoolPersistenceService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   onModuleInit() {
     const intervalMs = Number(process.env.BILLING_SYNC_INTERVAL_MS ?? '');
@@ -249,9 +252,8 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           proof,
         });
       }
-      if (!['alibaba_cloud', 'tencent_cloud'].includes(cloudConfig.provider)) throw new Error('当前云厂商尚未接入平台账单同步；原有账单已保留。');
-      if (cloudConfig.provider === 'alibaba_cloud') assertAlibabaBillingContext(cloudConfig);
-      if (cloudConfig.provider === 'tencent_cloud' && !this.tencentBillingClient) throw new Error('腾讯云尚未接入账单客户端；原有账单已保留。');
+      if (cloudConfig.provider !== 'alibaba_cloud') throw new Error('当前云厂商尚未接入平台账单同步；原有账单已保留。');
+      assertAlibabaBillingContext(cloudConfig);
       const scope = getCurrentCloudWorkspaceScope();
       if (scope && !('system' in scope) && (scope.provider !== cloudConfig.provider || scope.accountUid !== cloudConfig.accountUid)) {
         throw new Error('Billing synchronization account does not match its cloud workspace');
@@ -260,7 +262,6 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       if (!cloudAccountUid || !cloudConfig.accountUidResolved) throw new Error('账单同步需要已验证的云账号。');
       const dates = enumerateDates(startAt, endAt);
       let proof = await this.loadCurrentProof();
-      if (cloudConfig.provider === 'tencent_cloud') return await this.syncTencentDates({ dates, deferredDates, cloudConfig, proof });
       if (await this.repairImageLedgerOrigins(proof, cloudAccountUid)) proof = await this.loadCurrentProof();
       let importedLineItems = 0;
       let anomalyCount = 0;
@@ -274,7 +275,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           if (line.OwnerID !== undefined && String(line.OwnerID) !== cloudAccountUid) throw new Error('BSS returned a bill for a different resource account');
           if (line.BillingDate !== undefined && readString(line, 'BillingDate') !== billingDate) throw new Error('BSS returned a bill for a different billing date; previous bills were retained');
         }
-        if (await repairAlibabaLedgerOrigins(this.adminRepository, proof, items, cloudAccountUid, billingDate)) {
+        if (await repairAlibabaLedgerOrigins(this.prisma, proof, items, cloudAccountUid, billingDate, this.adminTx)) {
           proof = await this.loadCurrentProof();
         }
         const eipLedgers = proof.ledgers.filter(ledger => ledger.cloudProvider === 'alibaba_cloud'
@@ -310,7 +311,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
                 .filter(key => items.some(line => readString(line,key).includes(ledger.cloudResourceId))),
             }))}));
         }
-        const previous: BillingLineItemRecord[] = currentBillingRows(await this.adminRepository.listBillingLineItems({ cloudProvider: 'alibaba_cloud', cloudAccountUid, startAt: billingDate, endAt: billingDate }), this.platformBillingStartedAt)
+        const previous: BillingLineItemRecord[] = currentBillingRows(await listBillingLineItemsQuery(this.prisma, { cloudProvider: 'alibaba_cloud', cloudAccountUid, startAt: billingDate, endAt: billingDate }), this.platformBillingStartedAt)
           .filter(line => Boolean(this.previousVerifiedLedger(line, proof, billingDate, cloudAccountUid)));
         const resolved = await this.resolveSplitItems(items, billingDate, cloudAccountUid, cloudConfig, proof, previous);
         const dayItems = new Map<string, CreateBillingLineItemInput>();
@@ -387,7 +388,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
             }
           }
         }
-        await this.adminRepository.replaceBillingDay({ cloudProvider: 'alibaba_cloud', cloudAccountUid, billingDate, ...(this.platformBillingStartedAt ? { replacementSyncBatchId: syncBatchId } : {}), lineItems: [...dayItems.values()], anomalies: [...dayAnomalies.values()] });
+        await this.adminTx.replaceBillingDay({ cloudProvider: 'alibaba_cloud', cloudAccountUid, billingDate, ...(this.platformBillingStartedAt ? { replacementSyncBatchId: syncBatchId } : {}), lineItems: [...dayItems.values()], anomalies: [...dayAnomalies.values()] });
         importedLineItems += dayItems.size;
         anomalyCount += dayAnomalies.size;
       }
@@ -405,7 +406,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async loadCurrentProof() {
-    return currentPlatformBillingProof(await loadPlatformBillingProof(this.adminRepository), this.platformBillingStartedAt);
+    return currentPlatformBillingProof(await loadPlatformBillingProof(this.prisma), this.platformBillingStartedAt);
   }
 
   async prepareScopedRows(input: { billingDate: string; context: SystemCloudAccountContext; items: RawBillLine[]; splitInstanceId?: string;
@@ -414,7 +415,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     const { billingDate, context } = input, uid = context.accountUid;
     if (!uid || !context.accountUidResolved || context.provider !== 'alibaba_cloud') throw new Error('Unverified scoped billing account');
     const proof = await this.loadCurrentProof();
-    const previous = currentBillingRows(await this.adminRepository.listBillingLineItems({ cloudProvider: 'alibaba_cloud', cloudAccountUid: uid,
+    const previous = currentBillingRows(await listBillingLineItemsQuery(this.prisma, { cloudProvider: 'alibaba_cloud', cloudAccountUid: uid,
       startAt: billingDate, endAt: billingDate }), this.platformBillingStartedAt).filter(row => this.previousVerifiedLedger(row, proof, billingDate, uid)
         && input.items.some(item => readString(item,'ProductCode') === row.productCode && readString(item,'InstanceID') === readString(row.rawPayload,'InstanceID')));
     const issues: string[] = [];
@@ -463,68 +464,6 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
     }
     return {groups:[...groups.values()],coveredLedgerIds:[...covered],verifiedLedgerIds:[...new Set([...proof.createdLedgerIds,...(proof.snapshotParentProof?.createdLedgerIds??[])])],
       coveredCategories,rowCount:input.items.length,evidence:{snapshotHistories}};
-  }
-
-  private async syncTencentDates(input: { dates: string[]; deferredDates: string[]; cloudConfig: TencentBillingContext; proof: PlatformBillingProof }) {
-    if (!this.tencentBillingClient) throw new Error('Tencent billing client is unavailable');
-    const context = Object.freeze({ ...input.cloudConfig });
-    const accountUid = context.accountUid;
-    if (!accountUid || !context.accountUidResolved) throw new Error('Tencent billing requires a verified account UIN');
-    let importedLineItems = 0;
-    let anomalyCount = 0;
-    for (const month of [...new Set(input.dates.map(day => day.slice(0, 7)))]) {
-      // Read the complete monthly revision once; no day is replaced if a later page is incomplete or invalid.
-      const items = await this.tencentBillingClient.listMonthlyBillingItems({ month }, context);
-      for (const item of items) {
-        if (item.cloudProvider !== 'tencent_cloud' || item.cloudAccountUid !== accountUid || item.billingMonth !== month
-          || !isTencentBillingPayload(item.rawPayload) || item.rawPayload.OwnerUin !== accountUid || item.rawPayload.PayerUin !== accountUid
-          || item.rawPayload.BillDay !== `${item.billingDate} 00:00:00` || item.rawPayload.BillMonth !== `${month}-01 00:00:00`
-          || item.rawPayload.ResourceId !== item.cloudResourceId || item.rawPayload.Id !== item.sourceId
-          || !Array.isArray(item.rawPayload.ComponentSet) || !item.rawPayload.ComponentSet.length) throw new Error('Tencent billing source does not match its verified account, date or resource');
-      }
-      for (const day of input.dates.filter(date => date.slice(0, 7) === month)) {
-        const syncBatchId = currentBillingSyncBatchId(`billing-sync:tencent_cloud:${getCurrentCloudWorkspaceId() ?? 'legacy-unbound'}:${accountUid}:${day}`, this.platformBillingStartedAt);
-        const lineItems: CreateBillingLineItemInput[] = [];
-        const anomalies: CreateBillingAnomalyInput[] = [];
-        for (const item of items.filter(row => row.billingDate === day)) {
-          const classification = classifyTencentBillLine(item.rawPayload);
-          const region = tencentBillRegionId(item.rawPayload);
-          const candidates = input.proof.ledgers.filter(ledger => isPlatformCreatedLedger(ledger, input.proof)
-            && ledger.cloudProvider === 'tencent_cloud' && ledger.cloudAccountUid === accountUid
-            && ledger.cloudResourceId === item.cloudResourceId && ledger.cloudResourceType === classification.cloudResourceType
-            && ledger.regionId === region && day >= billingDayText(ledger.billingStartAt) && tencentCosBillLifetimeMatches(ledger, item.rawPayload, day));
-          const ledger = classification.kind === 'direct' && candidates.length === 1 ? candidates[0] : null;
-          const evidence = ledger ? null : pendingTencentBillingEvidence({ line: item.rawPayload, cloudAccountUid: accountUid, billingDate: day, proof: input.proof });
-          // External resources and account/region aggregate rows have no exact platform creation proof.
-          if (!ledger && !evidence) continue;
-          const components = item.rawPayload.ComponentSet as Record<string, unknown>[];
-          for (const [index, component] of components.entries()) {
-            const cost = component?.RealCost;
-            if (typeof cost !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(cost)) throw new Error('Tencent billing returned an invalid component amount; prior bills were retained');
-            const amount = new BillingDecimal(cost);
-            if (!isSupportedBillingAmount(amount)) throw new Error('Tencent billing amount exceeds ledger precision; prior bills were retained');
-            const rawPayload = { ...item.rawPayload, __platformBillingComponentIndex: index,
-              __platformBillingAmountBasis: 'ComponentSet.RealCost:CNY:yuan',
-              ...(ledger?.releasedAt && day > billingDayText(ledger.releasedAt) ? { __platformPostReleaseCharge: true } : {}),
-              ...(evidence ? { __platformBillingScope: evidence } : {}) };
-            const base = { cloudProvider: 'tencent_cloud' as const, cloudAccountUid: accountUid, syncBatchId,
-              sourceFingerprint: createHash('sha256').update(`${syncBatchId}:${item.sourceId}:${index}`).digest('hex'),
-              billCycle: month, billingDate: day, cloudResourceId: item.cloudResourceId,
-              cloudResourceType: classification.cloudResourceType, ...billingAmountFields(amount), currency: item.currency, rawPayload };
-            if (ledger) lineItems.push({ ...base, productCode: String(item.rawPayload.BusinessCode),
-              productDetail: readString(item.rawPayload, 'ProductCode') || null,
-              billItem: [readString(item.rawPayload, 'ActionType'), String(component.ComponentCode ?? component.ItemCode ?? index)].filter(Boolean).join(' / '),
-              ...billingExpenseScope(ledger), matchedLedgerId: ledger.id });
-            else anomalies.push({ ...base, reason: '已知平台创建资源的腾讯云账单产品、地域或来源尚待核实；未将该金额计入平台费用。' });
-          }
-        }
-        await this.adminRepository.replaceBillingDay({ cloudProvider: 'tencent_cloud', cloudAccountUid: accountUid, billingDate: day, ...(this.platformBillingStartedAt ? { replacementSyncBatchId: syncBatchId } : {}), lineItems, anomalies });
-        importedLineItems += lineItems.length;
-        anomalyCount += anomalies.filter(item => (item.rawPayload?.__platformBillingScope as { kind?: string })?.kind === 'resource_pending').length;
-      }
-    }
-    return { syncedDays: input.dates.length, importedLineItems, anomalyCount, deferredCount: input.deferredDates.length,
-      ...(input.deferredDates.length ? { deferredDates: input.deferredDates } : {}) };
   }
 
   private buildMatchedBillLine(input: {
@@ -691,7 +630,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       if (ledger.billingScope === scope && ledger.ownerUserId === ownerUserId && ledger.rangeInstanceId === rangeInstanceId
         && ledger.billingStartAt.getTime() === startAt.getTime() && JSON.stringify(tagsSnapshot) === JSON.stringify(ledger.tagsSnapshot)) continue;
       // Legacy catalog collection overwrote origins; restore only from an exact persisted creation artifact.
-      await this.adminRepository.updateBillingLedgerResource(ledger.id, { billingScope: scope, ownerUserId, rangeInstanceId,
+      await updateBillingLedgerResourceQuery(this.prisma, ledger.id, { billingScope: scope, ownerUserId, rangeInstanceId,
         billingStartAt: startAt, tagsSnapshot });
       changed = true;
     }
@@ -795,16 +734,11 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           const tagsChanged = JSON.stringify(matched.tagsSnapshot) !== JSON.stringify(nextTagsSnapshot);
           const releaseChanged =
             (matched.releasedAt?.getTime() ?? null) !== (effectiveReleasedAt?.getTime() ?? null);
-          if (
-            (tagsChanged || releaseChanged) &&
-            typeof this.adminRepository.updateBillingLedgerResource === 'function'
-          ) {
-            const updated = await this.adminRepository
-              .updateBillingLedgerResource(matched.id, {
-                ...(effectiveReleasedAt ? { releasedAt: effectiveReleasedAt } : {}),
-                tagsSnapshot: nextTagsSnapshot,
-              })
-              .catch(() => null);
+          if (tagsChanged || releaseChanged) {
+            const updated = await updateBillingLedgerResourceQuery(this.prisma, matched.id, {
+              ...(effectiveReleasedAt ? { releasedAt: effectiveReleasedAt } : {}),
+              tagsSnapshot: nextTagsSnapshot,
+            }).catch(() => null);
             if (updated) {
               const idx = activeLedgers.findIndex((l) => l.id === matched!.id);
               if (idx >= 0) activeLedgers[idx] = updated;
@@ -814,7 +748,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
 
-        if (typeof this.adminRepository.createBillingLedgerResource === 'function') {
+        if (typeof this.prisma.billingLedgerResource?.create === 'function') {
           const linkedInstance = instancesById.get(lease.instanceId) ?? null;
           const linkedJobs = jobsByInstanceId.get(lease.instanceId) ?? [];
           const createJob =
@@ -837,7 +771,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
             (typeof execCtx?.regionId === 'string' && execCtx.regionId.trim()) ||
             input.defaultRegion?.trim() ||
             'RegionOne';
-          const created = await this.adminRepository.createBillingLedgerResource({
+          const created = await createBillingLedgerResourceQuery(this.prisma, {
             cloudProvider: 'openstack',
             cloudAccountUid: input.cloudAccountUid,
             regionId: resolvedRegionId,
@@ -871,9 +805,9 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
       // P0-6: Preserve already-finalized historical days (< today) so subsequent pricing changes
       // can never retroactively overwrite historical billing records, while still allowing one
       // clean finalization pass after midnight if only intra-day partial rows (`finalized: false`) exist.
-      if (billingDate < todayBillingDate && typeof this.adminRepository.listBillingLineItems === 'function') {
+      if (billingDate < todayBillingDate && typeof this.prisma.billingLineItem?.findMany === 'function') {
         const dayStart = new Date(`${billingDate}T00:00:00.000Z`);
-        const existingItems = await this.adminRepository.listBillingLineItems({
+        const existingItems = await listBillingLineItemsQuery(this.prisma, {
           startAt: dayStart,
           endAt: dayStart,
           cloudProvider: 'openstack',
@@ -915,7 +849,7 @@ export class BillingSyncService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      await this.adminRepository.replaceBillingDay({
+      await this.adminTx.replaceBillingDay({
         cloudProvider: 'openstack',
         cloudAccountUid: input.cloudAccountUid,
         billingDate,

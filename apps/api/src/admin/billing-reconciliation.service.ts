@@ -1,5 +1,7 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type BillingLedgerResourceRecord } from './admin.repository';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { findVisiblePlatformUserById, listBillingLineItemsQuery } from '../database/admin-transactions.service';
 import { BillingLifecycleService, expectedBillingCategories, type LifecycleWindow } from './billing-lifecycle.service';
 import { BillingReconciliationRepository } from './billing-reconciliation.repository';
 import { BillingBssClient, BillingRpcError, BillingSplitBillUnavailableError, type SplitBillingProduct } from './billing-bss-client';
@@ -28,8 +30,7 @@ export class BillingReconciliationService {
     private readonly plannedAt = new Map<string, number>();
     private readonly probedAt = new Map<string, number>();
     constructor(private readonly store: BillingReconciliationRepository, private readonly lifecycle: BillingLifecycleService,
-    @Inject(ADMIN_REPOSITORY)
-    private readonly repository: AdminRepository, private readonly config: SystemConfigService, private readonly bss: BillingBssClient, private readonly sync: BillingSyncService) { }
+    private readonly prisma: PrismaService, private readonly config: SystemConfigService, private readonly bss: BillingBssClient, private readonly sync: BillingSyncService) { }
     async request(input: LifecycleWindow & {
         entryId?: string;
         ledgerIds?: string[];
@@ -73,13 +74,13 @@ export class BillingReconciliationService {
             ...data.tasks.filter(row => row.kind !== 'planner').flatMap(row => row.targetLedgerIds)]);
         const ids = new Set(input.entryId ? wanted.flatMap(row => row.resources.map(resource => resource.ledgerId))
             : data.ledgers.filter(row => independentBillResource(row) || knownPaid.has(row.id)).map(row => row.id));
-        const instances = await this.repository.listRangeInstances();
-        let jobs: ReturnType<AdminRepository['listProvisionJobs']> | undefined;
-        const logs = new Map<string, ReturnType<AdminRepository['listProvisionJobStepLogs']>>();
+        const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
+        let jobs: Promise<ProvisionJobRecord[]> | undefined;
+        const logs = new Map<string, Promise<ProvisionJobStepLogRecord[]>>();
         const diskRepository = { listRangeInstances: async () => instances,
-            listProvisionJobs: () => jobs ??= this.repository.listProvisionJobs(),
+            listProvisionJobs: () => jobs ??= this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
             listProvisionJobStepLogs: (id: string) => {
-                if (!logs.has(id)) logs.set(id, this.repository.listProvisionJobStepLogs(id));
+                if (!logs.has(id)) logs.set(id, this.prisma.provisionJobStepLog.findMany({ where: { jobId: id }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>);
                 return logs.get(id)!;
             } };
         const diskCoverage = new Map<string, ReturnType<typeof systemDiskBillingCoverage>>();
@@ -151,7 +152,7 @@ export class BillingReconciliationService {
     async planDaily() {
         const data = await this.lifecycle.load({});
         const normallyUnbilled = data.ledgers.filter(row => !independentBillResource(row)).map(row => row.id);
-        const paidHistory = normallyUnbilled.length ? platformBillingItems(currentBillingRows(await this.repository.listBillingLineItems({ matchedLedgerIds: normallyUnbilled }), readPlatformBillingStartedAt()), data.proof) : [];
+        const paidHistory = normallyUnbilled.length ? platformBillingItems(currentBillingRows(await listBillingLineItemsQuery(this.prisma, { matchedLedgerIds: normallyUnbilled }), readPlatformBillingStartedAt()), data.proof) : [];
         const paidIds = new Set(paidHistory.flatMap(row => row.matchedLedgerId ? [row.matchedLedgerId] : []));
         const ledgers = data.ledgers.filter(row => independentBillResource(row) || paidIds.has(row.id));
         if (!ledgers.length) return;
@@ -313,7 +314,7 @@ export class BillingReconciliationService {
                     };
                     actorId: string;
                 };
-                const actor = await this.repository.getPlatformUserById(plan.actorId);
+                const actor = await findVisiblePlatformUserById(this.prisma, plan.actorId);
                 if (!actor || actor.role !== 'admin' || actor.status !== 'active')
                     throw new Error('SOURCE_UNVERIFIED');
                 await this.schedule(plan.input, true, false, claim.task.targetLedgerIds);
@@ -386,7 +387,7 @@ export class BillingReconciliationService {
                     return;
                 }
                 if (Date.now() - (this.plannedAt.get(space.id) ?? 0) > 3600000) {
-                    await recoverBillingInventories(this.repository, { cloudWorkspaceId: space.id, provider: space.provider, accountUid: space.accountUid! });
+                    await recoverBillingInventories(this.prisma, { cloudWorkspaceId: space.id, provider: space.provider, accountUid: space.accountUid! });
                     await this.planDaily();
                     this.plannedAt.set(space.id, Date.now());
                 }

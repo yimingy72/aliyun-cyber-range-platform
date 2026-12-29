@@ -75,15 +75,6 @@ export function normalizeRegistryHostForMatch(raw?: string | null): string | nul
   return lowered;
 }
 
-export function resolveRegistryApiUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const configured =
-    env.OPENSTACK_PRIVATE_REGISTRY_URL?.trim() ||
-    env.OPENSTACK_REGISTRY_URL?.trim() ||
-    env.PRIVATE_REGISTRY_URL?.trim() ||
-    'http://registry:5000';
-  return configured.replace(/\/+$/, '');
-}
-
 export function resolveConfiguredRegistryPullHost(env: NodeJS.ProcessEnv = process.env): string | null {
   return (
     extractRegistryHostPort(env.OPENSTACK_PRIVATE_REGISTRY_PULL_HOST) ||
@@ -96,12 +87,11 @@ export function resolveConfiguredRegistryPullHost(env: NodeJS.ProcessEnv = proce
 export function resolveRegistryPullHost(
   fallbackRegistryUrl?: string,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): string | null {
   return (
     resolveConfiguredRegistryPullHost(env) ||
     extractRegistryHostPort(fallbackRegistryUrl) ||
-    extractRegistryHostPort(resolveRegistryApiUrl(env)) ||
-    'registry:5000'
+    null
   );
 }
 
@@ -112,7 +102,7 @@ export function formatPullableImageReference(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const host = resolveRegistryPullHost(fallbackRegistryUrl, env);
-  return `${host}/${repository}:${tag}`;
+  return host ? `${host}/${repository}:${tag}` : `${repository}:${tag}`;
 }
 
 export function rewritePrivateRegistryImageRef(
@@ -152,7 +142,6 @@ export function rewritePrivateRegistryImageRef(
   addInternal(env.OPENSTACK_PRIVATE_REGISTRY_URL);
   addInternal(env.OPENSTACK_REGISTRY_URL);
   addInternal(env.PRIVATE_REGISTRY_URL);
-  addInternal('registry:5000');
   for (const candidate of options?.internalRegistryUrls ?? []) {
     addInternal(candidate);
   }

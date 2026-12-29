@@ -1,5 +1,5 @@
 import { compileTemplateTopology, type ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime/compiled';
-import type { RangeTemplateCompiledSpec, RangeTemplateTopologySpec } from '../../src/admin/admin.repository';
+import type { RangeTemplateCompiledSpec, RangeTemplateTopologySpec } from '../../src/admin/admin-record.types';
 
 export function completeTemplatePayload(
   topology: RangeTemplateTopologySpec,

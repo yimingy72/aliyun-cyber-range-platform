@@ -3,9 +3,17 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { Readable } from 'node:stream';
 
-import { OpenStackClient, OpenStackRequestError, nodeTlsRequest } from './openstack-client';
+import { OpenStackClient, OpenStackRequestError } from './openstack-client';
 import {
-  isBlockedMetadataHost,
+  BoundedTtlCache,
+  dispatchOpenStackHttp,
+  ensureVersionedBaseUrl,
+  hashOpenStackKey as hashKey,
+  isReadableStream,
+  sanitizeOpenStackErrorSnippet,
+  validateOpenStackEndpointUrl as validateEndpointUrl,
+} from './openstack-transport';
+import {
   normalizeOpenStackAuthUrl,
   type OpenStackAuthSession,
   type OpenStackClientConfig,
@@ -23,32 +31,9 @@ const DEFAULT_SWIFT_SLO_THRESHOLD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB (< 5 
 const DEFAULT_SWIFT_SLO_SEGMENT_BYTES = 128 * 1024 * 1024; // 128 MiB
 const OBJECT_STORE_SERVICE_TYPES = ['object-store', 'object-storage'] as const;
 
-type CachedBoolean = { value: boolean; expiresAt: number };
-type CachedString = { value: string; expiresAt: number };
-
-const objectStorageCache = new Map<string, CachedBoolean>();
-const tempUrlKeyCache = new Map<string, CachedString>();
+const objectStorageCache = new BoundedTtlCache<boolean>(MAX_SWIFT_CACHE_ENTRIES);
+const tempUrlKeyCache = new BoundedTtlCache<string>(MAX_SWIFT_CACHE_ENTRIES);
 const inFlightTempUrlKey = new Map<string, Promise<string>>();
-
-function setBoundedCache<T extends { expiresAt: number }>(
-  cache: Map<string, T>,
-  key: string,
-  entry: T,
-): void {
-  const now = Date.now();
-  for (const [existingKey, existing] of cache.entries()) {
-    if (existing.expiresAt <= now) {
-      cache.delete(existingKey);
-    }
-  }
-  cache.delete(key);
-  while (cache.size >= MAX_SWIFT_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
-  cache.set(key, entry);
-}
 
 export function clearOpenStackObjectStorageCache(): void {
   objectStorageCache.clear();
@@ -104,10 +89,6 @@ export type GlanceDownloadStream = {
   contentType: string;
   abort: () => void;
 };
-
-function hashKey(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
 
 function buildSwiftCachePrefix(config: OpenStackClientConfig): string {
   return hashKey(
@@ -185,56 +166,6 @@ export function sanitizeDownloadFilename(raw: string): string {
   return (cleaned || 'image-export.bin').slice(0, 180);
 }
 
-function ensureVersionedBaseUrl(endpointUrl: string, versionPath: string): string {
-  const trimmed = endpointUrl.replace(/\/+$/, '');
-  const versionRegex = new RegExp(`/${versionPath.replace('.', '\\.')}(?:/.*)?$`);
-  if (versionRegex.test(trimmed)) {
-    return trimmed;
-  }
-  return `${trimmed}/${versionPath}`;
-}
-
-function validateEndpointUrl(rawUrl: string): URL | null {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || /[\r\n\t\s]/.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.username !== '' || parsed.password !== '') return null;
-    if (isBlockedMetadataHost(parsed.hostname)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function isReadableStream(value: unknown): value is ReadableStream<Uint8Array> {
-  return Boolean(value && typeof value === 'object' && typeof (value as ReadableStream).getReader === 'function');
-}
-
-function isAsyncIterable(value: unknown): value is AsyncIterable<Uint8Array> {
-  return Boolean(value && typeof value === 'object' && Symbol.asyncIterator in (value as object));
-}
-
-function toWebReadableStream(data: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> {
-  const iterator = data[Symbol.asyncIterator]();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const next = await iterator.next();
-      if (next.done) {
-        controller.close();
-      } else {
-        controller.enqueue(next.value);
-      }
-    },
-    async cancel() {
-      if (typeof iterator.return === 'function') {
-        await iterator.return();
-      }
-    },
-  });
-}
-
 async function* iterateUploadData(data: OpenStackUploadStreamData): AsyncGenerator<Buffer> {
   if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
     yield Buffer.from(data);
@@ -263,17 +194,7 @@ async function* iterateUploadData(data: OpenStackUploadStreamData): AsyncGenerat
 }
 
 function sanitizeSwiftErrorSnippet(raw: string, secrets: readonly (string | undefined)[]): string {
-  let clean = raw
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/x-auth-token\s*[:=]\s*\S+/gi, 'X-Auth-Token=***')
-    .trim()
-    .slice(0, 240);
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4 && clean.includes(secret)) {
-      clean = clean.split(secret).join('***');
-    }
-  }
-  return clean;
+  return sanitizeOpenStackErrorSnippet(raw, secrets, 240);
 }
 
 function readSloThresholdBytes(override?: number): number {
@@ -433,16 +354,17 @@ export class OpenStackSwiftClient {
     const cacheKey = `${this.cacheKeyPrefix}:${targetRegion}`;
     if (!options.skipCache) {
       const cached = objectStorageCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.value;
+      if (cached !== undefined) {
+        return cached;
       }
     }
     const session = await this.client.authenticate();
     const available = this.resolveObjectStoreEndpoint(session, targetRegion || undefined) !== null;
-    setBoundedCache(objectStorageCache, cacheKey, {
-      value: available,
-      expiresAt: Date.now() + (available ? OBJECT_STORAGE_POSITIVE_CACHE_TTL_MS : OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS),
-    });
+    objectStorageCache.set(
+      cacheKey,
+      available,
+      Date.now() + (available ? OBJECT_STORAGE_POSITIVE_CACHE_TTL_MS : OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS),
+    );
     return available;
   }
 
@@ -1058,8 +980,8 @@ export class OpenStackSwiftClient {
     const targetRegion = (regionId ?? this.config.regionId ?? '').trim();
     const cacheKey = `${this.cacheKeyPrefix}:${targetRegion}`;
     const cached = tempUrlKeyCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value;
+    if (cached !== undefined) {
+      return cached;
     }
 
     const pending = inFlightTempUrlKey.get(cacheKey);
@@ -1083,10 +1005,7 @@ export class OpenStackSwiftClient {
         headRes.headers.get('x-account-meta-temp-url-key')?.trim() ||
         headRes.headers.get('x-account-meta-temp-url-key-2')?.trim();
       if (existing) {
-        setBoundedCache(tempUrlKeyCache, cacheKey, {
-          value: existing,
-          expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS,
-        });
+        tempUrlKeyCache.set(cacheKey, existing, Date.now() + TEMP_URL_KEY_CACHE_TTL_MS);
         return existing;
       }
 
@@ -1104,10 +1023,7 @@ export class OpenStackSwiftClient {
       });
       void postRes.body?.cancel();
 
-      setBoundedCache(tempUrlKeyCache, cacheKey, {
-        value: generatedKey,
-        expiresAt: Date.now() + TEMP_URL_KEY_CACHE_TTL_MS,
-      });
+      tempUrlKeyCache.set(cacheKey, generatedKey, Date.now() + TEMP_URL_KEY_CACHE_TTL_MS);
       return generatedKey;
     })().finally(() => {
       if (inFlightTempUrlKey.get(cacheKey) === work) {
@@ -1150,53 +1066,20 @@ export class OpenStackSwiftClient {
     extraSecrets: readonly string[];
   }): Promise<Response> {
     const secrets = [this.config.accessKeyId, this.config.accessKeySecret, ...input.extraSecrets];
-    const useCustomTls =
-      !this.config.fetchImpl &&
-      input.url.startsWith('https://') &&
-      (this.config.insecure === true || Boolean(this.config.caCert));
 
     let response: Response;
     try {
-      if (useCustomTls) {
-        response = await nodeTlsRequest({
-          url: input.url,
-          method: input.method,
-          headers: input.headers,
-          body: input.body,
-          timeoutMs: input.timeoutMs,
-          abortSignal: input.abortSignal,
-          insecure: this.config.insecure === true,
-          caCert: this.config.caCert,
-        });
-      } else {
-        const fetchFn = this.config.fetchImpl ?? globalThis.fetch;
-        let body: BodyInit | undefined;
-        let needsDuplex = false;
-        if (input.body !== undefined) {
-          if (input.body instanceof Uint8Array || Buffer.isBuffer(input.body)) {
-            body = Buffer.from(input.body);
-          } else if (isReadableStream(input.body)) {
-            body = input.body as unknown as BodyInit;
-            needsDuplex = true;
-          } else if (isAsyncIterable(input.body)) {
-            body = toWebReadableStream(input.body) as unknown as BodyInit;
-            needsDuplex = true;
-          }
-        }
-        const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
-        const signal = input.abortSignal
-          ? AbortSignal.any([input.abortSignal, timeoutSignal])
-          : timeoutSignal;
-        const init: RequestInit & { duplex?: 'half' } = {
-          method: input.method,
-          headers: input.headers,
-          body,
-          redirect: 'error',
-          signal,
-          ...(needsDuplex ? { duplex: 'half' } : {}),
-        };
-        response = await fetchFn(input.url, init);
-      }
+      response = await dispatchOpenStackHttp({
+        url: input.url,
+        method: input.method,
+        headers: input.headers,
+        body: input.body,
+        timeoutMs: input.timeoutMs,
+        abortSignal: input.abortSignal,
+        fetchImpl: this.config.fetchImpl,
+        insecure: this.config.insecure,
+        caCert: this.config.caCert,
+      });
     } catch (error) {
       const aborted = Boolean(input.abortSignal?.aborted);
       throw new OpenStackRequestError({
@@ -1565,8 +1448,8 @@ export async function probeOpenStackObjectStorage(
     return false;
   }
   const cached = objectStorageCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.value;
+  if (cached !== undefined) {
+    return cached;
   }
   try {
     const fastConfig: OpenStackClientConfig = {
@@ -1577,10 +1460,7 @@ export async function probeOpenStackObjectStorage(
     const swift = new OpenStackSwiftClient(fastConfig);
     return await swift.hasObjectStorage(targetRegion || undefined);
   } catch {
-    setBoundedCache(objectStorageCache, cacheKey, {
-      value: false,
-      expiresAt: Date.now() + OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS,
-    });
+    objectStorageCache.set(cacheKey, false, Date.now() + OBJECT_STORAGE_NEGATIVE_CACHE_TTL_MS);
     return false;
   }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { PackedImageArtifactRecord } from './admin.repository';
+import type { PackedImageArtifactRecord } from './admin-record.types';
 import type { CloudAccountContextCredentials } from './cloud-account-contexts.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery, formatAliyunTimestamp as iso } from './aliyun-rpc-client';
 import { isAliyunImageSubmissionRejection } from './aliyun-image-rpc';
 import { Logger } from '@nestjs/common';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
@@ -9,7 +9,6 @@ import { sanitizeAliyunErrorCode } from './aliyun-error-code';
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const receipt = (value: unknown) => /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(text(value));
-const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 type Rejection = { phase: 'create_image'; cloudErrorCode: string; cloudRequestId: string };
 const logger = new Logger('PackedImageRejectionAudit');
 
@@ -31,10 +30,14 @@ export async function readAliyunPackedImageRejection(artifact: PackedImageArtifa
     let nextToken = '';
     for (let page = 0; page < 100; page++) {
       await (dependencies.pause ?? (() => new Promise(resolve => setTimeout(resolve, 550))))();
-      const query = signAliyunRpcQuery({ Action: 'LookupEvents', AccessKeyId: context.accessKeyId, Format: 'JSON', RegionId: context.regionId,
-        SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0', Timestamp: iso(now), Version: '2020-07-06',
-        StartTime: startAt, EndTime: endAt, MaxResults: '50', Direction: 'FORWARD',
-        'LookupAttribute.1.Key': 'EventName', 'LookupAttribute.1.Value': 'CreateImage', ...(nextToken ? { NextToken: nextToken } : {}) }, context.accessKeySecret);
+      const query = buildAliyunSignedRpcQuery({
+        action: 'LookupEvents', service: 'actiontrail', accessKeyId: context.accessKeyId,
+        accessKeySecret: context.accessKeySecret, regionId: context.regionId, timestamp: now,
+        parameters: {
+          StartTime: startAt, EndTime: endAt, MaxResults: '50', Direction: 'FORWARD',
+          'LookupAttribute.1.Key': 'EventName', 'LookupAttribute.1.Value': 'CreateImage', ...(nextToken ? { NextToken: nextToken } : {}),
+        },
+      });
       const response = await (dependencies.fetch ?? fetch)(`https://actiontrail.${context.regionId}.aliyuncs.com/?${query}`, { signal: AbortSignal.timeout(30_000) });
       const body: unknown = await response.json();
       if (!response.ok || object(body) && body.Code != null && body.Code !== 'Success') {

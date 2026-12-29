@@ -19,7 +19,8 @@ import { TheoryAssessmentService } from '../src/assessment/theory-assessment.ser
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../src/auth/request-auth-context';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import * as adminQueries from '../src/database/admin-queries';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { PrismaService } from '../src/database/prisma.service';
 import { CidrPoolService } from '../src/provisioning/cidr-pool.service';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
@@ -91,7 +92,6 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'learner-environment-'));
     const access = new PlatformAccessService(db);
     await access.ensurePresetRoles();
-    const repo = new PrismaAdminRepository(db);
     const config = new SystemConfigService(db, new CloudAccountContextsService(db));
     specLookup = jest.spyOn(config, 'getInstanceTypeAvailabilityInContext').mockImplementation(async ({ cpu, memory }, account) => ({
       cpu, memory, regionId: account.defaultRegion, zoneId: account.defaultZoneId, exactAvailable: true, warning: null,
@@ -99,7 +99,7 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
     }));
     jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_account, imageId) => ({ imageId, minimumSystemDiskSize: 20, requestId: 'fixture-image' }));
     jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('The isolated environment suite does not contact providers'));
-    profileLookup = jest.spyOn(repo, 'getSingleInstanceNetworkProfile');
+    profileLookup = jest.spyOn(adminQueries, 'getSingleInstanceNetworkProfileQuery');
     bootstrap = jest.fn(async (input: Parameters<SingleInstanceNetworkBootstrapService['bootstrapDefaultProfile']>[0]) => {
       expect(input).toMatchObject({ regionId: firstRegion, zoneId: firstZone, cloudAccountContextId: id('first-source'), createdByUserId: id('learner') });
       await input.onApplyStart?.();
@@ -111,18 +111,18 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
       bootstrapDefaultProfile: bootstrap,
       readRecoveryProfile: async identity => networkFixture(identity),
     };
-    const network = new SingleInstanceNetworkService(repo, config, networkBootstrap as SingleInstanceNetworkBootstrapService, new CidrPoolService());
-    const native = new SingleInstanceBatchExecutionService(repo, config);
-    executor = new SingleInstanceOpenTofuExecutionService(repo, config, native, { workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' } });
+    const network = new SingleInstanceNetworkService(db, config, networkBootstrap as SingleInstanceNetworkBootstrapService, new CidrPoolService());
+    const native = new SingleInstanceBatchExecutionService(db, config);
+    executor = new SingleInstanceOpenTofuExecutionService(db, config, native, { workspacesRootDir: root, env: { RANGE_PROVISIONER_MODE: 'dry-run' } });
     const classes = new TeachingClassService(db, access);
     const maintenance = new TeachingMaintenanceAccess(db, classes);
     closures = new TeachingEnvironmentClosureService(db, maintenance);
-    worker = new ProvisioningWorkerService(repo, {} as never, config, native, undefined, executor,
+    worker = new ProvisioningWorkerService(db, {} as never, config, native, undefined, executor,
       undefined, undefined, undefined, undefined, undefined, undefined, closures);
-    const actions = new RangeInstanceNodeActionsService(repo, config, {} as never);
+    const actions = new RangeInstanceNodeActionsService(db, config, {} as never);
     assessment = new TheoryAssessmentService(db, access, classes, {} as never);
     const teaching = new TeachingInstancesService(db, classes, actions);
-    const single = new SingleInstancesService(repo, config, network, native, worker, actions, teaching);
+    const single = new SingleInstancesService(db, config, network, native, worker, actions, teaching);
     environments = new LearnerEnvironmentService(db, single, undefined, maintenance);
     rebuilds = new TeachingEnvironmentRebuildService(db, maintenance, classes, environments);
     learner = new LearnerInstancesController(teaching, {} as never, environments);
@@ -220,7 +220,7 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
     expect(settings).toMatchObject({ imageId: activeSource.imageId, cpu: 2, memory: 2, cloudAccountContextId: id('source'), regionId: region, zoneId: zone,
       networkProfileId: id('profile'), teachingLaunchRequestId: chosen.requestId });
     expect(specLookup).toHaveBeenCalledWith({ cpu: 2, memory: 2 }, expect.objectContaining({ cloudAccountContextId: id('source'), defaultRegion: region }));
-    expect(profileLookup).toHaveBeenCalledWith(expect.objectContaining({ regionId: region, zoneId: zone, cloudAccountContextId: id('source') }));
+    expect(profileLookup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ regionId: region, zoneId: zone, cloudAccountContextId: id('source') }));
     // Retired rows can share an active binding but still lack an original successful destroy job.
     await scope(() => db.rangeInstance.create({ data: { id: id('older-multi-machine-binding'), cloudWorkspaceId: id('workspace'),
       name: '原多机环境', instanceMode: 'range', status: 'destroyed', ownerUserId: id('learner'), creatorUserId: id('learner'),
@@ -372,11 +372,11 @@ const url = process.env.LEARNER_ENVIRONMENT_TEST_DATABASE_URL;
   });
 
   it('protects future published source dependencies during concurrent deletion, then releases them after the last environment is recovered', async () => {
-    const repo = new PrismaAdminRepository(db);
+    const adminTx = new AdminTransactionsService(db);
     const source = { ...activeSource, imageId: id('retained-physical-image'), sourceSnapshotId: id('retained-snapshot'), assetId:id('retained-asset') };
     const {cloudWorkspaceId,provider,regionId,imageId} = source;
     const resource = {cloudWorkspaceId,provider,regionId,imageId,accountUid:source.cloudAccountUid};
-    const remove = () => scope(() => repo.guardCloudImageRemoval(resource, true));
+    const remove = () => scope(() => adminTx.guardCloudImageRemoval(resource, true));
     const taskId = id('task-retention'), itemId = target('quota').paperItemId;
     await scope(async () => {
       const physical = { ...resource, accountScopeKey: source.cloudAccountUid };

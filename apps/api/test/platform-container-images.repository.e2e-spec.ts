@@ -1,9 +1,5 @@
 import { PrismaService } from '../src/database/prisma.service';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
-import { PlatformContainerImagesService } from '../src/admin/platform-container-images.service';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 const url = process.env.WORKSPACE_TEST_DATABASE_URL;
 const databaseDescribe = url ? describe : describe.skip;
@@ -36,39 +32,5 @@ databaseDescribe('container image workspace persistence', () => {
     });
     await expect(runInSystemCloudWorkspaceScope(() => prisma.platformContainerImage.update({ where: { id: first.id }, data: { cloudWorkspaceId: b.cloudWorkspaceId } }))).rejects.toThrow();
     expect((await runInCloudWorkspace(b, () => prisma.platformContainerImage.findMany())).map(row => row.id)).toEqual([second.id]);
-  });
-
-  it('persists eligible source entries through the real bulk service and keeps them after the source is removed', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'container-db-catalog-'));
-    const file = join(folder, 'catalog.json');
-    const oldPath = process.env.MOGONG_IMAGE_CATALOG_PATH;
-    const oldWorkspace = process.env.MOGONG_CATALOG_WORKSPACE_ID;
-    process.env.MOGONG_IMAGE_CATALOG_PATH = file;
-    process.env.MOGONG_CATALOG_WORKSPACE_ID = a.cloudWorkspaceId;
-    const base = { imageId: null, creator: '示例创建人', status: 'successful', type: 'docker' };
-    writeFileSync(file, JSON.stringify({ version: 2, capturedAt: '2026-10-28T00:00:00Z', total: 3, items: [
-      { ...base, id: 8, name: '容器', active: true, containerReference: 'registry.example/team/image:1' },
-      { ...base, id: 9, name: '停用容器', active: false, containerReference: 'registry.example/team/off:1' },
-      { ...base, id: 10, name: '容器-废弃', active: true, containerReference: 'registry.example/team/old:1' },
-    ] }));
-    try {
-      await runInCloudWorkspace(a, async () => {
-        const service = new PlatformContainerImagesService(prisma);
-        const preview = await service.preview();
-        expect(preview).toMatchObject({ eligible: 1, toCollect: 1 });
-        const user = { id: 'admin', username: 'admin', role: 'admin' as const };
-        await expect(service.collectAll(preview.digest, user)).resolves.toMatchObject({ added: 1, eligible: 1 });
-        await expect(service.collectAll(preview.digest, user)).resolves.toMatchObject({ added: 0, alreadyCollected: 1 });
-        rmSync(file);
-        const items = (await service.list()).items;
-        expect(items.find(item => item.sourceId === 8)).toMatchObject({ displayName: '容器', creator: '示例创建人' });
-        expect(items.some(item => item.sourceId === 9 || item.sourceId === 10)).toBe(false);
-        expect(JSON.stringify(items)).not.toContain('registry.example');
-      });
-    } finally {
-      if (oldPath === undefined) delete process.env.MOGONG_IMAGE_CATALOG_PATH; else process.env.MOGONG_IMAGE_CATALOG_PATH = oldPath;
-      if (oldWorkspace === undefined) delete process.env.MOGONG_CATALOG_WORKSPACE_ID; else process.env.MOGONG_CATALOG_WORKSPACE_ID = oldWorkspace;
-      rmSync(folder, { recursive: true, force: true });
-    }
   });
 });

@@ -8,6 +8,12 @@
     "*": {
       "compiled": [
         "dist/index.d.ts"
+      ],
+      "server": [
+        "src/server.ts"
+      ],
+      "server-compiled": [
+        "dist/server.d.ts"
       ]
     }
   },
@@ -17,6 +23,12 @@
       "types": "./dist/index.d.ts",
       "require": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./server": "./src/server.ts",
+    "./server-compiled": {
+      "types": "./dist/server.d.ts",
+      "require": "./dist/server.js",
+      "default": "./dist/server.js"
     }
   },
   "scripts": {

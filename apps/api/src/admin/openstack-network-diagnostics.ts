@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { BadGatewayException } from '@nestjs/common';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 import { isRegionId, isZoneId } from './cloud-region-discovery';
 import {
   extractOpenStackServerIps,

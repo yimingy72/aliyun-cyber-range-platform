@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { BadRequestException } from '@nestjs/common';
@@ -22,7 +21,7 @@ import {
 } from './registry-endpoint';
 
 export type ResolvedContainerRegistryConfig = {
-  source: 'workspace' | 'env_fallback' | 'none';
+  source: 'workspace' | 'none';
   type: OpenStackContainerRegistryType;
   url: string;
   pullHost: string;
@@ -143,16 +142,6 @@ export function decryptContainerRegistryPassword(
   return undefined;
 }
 
-function readPemFromEnvOrFileSafe(pemEnvVar: string, pathEnvVar: string, env: NodeJS.ProcessEnv): string | undefined {
-  const inline = env[pemEnvVar]?.trim();
-  if (inline) return inline.replace(/\\n/g, '\n');
-  const filePath = env[pathEnvVar]?.trim();
-  if (filePath && fs.existsSync(filePath)) {
-    return fs.readFileSync(filePath, 'utf8').trim() || undefined;
-  }
-  return undefined;
-}
-
 export function resolveWorkspaceContainerRegistryConfig(
   account?: {
     provider?: string;
@@ -187,35 +176,6 @@ export function resolveWorkspaceContainerRegistryConfig(
       ...(caCertPem ? { caCertPem } : {}),
       insecureSkipVerify: Boolean(reg.insecureSkipVerify),
       ...(type === 'harbor' ? { harborUiUrl: url } : {}),
-    };
-  }
-
-  const envUrl =
-    env.OPENSTACK_PRIVATE_REGISTRY_URL?.trim() ||
-    env.OPENSTACK_REGISTRY_URL?.trim() ||
-    env.PRIVATE_REGISTRY_URL?.trim() ||
-    '';
-  if (envUrl) {
-    const url = envUrl.replace(/\/+$/, '');
-    const pullHost =
-      extractRegistryHostPort(account?.providerConfig?.containerHostPool?.registryPullHost) ||
-      resolveConfiguredRegistryPullHost(env) ||
-      extractRegistryHostPort(url) ||
-      '';
-    const username = env.OPENSTACK_REGISTRY_USERNAME?.trim() || undefined;
-    const password = env.OPENSTACK_REGISTRY_PASSWORD?.trim() || undefined;
-    const caCertPem =
-      account?.providerConfig?.containerHostPool?.registryCaCertPem?.trim() ||
-      readPemFromEnvOrFileSafe('OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PEM', 'OPENSTACK_PRIVATE_REGISTRY_CA_CERT_PATH', env);
-    return {
-      source: 'env_fallback',
-      type: 'oci_registry',
-      url,
-      pullHost,
-      ...(username ? { username } : {}),
-      ...(password ? { password } : {}),
-      ...(caCertPem ? { caCertPem } : {}),
-      insecureSkipVerify: false,
     };
   }
 

@@ -22,10 +22,6 @@ const singleInstanceActionFields = {
 export const imageListInputSchema = z.strictObject({
   view: z.enum(['platform', 'mine']).optional().describe('platform 查询平台可用镜像；mine 查询当前用户可管理的镜像。'),
 });
-export const mogongContainerPreviewInputSchema = z.strictObject({});
-export const mogongContainerCollectInputSchema = operationSchema.extend({
-  catalogDigest: z.string().regex(/^[a-f0-9]{64}$/).describe('预览返回的目录摘要，目录变化时需重新预览。'),
-}).strict();
 export const imageTagListInputSchema = z.strictObject({});
 export const imageTagCreateInputSchema = operationSchema.extend({
   name: z.string().trim().min(1).max(32).describe('当前工作空间镜像标签名称，最多32字符；仅管理员可创建。'),
@@ -106,11 +102,6 @@ export const rangeInstanceIdInputSchema = z.strictObject({ rangeInstanceId: iden
 export const rangeInstanceGetInputSchema = rangeInstanceIdInputSchema.extend({
   includeNetworkDiagnostics: z.boolean().optional().describe('仅在需要核验网络时设为 true；只读查询该实例绑定账号和地域中的 ECS、网卡、安全组、ACL、NAT 与路由白名单事实，不接受云资源 ID。'),
 }).strict();
-export const rangeNodePackImageValidateInputSchema = rangeInstanceIdInputSchema.extend({
-  nodeId: identifier.describe('当前编排实例中的源 CVM 节点 ID，服务端核对原账号和 owner。'),
-  displayName: z.string().trim().min(1).max(60).describe('拟打包镜像的准确名称；该核验不会创建镜像。'),
-  description: z.string().max(256).optional(),
-}).strict();
 export const rangeLaunchInputSchema = operationSchema.extend({
   templateId: identifier,
   name: identifier,
@@ -183,19 +174,6 @@ export const singleInstanceRebootInputSchema = operationSchema.extend({ singleIn
 export const singleInstanceOpenVncInputSchema = z.strictObject({ singleInstanceId: identifier });
 export const singleInstancePackImageInputSchema = operationSchema.extend(singleInstanceActionFields);
 export const singleInstanceBatchExportCsvInputSchema = z.strictObject({ batchId: identifier, view: viewSchema, owner: z.enum(['mine', 'all']).optional() });
-
-export const adminUserListInputSchema = z.strictObject({});
-export const adminUserCreateInputSchema = operationSchema.extend({
-  username: identifier,
-  password: z.string().min(1).describe('Sensitive. Never echo it in a summary.'),
-  role: z.enum(['admin', 'user']),
-});
-export const adminUserRoleInputSchema = operationSchema.extend({ userId: identifier, role: z.enum(['admin', 'user']) });
-export const adminUserStatusInputSchema = operationSchema.extend({ userId: identifier, status: z.enum(['active', 'disabled']) });
-export const adminUserResetPasswordInputSchema = operationSchema.extend({
-  userId: identifier,
-  password: z.string().min(1).describe('Sensitive. Never echo it in a summary.'),
-});
 
 export const cloudConfigGetInputSchema = z.strictObject({});
 export const cloudConfigUpdateInputSchema = operationSchema.extend({

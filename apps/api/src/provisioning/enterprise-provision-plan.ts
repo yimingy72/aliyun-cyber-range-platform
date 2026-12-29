@@ -4,8 +4,8 @@ import type {
   RangeTemplateHost,
   RangeTemplateNetworkZone,
   RangeTemplateTopologySpec,
-} from '../admin/admin.repository';
-import { normalizeAlibabaCloudPortRange } from './alibaba-cloud-port-range';
+} from '../admin/admin-record.types';
+import { normalizeAlibabaCloudPortRange } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { resolveAlibabaCloudVpcCidrs, resolveOpenStackVpcCidrs } from './alibaba-cloud-vpc-cidrs';
 
 type CompiledResource = RangeTemplateCompiledSpec['resources'][number];

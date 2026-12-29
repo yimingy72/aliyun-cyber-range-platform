@@ -4,14 +4,12 @@ import path from 'node:path';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow, ALIBABA_MAX_RELEASE_DELAY_MS } from '../src/provisioning/cloud-release-deadlines';
 import { OpenTofuRangeProvisioner, networkPreparationTargets, assertNetworkPreparationPlan } from '../src/provisioning/open-tofu-range-provisioner';
 import { imageRpc } from '../src/admin/aliyun-image-rpc';
-import { requestTencentCloud } from '../src/admin/tencent-cloud-client';
-import type { HostCloudReleaseDeadline } from '../src/admin/admin.repository';
+import type { HostCloudReleaseDeadline } from '../src/admin/admin-record.types';
 
 jest.mock('../src/admin/aliyun-image-rpc', () => ({ ...jest.requireActual('../src/admin/aliyun-image-rpc'), imageRpc: jest.fn() }));
-jest.mock('../src/admin/tencent-cloud-client', () => ({ ...jest.requireActual('../src/admin/tencent-cloud-client'), requestTencentCloud: jest.fn() }));
 const account = { provider: 'alibaba_cloud' as const, accountUid: '123456', cloudAccountContextId: 'account-a', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-key', accessKeySecret: 'test-secret' };
 const C = '2026-10-13T02:00:17Z';
-const deadline = (minutes = 10, provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud') => createHostCloudReleaseDeadline({ provider, creationPhaseStartedAt: C, platformExpiresAt: new Date(Date.parse(C) + minutes * 60_000).toISOString(), sourceProvisionJobId: 'job-create' });
+const deadline = (minutes = 10, provider: 'alibaba_cloud' | 'openstack' = 'alibaba_cloud') => createHostCloudReleaseDeadline({ provider, creationPhaseStartedAt: C, platformExpiresAt: new Date(Date.parse(C) + minutes * 60_000).toISOString(), sourceProvisionJobId: 'job-create' });
 
 afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
 describe('immutable cloud release deadline', () => {
@@ -23,7 +21,6 @@ describe('immutable cloud release deadline', () => {
     expect(() => createHostCloudReleaseDeadline({ provider: 'alibaba_cloud', platformExpiresAt: new Date(lastExpiry + 1).toISOString(), creationPhaseStartedAt: C, sourceProvisionJobId: 'job' })).toThrow('1095');
     const record = { ...deadline(), platformExpiresAt: new Date(lastExpiry + 1).toISOString(), cloudReleaseAt: new Date(lastRelease + 60_000).toISOString() };
     expect(() => assertCloudReleaseDeadlineCanCreate(record, now)).toThrow('1095');
-    expect(() => assertPlatformExpirationSupportsCloudDeadline('tencent_cloud', new Date(lastExpiry + 1).toISOString(), now)).not.toThrow();
   });
   it.each([[10, '2026-10-13T02:33:00Z'], [20, '2026-10-13T02:33:00Z'], [29, '2026-10-13T02:35:00Z'], [60, '2026-10-13T03:06:00Z']])('keeps platform expiry and computes the %i-minute Alibaba fallback with minute rounding', (minutes, cloudReleaseAt) => {
     const record = deadline(minutes as number); expect(record.cloudReleaseAt).toBe(cloudReleaseAt); expect(record.platformExpiresAt).toBe(new Date(Date.parse(C) + Number(minutes) * 60_000).toISOString());
@@ -42,19 +39,6 @@ describe('immutable cloud release deadline', () => {
     const record = deadline(60), before = structuredClone(record);
     expect(() => assertCloudReleaseDeadlineCanCreate(record,new Date('2026-10-13T02:37:00Z'))).toThrow('cannot be extended'); expect(record).toEqual(before);
     expect(() => assertCloudReleaseDeadlineCanCreate(deadline(),new Date('2026-10-13T02:10:17Z'))).toThrow('expiry');
-  });
-  it('requires more than ten minutes to launch a replacement Tencent single instance', () => {
-    const now = Date.parse(C);
-    const tenMinutes = 10 * 60_000;
-    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes - 1), now)).toBe(false);
-    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes), now)).toBe(false);
-    expect(hasSingleInstanceLaunchWindow('tencent_cloud', new Date(now + tenMinutes + 1), now)).toBe(true);
-    expect(hasSingleInstanceLaunchWindow('alibaba_cloud', new Date(now + tenMinutes - 1), now)).toBe(true);
-  });
-  it('uses Tencent T+5 and checks Tencent constraints separately', () => {
-    const record = deadline(10,'tencent_cloud'); expect(record.cloudReleaseAt).toBe('2026-10-13T02:15:17Z');
-    expect(() => assertCloudReleaseDeadlineCanCreate(record,new Date('2026-10-13T02:09:59Z'))).not.toThrow();
-    expect(() => assertCloudReleaseDeadlineCanCreate(record,new Date('2026-10-13T02:10:03Z'))).toThrow('cannot be extended');
   });
 });
 
@@ -75,15 +59,7 @@ describe('native fallback readback', () => {
     (imageRpc as jest.Mock).mockResolvedValue({TotalCount:1,Instances:{Instance:[{InstanceId:'i-first'}]}});
     expect((await verifyCloudReleaseDeadlines({account,hostIds:{a:'i-first'},deadlines:{a:deadline()}})).a.status).toBe('not_configured');
   });
-  it.each(['UNDO','DOING','DONE'])('verifies only an unexecuted exact Tencent termination timer (%s)', async status => {
-    (requestTencentCloud as jest.Mock).mockResolvedValue({ActionTimers:[{InstanceId:'ins-first',ActionTimerId:'timer-a',TimerAction:'TerminateInstances',ActionTime:deadline(10,'tencent_cloud').cloudReleaseAt,Status:status}]});
-    const result=await verifyCloudReleaseDeadlines({account:{...account,provider:'tencent_cloud'},hostIds:{a:'ins-first'},deadlines:{a:deadline(10,'tencent_cloud')}});
-    expect(result.a.status).toBe(status==='UNDO'?'verified':'unverified'); expect((requestTencentCloud as jest.Mock).mock.calls[0][0]).toMatchObject({action:'DescribeInstancesActionTimer',parameters:{InstanceIds:['ins-first']}});
-  });
-  it('does not accept duplicate timers or duplicate native host IDs', async () => {
-    const timer={InstanceId:'ins-first',ActionTimerId:'a',TimerAction:'TerminateInstances',ActionTime:deadline(10,'tencent_cloud').cloudReleaseAt,Status:'UNDO'};
-    (requestTencentCloud as jest.Mock).mockResolvedValue({ActionTimers:[timer,{...timer,ActionTimerId:'b'}]});
-    expect((await verifyCloudReleaseDeadlines({account:{...account,provider:'tencent_cloud'},hostIds:{a:'ins-first'},deadlines:{a:deadline(10,'tencent_cloud')}})).a.status).toBe('unverified');
+  it('does not accept duplicate native host IDs', async () => {
     expect((await verifyCloudReleaseDeadlines({account,hostIds:{a:'i-first',b:'i-first'},deadlines:{a:deadline()}})).a).toMatchObject({status:'unverified',reason:'instance_identity_unavailable'});
   });
 });
@@ -92,7 +68,7 @@ describe('host network staging safety', () => {
   const resource = (type:string,actions:string[]=['create']) => ({address:`module.range.${type}.range`,type,mode:'managed',change:{actions}});
   it('targets only newly created network resources, never hosts, mappings or attachment operations', () => {
     const early = [resource('alicloud_vpc'), resource('alicloud_security_group'), resource('alicloud_network_interface'),
-      resource('alicloud_eip_address'), resource('tencentcloud_nat_gateway')];
+      resource('alicloud_eip_address')];
     const later = [resource('alicloud_nat_gateway'), resource('alicloud_instance'), resource('alicloud_forward_entry'),
       resource('alicloud_network_interface_attachment'), resource('alicloud_vswitch', ['update'])];
     expect(networkPreparationTargets({ resource_changes: [...early, ...later] })).toEqual(early.map(change => change.address));

@@ -1,4 +1,4 @@
-import type { BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
 
 // Expense responsibility is independent of the immutable creator/source ownership proof.
 export function billingExpenseScope(ledger: Pick<BillingLedgerResourceRecord, 'cloudResourceType' | 'billingScope' | 'ownerUserId' | 'tagsSnapshot'>, productCode?: string) {
