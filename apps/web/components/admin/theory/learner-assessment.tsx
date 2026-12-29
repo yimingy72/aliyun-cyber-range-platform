@@ -18,8 +18,19 @@ import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-t
 import { TeachingConfigSheet } from '../teaching-config-sheet';
 import { pageNumber, useLearnerTaskNavigation, useResultRefresh } from './learner-task-navigation';
 import {
-  assessmentPath, Choice, dateLabel, ErrorMessage, PageLink, Paging, RecordsTable, type PageData,
-  useTheoryDirectory, useTheoryMutation, useTheoryRead, useTheoryRequest, WorkPage,
+  assessmentPath,
+  Choice,
+  dateLabel,
+  ErrorMessage,
+  PageLink,
+  Paging,
+  RecordsTable,
+  type PageData,
+  useTheoryDirectory,
+  useTheoryMutation,
+  useTheoryRead,
+  useTheoryRequest,
+  WorkPage,
 } from './workspace';
 import { assessmentCategory, environmentLimitLabel, learningApi, stateName, taskKindLabel, type Attempt, type LearnerTask, type PublishedRecord, type TaskKind } from './assessment-model';
 import { TaskStatus, TaskWindow } from './assessment-presentation';
@@ -243,25 +254,35 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
         retry={list.retry}
         id={(row) => row.attemptId}
         empty={kind === 'practice' ? '暂无可查看的练习成绩。' : list.data?.nextCheckAt ? '开放时段结束并完成判分后，成绩会自动显示。' : '暂无可查看的成绩。'}
-        columns={(() => {
-          const showKind = !kind && !taskId;
-          const aggLabel = kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩';
-          return [
-            { id: 'title', label: '任务', width: showKind ? '23%' : '25%', minWidth: '9.5rem', priority: 'primary' },
-            { id: 'class', label: '班级', width: showKind ? '21%' : '22%', minWidth: '8.5rem', priority: 'detail' },
-            ...(showKind ? [{ id: 'kind', label: '类型', width: '7%', minWidth: '4.5rem', priority: 'tertiary' as const }] : []),
-            { id: 'number', label: '轮次', width: showKind ? '9%' : '10%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
-            { id: 'score', label: '本轮得分', width: showKind ? '11%' : '12%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
-            { id: 'aggregate', label: aggLabel, width: showKind ? '13%' : '14%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
-            { id: 'endedAt', label: '交卷时间', width: showKind ? '16%' : '17%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
-          ] satisfies readonly AdminDataColumn[];
-        })()}
+        columns={(!kind && !taskId ? [
+          { id: 'title', label: '任务', width: '23%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '21%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'kind', label: '类型', width: '7%', minWidth: '4.5rem', priority: 'tertiary' },
+          { id: 'number', label: '轮次', width: '9%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
+          { id: 'score', label: '本轮得分', width: '11%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+          { id: 'aggregate', label: list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '13%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
+          { id: 'endedAt', label: '交卷时间', width: '16%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
+        ] : [
+          { id: 'title', label: '任务', width: '25%', minWidth: '9.5rem', priority: 'primary' },
+          { id: 'class', label: '班级', width: '22%', minWidth: '8.5rem', priority: 'detail' },
+          { id: 'number', label: '轮次', width: '10%', minWidth: '5.5rem', priority: 'secondary', align: 'left' },
+          { id: 'score', label: '本轮得分', width: '12%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+          { id: 'aggregate', label: kind === 'practice' || list.data?.items.some(row => row.kind === 'practice') ? '当前成绩' : '最终成绩', width: '14%', minWidth: '8.5rem', priority: 'tertiary', align: 'left' },
+          { id: 'endedAt', label: '交卷时间', width: '17%', minWidth: '10.5rem', priority: 'secondary', align: 'left' },
+        ]) satisfies readonly AdminDataColumn[]}
         cell={(row, key) => {
-          if (key === 'title') {
+          if (key === 'title')
             return (
-              <Button size="sm" variant="ghost" className={styles.recordTitle} id={`assessment-record-${row.attemptId}`}
-                aria-label={row.taskTitle} aria-description={`第 ${row.number} 轮，交卷时间 ${dateLabel(row.endedAt)}`}
-                aria-haspopup="dialog" onClick={() => setSelected(row.attemptId)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className={styles.recordTitle}
+                id={`assessment-record-${row.attemptId}`}
+                aria-label={row.taskTitle}
+                aria-description={`第 ${row.number} 轮，交卷时间 ${dateLabel(row.endedAt)}`}
+                aria-haspopup="dialog"
+                onClick={() => setSelected(row.attemptId)}
+              >
                 <span className={styles.taskTitle} title={row.taskTitle}>{row.taskTitle}</span>
                 <span className={styles.compactFacts}>
                   <strong>第 {row.number} 轮</strong>
@@ -269,7 +290,6 @@ function PublishedRecords({ taskId }: { taskId: string | null }) {
                 </span>
               </Button>
             );
-          }
           if (key === 'class') return <AdminDataTableText>{row.className}</AdminDataTableText>;
           if (key === 'kind') return taskKindLabel(row.kind);
           if (key === 'number') return <span className={styles.number}>第 {row.number} 轮</span>;
@@ -329,10 +349,22 @@ function TaskEntry({ id }: { id: string }) {
   useResultRefresh(attempt.data?.state === 'in_progress' ? attempt.data.serverNow : undefined, 30_000, attempt.retry);
   const classExpiry = api.profile?.currentClass?.expiresAt;
   const startTime = row ? Math.max(Date.parse(row.opensAt), Date.parse(row.serverNow)) : NaN;
-  const availableSeconds = row?.availableSeconds ?? (row && classExpiry
-    ? Math.max(0, Math.floor((Math.min(Date.parse(row.closesAt), Date.parse(classExpiry),
-      row.durationMinutes ? startTime + row.durationMinutes * 60000 : Infinity) - startTime) / 1000))
-    : null);
+  const availableSeconds =
+    row?.availableSeconds ??
+    (row && classExpiry
+      ? Math.max(
+          0,
+          Math.floor(
+            (Math.min(
+              Date.parse(row.closesAt),
+              Date.parse(classExpiry),
+              row.durationMinutes ? startTime + row.durationMinutes * 60000 : Infinity,
+            ) -
+              startTime) /
+              1000,
+          ),
+        )
+      : null);
   if (!task.error && !attempt.error && row && attemptId && attempt.data?.taskId === id && attempt.data.id === attemptId)
     return <AnswerRoom key={`${api.source}:${attemptId}`} initial={attempt.data} earlierRecords={kind === 'practice' && row.resultStatus === 'available'} closesAt={row.closesAt} reload={attempt.retry}
       refreshError={task.refreshError || attempt.refreshError} retryRefresh={() => { task.retry(); attempt.retry(); }}
@@ -356,7 +388,17 @@ function TaskEntry({ id }: { id: string }) {
   const showUnavailable = row && !row.canStart && row.resultStatus !== 'available' && unavailableMessage !== stateName(row.phase);
   return (
     <WorkPage title={row?.title ?? `${label}详情`} actions={<PageLink href={listHref(origin, kind)}>返回我的{label}</PageLink>}>
-      {error ? <ErrorMessage message={error} retry={() => { task.retry(); attempt.retry(); }} /> : !row || attemptId ? <ContentActivity label={`正在加载${label}`} /> : (
+      {error ? (
+        <ErrorMessage
+          message={error}
+          retry={() => {
+            task.retry();
+            attempt.retry();
+          }}
+        />
+      ) : !row || attemptId ? (
+        <ContentActivity label={`正在加载${label}`} />
+      ) : (
         <>
           <section className={`${styles.taskSummary} ${styles.learnerBrief}`} aria-label={`${label}安排`}>
             <div className={styles.taskWindow}>

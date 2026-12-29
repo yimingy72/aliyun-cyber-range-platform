@@ -258,7 +258,20 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
           <Button variant="outline" disabled={!selected || pending} onClick={() => { if (selected) { setTeachers(rows => [...rows, selected]); setTeacherQuery(''); } }}>添加</Button>
         </div></AdminFormField>
         {teachers.length > 0 && <ul className="grid gap-2">{teachers.map(teacher => <li key={teacher.id} className="flex items-center justify-between text-sm"><span>{teacher.displayName || teacher.loginUsername}</span><Button variant="ghost" size="sm" onClick={() => setTeachers(rows => rows.filter(item => item.id !== teacher.id))}>移除</Button></li>)}</ul>}
-        {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={retryCandidates}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找老师" /> : null}
+        {candidateError ? (
+          <AdminNotice
+            tone="error"
+            actions={
+              <Button size="sm" variant="outline" onClick={retryCandidates}>
+                重试老师候选
+              </Button>
+            }
+          >
+            {teachingErrorMessage(candidateError, isPlatformAdmin)}
+          </AdminNotice>
+        ) : candidateLoading ? (
+          <ContentActivity label="正在查找老师" />
+        ) : null}
       </div>}
     </div>
   </div></TeachingConfigSheet>{leave.confirmation}</>;

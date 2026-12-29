@@ -24,7 +24,28 @@ export function useSingleInstanceCreate(p: {
   listMode: ListMode; createInstanceKind: CreateInstanceKind; isCreateOpen: boolean; setIsCreateOpen: (open: boolean) => void;
   onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>; onError: (msg: string | null) => void; onListError: (msg: string) => void;
 }) {
-  const { apiBaseUrl, token, sessionReady, workspace, provider, isPageActive, canProvision, canReadImages, canReadPrivateImages, isPlatformPortMappingWorkspace, launchScope, isCurrentLaunch, searchParams, listMode, createInstanceKind, isCreateOpen, setIsCreateOpen, onRefreshRows, onError, onListError } = p;
+  const {
+    apiBaseUrl,
+    token,
+    sessionReady,
+    workspace,
+    provider,
+    isPageActive,
+    canProvision,
+    canReadImages,
+    canReadPrivateImages,
+    isPlatformPortMappingWorkspace,
+    launchScope,
+    isCurrentLaunch,
+    searchParams,
+    listMode,
+    createInstanceKind,
+    isCreateOpen,
+    setIsCreateOpen,
+    onRefreshRows,
+    onError,
+    onListError,
+  } = p;
   const screenCache = useAdminScreenCache();
   const isOpenStack = provider === 'openstack';
   const cachedPlatform = canProvision && canReadImages ? screenCache?.read<PlatformImageAssetListPayload>(apiBaseUrl, token, 'platform-images:platform') : null;

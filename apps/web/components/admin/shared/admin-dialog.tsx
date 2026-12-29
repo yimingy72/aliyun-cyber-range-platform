@@ -34,40 +34,69 @@ type AdminDialogProps = {
   footer?: React.ReactNode;
 };
 
-export function AdminDialog(p: AdminDialogProps) {
-  const { open, title, titleBadge, headerActions, className, description, size = 'standard', pending = false, children, footer } = p;
-  const focus = useOverlayFocus(p.initialFocusRef, p.returnFocusId);
-  const preventPending = (event: Event) => { if (pending) event.preventDefault(); };
-  const titleNode = titleBadge ? (
-    <div className="flex min-w-0 items-center gap-2">
-      <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
-      <span className="shrink-0">{titleBadge}</span>
-    </div>
-  ) : headerActions ? (
-    <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
-  ) : (
-    <DialogTitle>{title}</DialogTitle>
-  );
+export function AdminDialog({
+  open,
+  title,
+  titleBadge,
+  closeLabel,
+  headerActions,
+  className,
+  description,
+  size = 'standard',
+  pending = false,
+  initialFocusRef,
+  returnFocusId,
+  onEscapeKeyDown,
+  onOpenChange,
+  children,
+  footer,
+}: AdminDialogProps) {
+  const focus = useOverlayFocus(initialFocusRef, returnFocusId);
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (pending && !nextOpen) {
+      return;
+    }
+
+    onOpenChange(nextOpen);
+  };
+
+  const preventPendingClose = (event: Event) => {
+    if (pending) {
+      event.preventDefault();
+    }
+  };
+
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (pending) {
+      event.preventDefault();
+      return;
+    }
+    onEscapeKeyDown?.(event);
+  };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!pending || next) p.onOpenChange(next); }}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         className={cn('admin-dialog-content', `admin-dialog-size-${size}`, className)}
         closeButtonDisabled={pending}
-        closeLabel={p.closeLabel}
-        onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); else p.onEscapeKeyDown?.(event); }}
-        onInteractOutside={preventPending}
-        onPointerDownOutside={preventPending}
+        closeLabel={closeLabel}
+        onEscapeKeyDown={handleEscapeKeyDown}
+        onInteractOutside={preventPendingClose}
         {...focus}
         {...(!description ? { 'aria-describedby': undefined } : {})}
+        onPointerDownOutside={preventPendingClose}
       >
         <DialogHeader className="admin-dialog-header">
-          {headerActions ? (
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              {titleNode}
-              <div className="flex shrink-0 items-center gap-2">{headerActions}</div>
+          {headerActions ? <div className="flex min-w-0 items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+              {titleBadge ? <span className="shrink-0">{titleBadge}</span> : null}
             </div>
-          ) : titleNode}
+            <div className="flex shrink-0 items-center gap-2">{headerActions}</div>
+          </div> : titleBadge ? <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle className="min-w-0 truncate" title={title}>{title}</DialogTitle>
+            <span className="shrink-0">{titleBadge}</span>
+          </div> : <DialogTitle>{title}</DialogTitle>}
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         {children ? <div className="admin-dialog-body">{children}</div> : null}
@@ -90,28 +119,39 @@ type AdminConfirmationDialogProps = {
   onConfirm: () => void;
 };
 
-export function AdminConfirmationDialog(p: AdminConfirmationDialogProps) {
+export function AdminConfirmationDialog({
+  open,
+  title,
+  description,
+  confirmLabel,
+  cancelLabel = '取消',
+  returnFocusId,
+  pending,
+  children,
+  onOpenChange,
+  onConfirm,
+}: AdminConfirmationDialogProps) {
   return (
     <AdminDialog
-      open={p.open}
-      size="compact"
-      title={p.title}
-      description={p.description}
-      pending={p.pending}
-      returnFocusId={p.returnFocusId}
-      onOpenChange={p.onOpenChange}
+      description={description}
       footer={
         <>
-          <Button disabled={p.pending} type="button" variant="outline" onClick={() => p.onOpenChange(false)}>
-            {p.cancelLabel ?? '取消'}
+          <Button disabled={pending} type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            {cancelLabel}
           </Button>
-          <Button disabled={p.pending} type="button" variant="destructive" onClick={p.onConfirm}>
-            {p.confirmLabel}
+          <Button disabled={pending} type="button" variant="destructive" onClick={onConfirm}>
+            {confirmLabel}
           </Button>
         </>
       }
+      open={open}
+      pending={pending}
+      returnFocusId={returnFocusId}
+      size="compact"
+      title={title}
+      onOpenChange={onOpenChange}
     >
-      {p.children}
+      {children}
     </AdminDialog>
   );
 }

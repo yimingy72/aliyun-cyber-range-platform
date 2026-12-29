@@ -64,46 +64,108 @@ export function SingleInstanceDialogs(p: SingleInstanceDialogsProps) {
       ) : null}
 
       {m.hostTarget && m.hostInstance && (p.classHostRights.credentials || p.classHostRights.vnc) ? (
-        <ClassHostDialog key={`${p.launchScope}:${m.hostInstance.id}`} {...p.classHostRights} request={p.requestManagedInstance} endpoint={`/admin/instances/${encodeURIComponent(m.hostInstance.id)}`} name={m.hostInstance.name || m.hostInstance.id} deadline={m.hostInstance.expiresAt} returnFocusId={m.hostTarget.triggerId} onClose={m.onCloseHost} />
+        <ClassHostDialog
+          key={`${p.launchScope}:${m.hostInstance.id}`} {...p.classHostRights} request={p.requestManagedInstance}
+          endpoint={`/admin/instances/${encodeURIComponent(m.hostInstance.id)}`}
+          name={m.hostInstance.name || m.hostInstance.id} deadline={m.hostInstance.expiresAt}
+          returnFocusId={m.hostTarget.triggerId} onClose={m.onCloseHost}
+        />
       ) : null}
 
       {m.rebootTarget?.workspaceReboot && p.canManageReboot ? (
-        <AdminDialog open title={`重启 ${m.rebootTarget.name || m.rebootTarget.id}`} returnFocusId={`single-actions-${m.rebootTarget.id}`} onOpenChange={(open) => { if (!open) m.onCloseReboot(); }}>
+        <AdminDialog
+          open title={`重启 ${m.rebootTarget.name || m.rebootTarget.id}`}
+          returnFocusId={`single-actions-${m.rebootTarget.id}`} onOpenChange={(open) => { if (!open) m.onCloseReboot(); }}
+        >
           <div className="grid gap-3">
             <p className="text-sm">重启将短暂中断服务。</p>
-            <TeachingInstanceReboot request={p.requestManagedInstance} instanceId={m.rebootTarget.id} endpoint={`/admin/instances/${encodeURIComponent(m.rebootTarget.id)}/reboot`} label="确认重启" version={m.rebootTarget.workspaceReboot.version} canReboot={m.currentReboot?.canReboot === true && m.currentReboot.version === m.rebootTarget.workspaceReboot.version} operation={m.currentReboot?.rebootOperation ?? m.rebootTarget.workspaceReboot.rebootOperation} scope={p.launchScope} onReceipt={p.refreshManagedInstance} />
-            {!m.currentReboot && !m.rebootTarget.workspaceReboot.rebootOperation && <AdminNotice tone="info">实例状态已变化，请关闭后核对列表。</AdminNotice>}
+            <TeachingInstanceReboot
+              request={p.requestManagedInstance} instanceId={m.rebootTarget.id}
+              endpoint={`/admin/instances/${encodeURIComponent(m.rebootTarget.id)}/reboot`}
+              label="确认重启" version={m.rebootTarget.workspaceReboot.version}
+              canReboot={m.currentReboot?.canReboot === true && m.currentReboot.version === m.rebootTarget.workspaceReboot.version}
+              operation={m.currentReboot?.rebootOperation ?? m.rebootTarget.workspaceReboot.rebootOperation}
+              scope={p.launchScope} onReceipt={p.refreshManagedInstance}
+            />
+            {!m.currentReboot && !m.rebootTarget.workspaceReboot.rebootOperation && (
+              <AdminNotice tone="info">实例状态已变化，请关闭后核对列表。</AdminNotice>
+            )}
           </div>
         </AdminDialog>
       ) : null}
 
       {m.powerTarget && powerSnapshot && p.canManagePower ? (
-        <AdminDialog open title={`${m.powerTarget.showReceipt ? '启停回执' : m.chosenPowerLabel} · ${m.powerTarget.instance.name || m.powerTarget.instance.id}`} size="compact" returnFocusId={`single-actions-${m.powerTarget.instance.id}`} onOpenChange={(open) => { if (!open) m.onClosePower(); }}>
-          <ManagedInstancePower request={p.requestManagedInstance} instanceId={m.powerTarget.instance.id} action={m.chosenPower} version={m.currentPower?.version ?? powerSnapshot.version} scope={p.launchScope} managedInstance={{ kind: 'power', endpoint: `/admin/instances/${encodeURIComponent(m.powerTarget.instance.id)}`, classInstance: m.powerTarget.instance.source === 'class', operation: m.powerTarget.showReceipt ? powerSnapshot.operation : undefined }} onCancel={m.onClosePower} onRefresh={p.refreshManagedInstance} />
+        <AdminDialog
+          open size="compact"
+          title={`${m.powerTarget.showReceipt ? '启停回执' : m.chosenPowerLabel} · ${m.powerTarget.instance.name || m.powerTarget.instance.id}`}
+          returnFocusId={`single-actions-${m.powerTarget.instance.id}`} onOpenChange={(open) => { if (!open) m.onClosePower(); }}
+        >
+          <ManagedInstancePower
+            request={p.requestManagedInstance} instanceId={m.powerTarget.instance.id} action={m.chosenPower}
+            version={m.currentPower?.version ?? powerSnapshot.version} scope={p.launchScope}
+            managedInstance={{
+              kind: 'power',
+              endpoint: `/admin/instances/${encodeURIComponent(m.powerTarget.instance.id)}`,
+              classInstance: m.powerTarget.instance.source === 'class',
+              operation: m.powerTarget.showReceipt ? powerSnapshot.operation : undefined,
+            }}
+            onCancel={m.onClosePower} onRefresh={p.refreshManagedInstance}
+          />
         </AdminDialog>
       ) : null}
 
       {m.releaseTarget && releaseSnapshot && p.canManageRelease ? (
-        <AdminDialog open title={`${m.releaseTarget.showReceipt ? '回收回执' : '回收实例'} · ${m.releaseTarget.instance.name || m.releaseTarget.instance.id}`} size="compact" returnFocusId={m.releaseTarget.triggerId} onOpenChange={(open) => { if (!open) m.onCloseRelease(); }}>
-          <ManagedInstancePower request={p.requestManagedInstance} instanceId={m.releaseTarget.instance.id} canRelease={m.canConfirmRelease} version={m.currentRelease?.version ?? releaseSnapshot.version} scope={p.launchScope} managedInstance={{ kind: 'release', endpoint: `/admin/instances/${encodeURIComponent(m.releaseTarget.instance.id)}`, classInstance: m.releaseTarget.instance.source === 'class', operation: m.releaseTarget.showReceipt && releaseSnapshot.operation ? { ...releaseSnapshot.operation, action: 'release' } : undefined }} onCancel={m.onCloseRelease} onRefresh={p.refreshManagedInstance} />
+        <AdminDialog
+          open size="compact"
+          title={`${m.releaseTarget.showReceipt ? '回收回执' : '回收实例'} · ${m.releaseTarget.instance.name || m.releaseTarget.instance.id}`}
+          returnFocusId={m.releaseTarget.triggerId} onOpenChange={(open) => { if (!open) m.onCloseRelease(); }}
+        >
+          <ManagedInstancePower
+            request={p.requestManagedInstance} instanceId={m.releaseTarget.instance.id} canRelease={m.canConfirmRelease}
+            version={m.currentRelease?.version ?? releaseSnapshot.version} scope={p.launchScope}
+            managedInstance={{
+              kind: 'release',
+              endpoint: `/admin/instances/${encodeURIComponent(m.releaseTarget.instance.id)}`,
+              classInstance: m.releaseTarget.instance.source === 'class',
+              operation: m.releaseTarget.showReceipt && releaseSnapshot.operation
+                ? { ...releaseSnapshot.operation, action: 'release' } : undefined,
+            }}
+            onCancel={m.onCloseRelease} onRefresh={p.refreshManagedInstance}
+          />
         </AdminDialog>
       ) : null}
 
       {ctr.containerSnapshotTarget ? (
-        <AdminDialog open size="compact" title="保存为容器镜像" pending={ctr.containerSnapshotBusy}
+        <AdminDialog
+          open size="compact" title="保存为容器镜像" pending={ctr.containerSnapshotBusy}
           onOpenChange={(open) => { if (!open && !ctr.containerSnapshotBusy) ctr.setContainerSnapshotTarget(null); }}
           footer={
             <>
               <Button type="button" variant="outline" disabled={ctr.containerSnapshotBusy} onClick={() => ctr.setContainerSnapshotTarget(null)}>取消</Button>
-              <Button type="submit" form="snapshot-single-container-form" disabled={ctr.containerSnapshotBusy}>{ctr.containerSnapshotBusy ? '正在保存…' : '保存镜像'}</Button>
+              <Button type="submit" form="snapshot-single-container-form" disabled={ctr.containerSnapshotBusy}>
+                {ctr.containerSnapshotBusy ? '正在保存…' : '保存镜像'}
+              </Button>
             </>
-          }>
+          }
+        >
           <form id="snapshot-single-container-form" className="grid gap-3" onSubmit={(e) => void ctr.handleContainerSnapshotSubmit(e)}>
-            <AdminTextField id="single-ctr-snap-repo" label="目标仓库名" required disabled={ctr.containerSnapshotBusy} value={ctr.containerSnapshotForm.targetRepo} onChange={(targetRepo) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, targetRepo }))} />
-            <AdminTextField id="single-ctr-snap-tag" label="目标 Tag" required disabled={ctr.containerSnapshotBusy} value={ctr.containerSnapshotForm.targetTag} onChange={(targetTag) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, targetTag }))} />
-            <AdminTextField id="single-ctr-snap-comment" label="提交说明（可选）" disabled={ctr.containerSnapshotBusy} value={ctr.containerSnapshotForm.comment} onChange={(comment) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, comment }))} />
+            <AdminTextField
+              id="single-ctr-snap-repo" label="目标仓库名" required disabled={ctr.containerSnapshotBusy}
+              value={ctr.containerSnapshotForm.targetRepo} onChange={(targetRepo) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, targetRepo }))}
+            />
+            <AdminTextField
+              id="single-ctr-snap-tag" label="目标 Tag" required disabled={ctr.containerSnapshotBusy}
+              value={ctr.containerSnapshotForm.targetTag} onChange={(targetTag) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, targetTag }))}
+            />
+            <AdminTextField
+              id="single-ctr-snap-comment" label="提交说明（可选）" disabled={ctr.containerSnapshotBusy}
+              value={ctr.containerSnapshotForm.comment} onChange={(comment) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, comment }))}
+            />
             <label className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={ctr.containerSnapshotForm.push} disabled={ctr.containerSnapshotBusy} onChange={(e) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, push: e.target.checked }))} />
+              <input
+                type="checkbox" checked={ctr.containerSnapshotForm.push} disabled={ctr.containerSnapshotBusy}
+                onChange={(e) => ctr.setContainerSnapshotForm((prev) => ({ ...prev, push: e.target.checked }))}
+              />
               <span>同步推送至私有 Registry</span>
             </label>
             {ctr.containerSnapshotError ? <AdminNotice tone="error">{ctr.containerSnapshotError}</AdminNotice> : null}
@@ -119,7 +181,10 @@ export function SingleInstanceDialogs(p: SingleInstanceDialogsProps) {
       ) : null}
 
       {ctr.containerTerminalTarget ? (
-        <ContainerExecTerminalDialog apiBaseUrl={p.apiBaseUrl} token={p.token} instanceId={ctr.containerTerminalTarget.instanceId} containerLabel={ctr.containerTerminalTarget.label} open onOpenChange={(open) => { if (!open) ctr.setContainerTerminalTarget(null); }} />
+        <ContainerExecTerminalDialog
+          apiBaseUrl={p.apiBaseUrl} token={p.token} instanceId={ctr.containerTerminalTarget.instanceId}
+          containerLabel={ctr.containerTerminalTarget.label} open onOpenChange={(open) => { if (!open) ctr.setContainerTerminalTarget(null); }}
+        />
       ) : null}
 
       {p.vncTarget ? (

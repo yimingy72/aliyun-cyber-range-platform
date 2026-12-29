@@ -21,15 +21,27 @@ const nodeStates: Record<string, string> = { running: '运行中', stopped: '已
 const nodePowerLabels = { start: '开机', stop: '停机', reboot: '重启' };
 type NodePowerAction = keyof typeof nodePowerLabels;
 export type InstanceNode = {
-  id: string; label: string; state: string | null; ip: string | null;
-  targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
+  id: string;
+  label: string;
+  state: string | null;
+  ip: string | null;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
 };
 type NodePowerView = {
-  version: string; targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
+  version: string;
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
   nodes: {
-    id: string; name?: string; state: string; ip?: string | null;
-    targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
-    canStart: boolean; canStop: boolean; canReboot: boolean;
+    id: string;
+    name?: string;
+    state: string;
+    ip?: string | null;
+    targetAccessMode?: OpenStackTargetAccessMode;
+    platformPortMappings?: PlatformAccessEntry[];
+    canStart: boolean;
+    canStop: boolean;
+    canReboot: boolean;
     operation: { action: NodePowerAction; requestId: string; status: 'needs_review' } | null;
   }[];
 };
@@ -38,7 +50,8 @@ export function ManagedRangeNodes({ nodes, endpoint, request, canControl, resetD
   nodes?: InstanceNode[]; endpoint: string; request: ReturnType<typeof useTheoryRequest>['request'];
   canControl: boolean; resetDeadline?: string; scope: string; isPlatformAdmin: boolean; openWithFacts?: boolean; classInstance?: boolean;
   hostRights?: ClassHostRights; hostEndpoint?: string; deadline?: string | null;
-  targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
+  targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[];
 }) {
   const [host, setHost] = useState<InstanceNode | null>(null);
   const connect = hostRights && (hostRights.credentials || hostRights.vnc);
@@ -46,25 +59,42 @@ export function ManagedRangeNodes({ nodes, endpoint, request, canControl, resetD
   const [observe, setObserve] = useState(openWithFacts);
   const [selection, setSelection] = useState<{ node: NodePowerView['nodes'][number]; version: string; action?: NodePowerAction } | null>(null);
   const live = useTheoryRead<NodePowerView>(request, observe && canControl ? `${endpoint}/node-power` : null, true);
-  const rangeUsePortMapping = targetAccessMode === 'platform_port_mapping' || isPlatformPortMappingMode(live.data) || (nodes ?? []).some(isPlatformPortMappingMode);
-  const displayed: InstanceNode[] | undefined = nodes ?? (openWithFacts && live.data
-    ? live.data.nodes.map((node) => {
-        const nodeMode = node.targetAccessMode ?? live.data?.targetAccessMode ?? targetAccessMode;
-        const hideRaw = nodeMode === 'platform_port_mapping' || rangeUsePortMapping;
-        return {
-          id: node.id, label: node.name || node.id, state: node.state, ip: hideRaw ? null : (node.ip ?? null),
-          ...(nodeMode ? { targetAccessMode: nodeMode } : {}),
-          ...(node.platformPortMappings?.length ? { platformPortMappings: node.platformPortMappings } : {}),
-        };
-      })
-    : undefined);
-  const displayedById = new Map(displayed?.map((node) => [node.id, node]));
-  const current = new Map(live.data?.nodes.map((node) => [node.id, node]));
-  const allRangeMappings = live.data?.platformPortMappings?.length ? live.data.platformPortMappings : (platformPortMappings ?? []);
+  const rangeUsePortMapping =
+    targetAccessMode === 'platform_port_mapping' ||
+    isPlatformPortMappingMode(live.data) ||
+    (nodes ?? []).some((node) => isPlatformPortMappingMode(node));
+  const displayed: InstanceNode[] | undefined =
+    nodes ??
+    (openWithFacts && live.data
+      ? live.data.nodes.map(node => {
+          const nodeMode = node.targetAccessMode ?? live.data?.targetAccessMode ?? targetAccessMode;
+          const hideRaw = nodeMode === 'platform_port_mapping' || rangeUsePortMapping;
+          return {
+            id: node.id,
+            label: node.name || node.id,
+            state: node.state,
+            ip: hideRaw ? null : (node.ip ?? null),
+            ...(nodeMode ? { targetAccessMode: nodeMode } : {}),
+            ...(node.platformPortMappings?.length ? { platformPortMappings: node.platformPortMappings } : {}),
+          };
+        })
+      : undefined);
+  const displayedById = new Map(displayed?.map(node => [node.id, node]));
+  const current = new Map(live.data?.nodes.map(node => [node.id, node]));
+  const allRangeMappings =
+    live.data?.platformPortMappings?.length
+      ? live.data.platformPortMappings
+      : (platformPortMappings ?? []);
   const matchedNodeMappingIds = new Set(
-    (displayed ?? []).flatMap((node) => (current.get(node.id)?.platformPortMappings?.length ? current.get(node.id)!.platformPortMappings! : (node.platformPortMappings ?? [])).map((e) => e.id)),
+    (displayed ?? []).flatMap((node) => {
+      const liveNode = current.get(node.id);
+      const entries = liveNode?.platformPortMappings?.length ? liveNode.platformPortMappings : (node.platformPortMappings ?? []);
+      return entries.map((entry) => entry.id);
+    }),
   );
-  const sharedRangeMappings = rangeUsePortMapping ? allRangeMappings.filter((e) => !matchedNodeMappingIds.has(e.id)) : [];
+  const sharedRangeMappings = rangeUsePortMapping
+    ? allRangeMappings.filter((entry) => !matchedNodeMappingIds.has(entry.id))
+    : [];
   const selected = selection?.node;
   const available = selection && live.data?.version === selection.version && !live.error && current.get(selection.node.id);
   const selectedName = selected && displayedById.get(selected.id)?.label;

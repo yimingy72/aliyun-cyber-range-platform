@@ -15,7 +15,22 @@ export function useImageUpload(p: {
   imageImportUnavailableMessage: string | null; beginAction: (key: string) => void; endAction: (key: string) => void;
   setImageImportJobs: React.Dispatch<React.SetStateAction<ImageImportJob[]>>; onImportComplete: () => void; onActionError: (msg: string) => void;
 }) {
-  const { apiBaseUrl, token, workspaceId, provider, providerName, hasSwiftObjectStorage, activeCloudContext, canImportImages, imageImportUnavailableMessage, beginAction, endAction, setImageImportJobs, onImportComplete, onActionError } = p;
+  const {
+    apiBaseUrl,
+    token,
+    workspaceId,
+    provider,
+    providerName,
+    hasSwiftObjectStorage,
+    activeCloudContext,
+    canImportImages,
+    imageImportUnavailableMessage,
+    beginAction,
+    endAction,
+    setImageImportJobs,
+    onImportComplete,
+    onActionError,
+  } = p;
   const isOpenStack = provider === 'openstack';
   const [imageImportDraft, setImageImportDraft] = useState<ImageImportDialogDraft | null>(null);
   const [imageImportErrorMessage, setImageImportErrorMessage] = useState('');

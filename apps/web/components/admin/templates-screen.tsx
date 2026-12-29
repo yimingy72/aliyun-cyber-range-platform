@@ -412,7 +412,20 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
             views={creator ? [{ label: '我创建的拓扑', value: activeView }] : [{ label: '平台拓扑', value: 'platform' }, ...(canReadMine ? [{ label: '我的拓扑', value: 'mine' }] : [])]}
             compactViewAction
           >
-            <AdminPaginatedList className="mt-4" footer={filteredTemplates.length ? <AdminPaginationControls label="拓扑列表分页" pageSize={pageSize} pagination={activePagination} onPageSelect={setActivePage} onPageSizeChange={setPageSize} /> : null}>
+            <AdminPaginatedList
+              className="mt-4"
+              footer={
+                filteredTemplates.length ? (
+                  <AdminPaginationControls
+                    label="拓扑列表分页"
+                    pageSize={pageSize}
+                    pagination={activePagination}
+                    onPageSelect={setActivePage}
+                    onPageSizeChange={setPageSize}
+                  />
+                ) : null
+              }
+            >
               <AdminDataTable rangeDirectory columns={TEMPLATE_COLUMNS} contentVersion={tableContentVersions[activeView]} isRefreshing={isLoading || isActiveViewLoading} label="拓扑列表">
                 {(columns, visibleColumns) => {
                   const [templateCol, topologyCol, descCol, creatorCol, statusCol, actionsCol] = columns;

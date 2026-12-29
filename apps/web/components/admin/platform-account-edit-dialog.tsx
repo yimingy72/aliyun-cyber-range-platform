@@ -33,21 +33,42 @@ import { useAccountDraft } from './use-account-draft';
 import { useAdminData } from './use-admin-data';
 
 const CORE_SELF_PERMISSIONS = new Set([
-  'module.workbench.access', 'platform.settings.manage', 'iam.user.read', 'iam.role.assign', 'iam.user.provision', 'iam.user.disable',
+  'module.workbench.access',
+  'platform.settings.manage',
+  'iam.user.read',
+  'iam.role.assign',
+  'iam.user.provision',
+  'iam.user.disable',
 ]);
 const ROLE_ORDER = ['platform_admin', 'teacher', 'range_author', 'range_admin', 'teaching_admin'];
 const USERNAME_PATTERN = /^[a-z0-9._@-]{1,64}$/;
 
 function defaultScopeForRole(role: PlatformRole, account: PlatformAccountDetail): AccountRoleInput | null {
   const scopes = roleScopeTypes(role);
-  if (role.key === 'platform_admin') return scopes.includes('platform') ? { roleKey: role.key, scopeType: 'platform', scopeId: '', expectedRevision: role.revision } : null;
-  if (account.cloudWorkspaceId && scopes.includes('workspace')) return { roleKey: role.key, scopeType: 'workspace', scopeId: account.cloudWorkspaceId, expectedRevision: role.revision };
-  if (role.key !== 'teacher' && scopes.includes('platform')) return { roleKey: role.key, scopeType: 'platform', scopeId: '', expectedRevision: role.revision };
+  if (role.key === 'platform_admin') {
+    return scopes.includes('platform')
+      ? { roleKey: role.key, scopeType: 'platform', scopeId: '', expectedRevision: role.revision }
+      : null;
+  }
+  if (account.cloudWorkspaceId && scopes.includes('workspace')) {
+    return {
+      roleKey: role.key,
+      scopeType: 'workspace',
+      scopeId: account.cloudWorkspaceId,
+      expectedRevision: role.revision,
+    };
+  }
+  if (role.key !== 'teacher' && scopes.includes('platform')) {
+    return { roleKey: role.key, scopeType: 'platform', scopeId: '', expectedRevision: role.revision };
+  }
   return null;
 }
 
 const serializeRoles = (items: readonly AccountRoleInput[]) =>
-  items.map((item) => `${item.roleKey}:${item.scopeType}:${item.scopeId}`).sort().join('|');
+  items
+    .map((item) => `${item.roleKey}:${item.scopeType}:${item.scopeId}`)
+    .sort()
+    .join('|');
 const serializeOverrides = (grants: ReadonlySet<string>, denies: ReadonlySet<string>) =>
   [...[...grants].map((p) => `g:${p}`), ...[...denies].map((p) => `d:${p}`)].sort().join('|');
 
@@ -66,13 +87,20 @@ export function PlatformAccountEditDialog(p: {
   const cache = useAdminScreenCache();
   const view = p.scope?.view;
   const workspaceId = p.scope?.workspaceId;
-  const loader = useCallback(async (base: string, authToken: string, signal: AbortSignal) => {
-    const [account, catalog] = await Promise.all([
-      view ? fetchPlatformAccount(base, authToken, id, signal, { view, workspaceId }) : fetchPlatformAccount(base, authToken, id, signal),
-      cache ? cache.load(base, authToken, permissionCatalogCacheKey, () => fetchPermissionCatalog(base, authToken)) : fetchPermissionCatalog(base, authToken, signal),
-    ]);
-    return { account, catalog };
-  }, [cache, id, view, workspaceId]);
+  const loader = useCallback(
+    async (base: string, authToken: string, signal: AbortSignal) => {
+      const [account, catalog] = await Promise.all([
+        view
+          ? fetchPlatformAccount(base, authToken, id, signal, { view, workspaceId })
+          : fetchPlatformAccount(base, authToken, id, signal),
+        cache
+          ? cache.load(base, authToken, permissionCatalogCacheKey, () => fetchPermissionCatalog(base, authToken))
+          : fetchPermissionCatalog(base, authToken, signal),
+      ]);
+      return { account, catalog };
+    },
+    [cache, id, view, workspaceId],
+  );
   const { data, error, reload } = useAdminData(loader);
 
   const [tab, setTab] = useState<'basic' | 'access' | 'classes'>('basic');
@@ -81,11 +109,15 @@ export function PlatformAccountEditDialog(p: {
   const [draftRoles, setDraftRoles] = useState<AccountRoleInput[]>([]);
   const [grantOverrides, setGrantOverrides] = useState<Set<string>>(() => new Set());
   const [denyOverrides, setDenyOverrides] = useState<Set<string>>(() => new Set());
-  const [committedBasic, setCommittedBasic] = useState<{ username: string; displayName: string; version?: number } | null>(null);
+  const [committedBasic, setCommittedBasic] = useState<{
+    username: string;
+    displayName: string;
+    version?: number;
+  } | null>(null);
   const [initializedFor, setInitializedFor] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const abort = useAbortController();
+  const { nextSignal, clear } = useAbortController();
   const profileOpIdRef = useRef<string | null>(null);
 
   const account = data?.account ?? null;
@@ -97,11 +129,20 @@ export function PlatformAccountEditDialog(p: {
       username: committedBasic?.username ?? account.loginUsername,
       displayName: committedBasic?.displayName ?? (account.displayName ?? ''),
       version: committedBasic?.version ?? account.version,
-      roles: account.assignments.filter((item) => item.status === 'active').map((item) => ({
-        roleKey: item.role.key, scopeType: item.scopeType, scopeId: item.scopeId, expectedRevision: item.role.revision,
-      })),
-      grants: new Set((account.permissionOverrides ?? []).filter((item) => item.effect === 'grant').map((item) => item.permission)),
-      denies: new Set((account.permissionOverrides ?? []).filter((item) => item.effect === 'deny').map((item) => item.permission)),
+      roles: account.assignments
+        .filter((item) => item.status === 'active')
+        .map((item) => ({
+          roleKey: item.role.key,
+          scopeType: item.scopeType,
+          scopeId: item.scopeId,
+          expectedRevision: item.role.revision,
+        })),
+      grants: new Set(
+        (account.permissionOverrides ?? []).filter((item) => item.effect === 'grant').map((item) => item.permission),
+      ),
+      denies: new Set(
+        (account.permissionOverrides ?? []).filter((item) => item.effect === 'deny').map((item) => item.permission),
+      ),
     };
   }, [account, committedBasic]);
 
@@ -109,24 +150,35 @@ export function PlatformAccountEditDialog(p: {
     if (!account || !baseline) return;
     const key = `${account.id}:${account.version ?? 0}:${account.updatedAt ?? ''}`;
     if (initializedFor === key) return;
-    setUsername(baseline.username); setDisplayName(baseline.displayName);
-    setDraftRoles(baseline.roles); setGrantOverrides(new Set(baseline.grants)); setDenyOverrides(new Set(baseline.denies));
-    setInitializedFor(key); profileOpIdRef.current = null;
+    setUsername(baseline.username);
+    setDisplayName(baseline.displayName);
+    setDraftRoles(baseline.roles);
+    setGrantOverrides(new Set(baseline.grants));
+    setDenyOverrides(new Set(baseline.denies));
+    setInitializedFor(key);
+    profileOpIdRef.current = null;
   }, [account, baseline, initializedFor]);
 
-  const roleCatalog = useMemo(() => [...roles.filter((r) => r.key !== 'learner')].sort((a, b) => {
-    const ai = ROLE_ORDER.indexOf(a.key), bi = ROLE_ORDER.indexOf(b.key);
-    if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
-    return a.preset !== b.preset ? (a.preset ? -1 : 1) : a.name.localeCompare(b.name, 'zh-CN');
-  }), [roles]);
+  const roleCatalog = useMemo(
+    () =>
+      [...roles.filter((r) => r.key !== 'learner')].sort((a, b) => {
+        const ai = ROLE_ORDER.indexOf(a.key);
+        const bi = ROLE_ORDER.indexOf(b.key);
+        if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+        return a.preset !== b.preset ? (a.preset ? -1 : 1) : a.name.localeCompare(b.name, 'zh-CN');
+      }),
+    [roles],
+  );
 
   const roleByKey = useMemo(() => new Map(roles.map((r) => [r.key, r])), [roles]);
 
   const inheritedKeys = useMemo(() => {
     const set = new Set<string>();
     for (const assignment of draftRoles) {
-      const perms = roleByKey.get(assignment.roleKey)?.permissions
-        ?? account?.assignments.find((item) => item.role.key === assignment.roleKey)?.role.permissions ?? [];
+      const perms =
+        roleByKey.get(assignment.roleKey)?.permissions
+        ?? account?.assignments.find((item) => item.role.key === assignment.roleKey)?.role.permissions
+        ?? [];
       for (const perm of perms) set.add(perm);
     }
     return set;
@@ -144,9 +196,17 @@ export function PlatformAccountEditDialog(p: {
   const trimmedDisplayName = displayName.trim();
   const usernameInvalid = canEditUsername && (!trimmedUsername || !USERNAME_PATTERN.test(trimmedUsername));
   const displayNameInvalid = !trimmedDisplayName;
-  const basicDirty = Boolean(baseline && ((canEditUsername && trimmedUsername !== baseline.username.toLowerCase()) || trimmedDisplayName !== baseline.displayName));
+  const basicDirty = Boolean(
+    baseline
+      && ((canEditUsername && trimmedUsername !== baseline.username.toLowerCase())
+        || trimmedDisplayName !== baseline.displayName),
+  );
   const rolesDirty = Boolean(baseline && serializeRoles(draftRoles) !== serializeRoles(baseline.roles));
-  const accessDirty = rolesDirty || Boolean(baseline && serializeOverrides(grantOverrides, denyOverrides) !== serializeOverrides(baseline.grants, baseline.denies));
+  const accessDirty =
+    rolesDirty
+    || Boolean(
+      baseline && serializeOverrides(grantOverrides, denyOverrides) !== serializeOverrides(baseline.grants, baseline.denies),
+    );
   const dirty = basicDirty || accessDirty;
 
   const draft = useAccountDraft(dirty, p.onClose);
@@ -186,39 +246,64 @@ export function PlatformAccountEditDialog(p: {
 
   async function save() {
     if (!account || !canSave) return;
-    const controller = abort.nextSignal();
-    setBusy(true); setSubmitError(null);
+    const controller = nextSignal();
+    setBusy(true);
+    setSubmitError(null);
     const base = resolveAdminApiBaseUrl();
     try {
       if (basicDirty) {
         profileOpIdRef.current ??= createClientUuid();
         const currentBaselineUsername = baseline?.username ?? account.loginUsername;
         const currentVersion = baseline?.version ?? account.version;
-        const updated = await updatePlatformAccount(base, token, account.id, {
-          operationId: profileOpIdRef.current, displayName: trimmedDisplayName, expectedVersion: currentVersion,
-          ...(canEditUsername && trimmedUsername !== currentBaselineUsername.toLowerCase() ? { username: trimmedUsername } : {}),
-        }, controller.signal);
+        const updated = await updatePlatformAccount(
+          base,
+          token,
+          account.id,
+          {
+            operationId: profileOpIdRef.current,
+            displayName: trimmedDisplayName,
+            expectedVersion: currentVersion,
+            ...(canEditUsername && trimmedUsername !== currentBaselineUsername.toLowerCase()
+              ? { username: trimmedUsername }
+              : {}),
+          },
+          controller.signal,
+        );
         profileOpIdRef.current = null;
         if (!controller.signal.aborted) {
           const nextUsername = updated?.loginUsername ?? trimmedUsername;
           const nextDisplayName = updated?.displayName ?? trimmedDisplayName;
           const nextVersion = updated?.version ?? (currentVersion !== undefined ? currentVersion + 1 : undefined);
           setCommittedBasic({ username: nextUsername, displayName: nextDisplayName, version: nextVersion });
-          setUsername(nextUsername); setDisplayName(nextDisplayName);
+          setUsername(nextUsername);
+          setDisplayName(nextDisplayName);
         }
       }
       if (accessDirty) {
         const permissionOverrides: Array<{ permission: string; effect: 'grant' | 'deny' }> = [
-          ...[...grantOverrides].filter((perm) => !inheritedKeys.has(perm)).map((permission) => ({ permission, effect: 'grant' as const })),
-          ...[...denyOverrides].filter((perm) => inheritedKeys.has(perm)).map((permission) => ({ permission, effect: 'deny' as const })),
+          ...[...grantOverrides]
+            .filter((perm) => !inheritedKeys.has(perm))
+            .map((permission) => ({ permission, effect: 'grant' as const })),
+          ...[...denyOverrides]
+            .filter((perm) => inheritedKeys.has(perm))
+            .map((permission) => ({ permission, effect: 'deny' as const })),
         ];
-        await updatePlatformAccountAccess(base, token, account.id, { ...(rolesDirty ? { roles: draftRoles } : {}), permissionOverrides }, controller.signal);
+        await updatePlatformAccountAccess(
+          base,
+          token,
+          account.id,
+          { ...(rolesDirty ? { roles: draftRoles } : {}), permissionOverrides },
+          controller.signal,
+        );
       }
       if (!controller.signal.aborted) p.onSaved('账号修改已保存。');
     } catch (failure) {
-      if (!controller.signal.aborted) { profileOpIdRef.current = null; setSubmitError(getErrorMessage(failure, '保存失败，请重试。')); }
+      if (!controller.signal.aborted) {
+        profileOpIdRef.current = null;
+        setSubmitError(getErrorMessage(failure, '保存失败，请重试。'));
+      }
     } finally {
-      if (abort.controllerRef.current === controller) abort.controllerRef.current = null;
+      clear(controller);
       if (!controller.signal.aborted) setBusy(false);
     }
   }
@@ -232,17 +317,43 @@ export function PlatformAccountEditDialog(p: {
   return (
     <>
       <AdminDialog
-        open size="wide" title={titleName ? `编辑用户 · ${titleName}` : '编辑用户'} pending={busy} returnFocusId={p.returnFocusId}
+        open
+        size="wide"
+        title={titleName ? `编辑用户 · ${titleName}` : '编辑用户'}
+        pending={busy}
+        returnFocusId={p.returnFocusId}
         className="h-[min(44rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden"
-        onOpenChange={(open) => { if (!open) draft.close(); }}
-        footer={<><Button type="button" variant="outline" disabled={busy} onClick={draft.close}>取消</Button><Button type="button" disabled={!canSave} onClick={() => void save()}>{busy ? '正在保存…' : '保存'}</Button></>}
+        onOpenChange={(open) => {
+          if (!open) draft.close();
+        }}
+        footer={
+          <>
+            <Button type="button" variant="outline" disabled={busy} onClick={draft.close}>
+              取消
+            </Button>
+            <Button type="button" disabled={!canSave} onClick={() => void save()}>
+              {busy ? '正在保存…' : '保存'}
+            </Button>
+          </>
+        }
       >
         {error ? (
           <div className="flex flex-1 items-start">
-            <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => void reload()}>重试</Button>}>{error}</AdminNotice>
+            <AdminNotice
+              tone="error"
+              actions={
+                <Button size="sm" variant="outline" onClick={() => void reload()}>
+                  重试
+                </Button>
+              }
+            >
+              {error}
+            </AdminNotice>
           </div>
         ) : !account ? (
-          <div className="flex flex-1 items-center justify-center"><ContentActivity label="正在加载账号信息" /></div>
+          <div className="flex flex-1 items-center justify-center">
+            <ContentActivity label="正在加载账号信息" />
+          </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-3">
             {submitError ? <AdminNotice tone="error">{submitError}</AdminNotice> : null}
@@ -254,17 +365,47 @@ export function PlatformAccountEditDialog(p: {
               </TabsList>
 
               <TabsContent value="basic" className="mt-0 flex min-h-0 flex-1 flex-col overflow-y-auto pt-1">
-                <form id="platform-account-basic-form" className="grid max-w-lg gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+                <form
+                  id="platform-account-basic-form"
+                  className="grid max-w-lg gap-4"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void save();
+                  }}
+                >
                   <label className="grid gap-1.5 text-sm">
                     <span className="font-medium">用户名</span>
-                    <Input aria-label="用户名" value={username} maxLength={64} disabled={busy || !canEditUsername} aria-invalid={usernameInvalid}
-                      onChange={(e) => { setUsername(e.target.value); profileOpIdRef.current = null; setSubmitError(null); }} />
-                    {usernameInvalid ? <span className="text-xs text-destructive">仅支持 1-64 位小写字母、数字及 . _ @ -</span> : null}
+                    <Input
+                      aria-label="用户名"
+                      value={username}
+                      maxLength={64}
+                      disabled={busy || !canEditUsername}
+                      aria-invalid={usernameInvalid}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        profileOpIdRef.current = null;
+                        setSubmitError(null);
+                      }}
+                    />
+                    {usernameInvalid ? (
+                      <span className="text-xs text-destructive">仅支持 1-64 位小写字母、数字及 . _ @ -</span>
+                    ) : null}
                   </label>
                   <label className="grid gap-1.5 text-sm">
                     <span className="font-medium">姓名</span>
-                    <Input aria-label="姓名" value={displayName} maxLength={80} required disabled={busy} aria-invalid={displayNameInvalid}
-                      onChange={(e) => { setDisplayName(e.target.value); profileOpIdRef.current = null; setSubmitError(null); }} />
+                    <Input
+                      aria-label="姓名"
+                      value={displayName}
+                      maxLength={80}
+                      required
+                      disabled={busy}
+                      aria-invalid={displayNameInvalid}
+                      onChange={(e) => {
+                        setDisplayName(e.target.value);
+                        profileOpIdRef.current = null;
+                        setSubmitError(null);
+                      }}
+                    />
                   </label>
                 </form>
               </TabsContent>
@@ -274,11 +415,28 @@ export function PlatformAccountEditDialog(p: {
                   {visibleRoles.map((role) => {
                     const checked = draftRoles.some((item) => item.roleKey === role.key);
                     const assignable = checked || Boolean(defaultScopeForRole(role, account));
-                    const locked = busy || !assignable || (isSelf && role.key === 'platform_admin') || account.accountLifecycle === 'legacy_review';
+                    const locked =
+                      busy
+                      || !assignable
+                      || (isSelf && role.key === 'platform_admin')
+                      || account.accountLifecycle === 'legacy_review';
+                    const roleClass = [
+                      'inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium transition-colors select-none',
+                      checked ? 'border-primary/50 bg-primary/8 text-foreground' : 'border-border bg-card text-muted-foreground',
+                      locked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-foreground/30',
+                    ].join(' ');
                     return (
-                      <label key={role.id} title={!assignable ? '该账号尚未绑定所属云空间' : undefined}
-                        className={`inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium transition-colors select-none ${checked ? 'border-primary/50 bg-primary/8 text-foreground' : 'border-border bg-card text-muted-foreground'} ${locked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-foreground/30'}`}>
-                        <Checkbox aria-label={`角色 ${role.name}`} checked={checked} disabled={locked} onCheckedChange={() => toggleRole(role)} />
+                      <label
+                        key={role.id}
+                        title={!assignable ? '该账号尚未绑定所属云空间' : undefined}
+                        className={roleClass}
+                      >
+                        <Checkbox
+                          aria-label={`角色 ${role.name}`}
+                          checked={checked}
+                          disabled={locked}
+                          onCheckedChange={() => toggleRole(role)}
+                        />
                         <span>{role.name}</span>
                       </label>
                     );
@@ -286,7 +444,10 @@ export function PlatformAccountEditDialog(p: {
                   {hasPlatformAdmin ? <span className="admin-pill admin-pill-success">已包含全部模块权限</span> : null}
                 </div>
                 <PermissionCategoryTabs
-                  catalog={catalog} selected={effectiveSelected} includeNonCustomizable inheritedKeys={inheritedKeys}
+                  catalog={catalog}
+                  selected={effectiveSelected}
+                  includeNonCustomizable
+                  inheritedKeys={inheritedKeys}
                   disabledKeys={isSelf ? CORE_SELF_PERMISSIONS : undefined}
                   disabled={busy || account.accountLifecycle === 'legacy_review'}
                   onChange={(key, checked) => applyPermissionChanges([key], checked)}

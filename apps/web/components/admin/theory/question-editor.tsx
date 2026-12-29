@@ -183,7 +183,15 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                 void upload.run(() => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data), attachment => update({ attachments: [...draft.attachments, attachment] }));
               }} />
               {draft.attachments.map(file => <div key={file.id} className="flex min-w-0 items-center gap-1 text-sm"><span className="min-w-0 truncate" title={file.name}>{file.name}</span>
-                <Button type="button" size="sm" variant="ghost" aria-label={`移除附件 ${file.name}`} onClick={() => update({ attachments: draft.attachments.filter(item => item.id !== file.id) })}>移除</Button></div>)}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`移除附件 ${file.name}`}
+                  onClick={() => update({ attachments: draft.attachments.filter((item) => item.id !== file.id) })}
+                >
+                  移除
+                </Button></div>)}
               {upload.busy && <span role="status">正在上传…</span>}<ErrorMessage message={upload.error} />
             </div>}
           </div>}

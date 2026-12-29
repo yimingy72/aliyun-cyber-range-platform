@@ -443,7 +443,20 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
             searchValue={searchName}
             views={[{ value: 'active', label: '实例列表' }, { value: 'history', label: '实例历史' }]}
           >
-            <AdminPaginatedList className="mt-4" footer={visibleGroups.length ? <AdminPaginationControls label={`${listMode === 'history' ? '实例历史' : '实例列表'} 分页`} onPageSelect={setActivePage} onPageSizeChange={setPageSize} pageSize={pageSize} pagination={activePagination} /> : null}>
+            <AdminPaginatedList
+              className="mt-4"
+              footer={
+                visibleGroups.length ? (
+                  <AdminPaginationControls
+                    label={`${listMode === 'history' ? '实例历史' : '实例列表'} 分页`}
+                    onPageSelect={setActivePage}
+                    onPageSizeChange={setPageSize}
+                    pageSize={pageSize}
+                    pagination={activePagination}
+                  />
+                ) : null
+              }
+            >
               <div className="range-instance-list-table w-full min-w-0" data-instance-table={listMode === 'history' ? 'range-history' : 'range-active'} data-list-mode={listMode}>
                 <AdminDataTable rangeDirectory disableColumnCollapse columns={columns} contentVersion={tableContentVersions[listMode]} isRefreshing={isListLoading && hasLoadedList} label={listMode === 'history' ? '编排实例历史' : '编排实例列表'}>
                   {(tableColumns, visibleColumns) => {

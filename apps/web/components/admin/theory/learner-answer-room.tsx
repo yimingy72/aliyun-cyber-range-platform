@@ -111,42 +111,63 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
     if (!element) return;
     const scrollContainer = element.closest('.admin-main-content');
     const card = document.getElementById(cardId);
-    const cache = new Map<string, string>();
-    const setVar = (el: HTMLElement | null | undefined, name: string, value: string) => {
-      if (el && cache.get(name) !== value) { cache.set(name, value); el.style.setProperty(name, value); }
-    };
+    let lastCardSpace = '';
+    let lastToolbarHeight = '';
+    let lastScrollPadding = '';
+    let cardFrame: number | null = null;
+    let heightFrame: number | null = null;
+
     const updateCard = () => {
       if (!card || !scrollContainer || !card.offsetWidth) return;
       const bottom = Math.min(window.innerHeight, scrollContainer.getBoundingClientRect().bottom);
-      setVar(card, '--answer-card-space', `${bottom - card.getBoundingClientRect().top}px`);
+      const nextSpace = `${bottom - card.getBoundingClientRect().top}px`;
+      if (nextSpace !== lastCardSpace) {
+        lastCardSpace = nextSpace;
+        card.style.setProperty('--answer-card-space', nextSpace);
+      }
     };
     const updateHeight = () => {
-      setVar(element.parentElement, '--answer-toolbar-height', `${element.offsetHeight}px`);
-      if (scrollContainer) setVar(element.parentElement, '--answer-scroll-padding', getComputedStyle(scrollContainer).paddingBlockStart);
+      const nextHeight = `${element.offsetHeight}px`;
+      if (nextHeight !== lastToolbarHeight) {
+        lastToolbarHeight = nextHeight;
+        element.parentElement?.style.setProperty('--answer-toolbar-height', nextHeight);
+      }
+      if (scrollContainer) {
+        const nextPadding = getComputedStyle(scrollContainer).paddingBlockStart;
+        if (nextPadding !== lastScrollPadding) {
+          lastScrollPadding = nextPadding;
+          element.parentElement?.style.setProperty('--answer-scroll-padding', nextPadding);
+        }
+      }
       updateCard();
     };
-    const makeScheduler = (fn: () => void) => {
-      let frame: number | null = null;
-      return {
-        trigger: () => { if (frame === null) frame = requestAnimationFrame(() => { frame = null; fn(); }); },
-        cancel: () => { if (frame !== null) cancelAnimationFrame(frame); },
-      };
+    const scheduleCard = () => {
+      if (cardFrame !== null) return;
+      cardFrame = requestAnimationFrame(() => {
+        cardFrame = null;
+        updateCard();
+      });
     };
-    const cardSched = makeScheduler(updateCard);
-    const heightSched = makeScheduler(updateHeight);
+    const scheduleHeight = () => {
+      if (heightFrame !== null) return;
+      heightFrame = requestAnimationFrame(() => {
+        heightFrame = null;
+        updateHeight();
+      });
+    };
     updateHeight();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(heightSched.trigger);
+    const observer = new ResizeObserver(scheduleHeight);
     observer.observe(element);
     if (scrollContainer) observer.observe(scrollContainer);
     const pageHeader = element.parentElement?.previousElementSibling;
     if (pageHeader) observer.observe(pageHeader);
-    scrollContainer?.addEventListener('scroll', cardSched.trigger, { passive: true });
+    scrollContainer?.addEventListener('scroll', scheduleCard, { passive: true });
     return () => {
-      cardSched.cancel();
-      heightSched.cancel();
+      if (cardFrame !== null) cancelAnimationFrame(cardFrame);
+      if (heightFrame !== null) cancelAnimationFrame(heightFrame);
       observer.disconnect();
-      scrollContainer?.removeEventListener('scroll', cardSched.trigger);
+      scrollContainer?.removeEventListener('scroll', scheduleCard);
     };
   }, [attempt.state, cardId]);
   useEffect(() => {
@@ -188,10 +209,15 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
       return { entry, index, count, complete: count === ids.length, dirty: dirtyIds ? ids.some(id => dirtyIds.has(id)) : false };
     });
   }, [attempt.questions, answers, draftKey]);
-  const { answered, partial } = useMemo(() => ({
-    answered: progress.filter(s => s.complete).length,
-    partial: progress.filter(s => !s.complete && s.count > 0).length,
-  }), [progress]);
+  const { answered, partial } = useMemo(() => {
+    let completeCount = 0;
+    let partialCount = 0;
+    for (const state of progress) {
+      if (state.complete) completeCount += 1;
+      else if (state.count > 0) partialCount += 1;
+    }
+    return { answered: completeCount, partial: partialCount };
+  }, [progress]);
   const toggleReview = useCallback(() => {
     if (!question) return;
     setMarked(current => {
@@ -390,8 +416,15 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
         </section>
         </div>
       </div>
-      {confirm && !readOnly ? <AdminDialog open title="确认交卷" className={styles.submitDialog} pending={mutation.busy} size="compact"
-        initialFocusRef={submitCancel} returnFocusId="learner-submit-attempt" onOpenChange={setConfirm}
+      {confirm && !readOnly ? <AdminDialog
+        open
+        title="确认交卷"
+        className={styles.submitDialog}
+        pending={mutation.busy}
+        size="compact"
+        initialFocusRef={submitCancel}
+        returnFocusId="learner-submit-attempt"
+        onOpenChange={setConfirm}
         footer={<>
           <Button ref={submitCancel} variant="outline" disabled={mutation.busy} onClick={() => setConfirm(false)}>{hasDraft ? '返回作答' : '取消'}</Button>
           <Button variant="destructive" disabled={locked || !!failure} onClick={() => write(`${address}/submit`, 'POST', { expectedRevision: attempt.revision })}>
@@ -401,9 +434,11 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
       >
         <div className={styles.submitSummary}>
           <p>
-            {answered === attempt.questions.length && partial === 0 ? `全部 ${answered} 题已提交。`
-              : partial === 0 ? `已完整提交 ${answered} 题，未提交 ${attempt.questions.length - answered} 题。`
-              : `已完整提交 ${answered} 题，部分提交 ${partial} 题，未提交 ${attempt.questions.length - answered - partial} 题。`}
+            {answered === attempt.questions.length && partial === 0
+              ? `全部 ${answered} 题已提交。`
+              : partial === 0
+                ? `已完整提交 ${answered} 题，未提交 ${attempt.questions.length - answered} 题。`
+                : `已完整提交 ${answered} 题，部分提交 ${partial} 题，未提交 ${attempt.questions.length - answered - partial} 题。`}
           </p>
           {hasDraft ? <p className={styles.submitWarning}>还有 {drafts.size} 项修改未提交，交卷后将丢失。</p> : <p>交卷后无法修改本轮答案。</p>}
           {(hasDraft || answered < attempt.questions.length) && <Button variant="outline" disabled={mutation.busy} onClick={() => {
@@ -420,10 +455,17 @@ export function AnswerRoom({ initial, closesAt, reload, returnTo, recordsPath, e
           {mutation.error && <Button variant="outline" disabled={mutation.busy} onClick={reload}>刷新交卷状态</Button>}
         </div>
       </AdminDialog> : null}
-      {confirmRestart && !readOnly ? <AdminConfirmationDialog open title="放弃本轮并重新练习？" pending={mutation.busy}
+      {confirmRestart && !readOnly ? <AdminConfirmationDialog
+        open
+        title="放弃本轮并重新练习？"
+        pending={mutation.busy}
         description={mutation.error || (attempt.questions.some(item => item.type === 'practical') ? '重开后本轮作答作废，已开启的靶机将被回收。' : '重开后本轮作答作废。')}
-        cancelLabel="继续本轮" confirmLabel="确认重开" returnFocusId="restart-practice"
-        onOpenChange={setConfirmRestart} onConfirm={restartPractice} /> : null}
+        cancelLabel="继续本轮"
+        confirmLabel="确认重开"
+        returnFocusId="restart-practice"
+        onOpenChange={setConfirmRestart}
+        onConfirm={restartPractice}
+      /> : null}
       {leave.confirmation}
     </WorkPage>
   );

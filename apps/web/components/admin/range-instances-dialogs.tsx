@@ -73,7 +73,28 @@ export function getDurationLabel(start?: string | null, end?: string | null) {
   return h > 0 ? `${h} 小时 ${m} 分钟` : `${m} 分钟`;
 }
 
-type RangeInstancesDialogsProps = {
+export function RangeInstancesDialogs({
+  isPageActive,
+  confirmDestroyTarget,
+  isConfirmingDestroy,
+  onCloseConfirmDestroy,
+  onConfirmDestroy,
+  batchDestroyTarget,
+  isSubmittingAction,
+  batchProgress,
+  canCloseBatchDestroy,
+  onCloseBatchDestroy,
+  onConfirmBatchDestroy,
+  exportTarget,
+  canExportCredentialsForTarget,
+  includeCredentials,
+  exportPending,
+  canCloseExport,
+  exportError,
+  onIncludeCredentialsChange,
+  onCloseExport,
+  onConfirmExport,
+}: {
   isPageActive: boolean;
   confirmDestroyTarget: ExtendedRangeInstance | null;
   isConfirmingDestroy: boolean;
@@ -94,10 +115,7 @@ type RangeInstancesDialogsProps = {
   onIncludeCredentialsChange: (v: boolean) => void;
   onCloseExport: () => void;
   onConfirmExport: () => void;
-};
-
-export function RangeInstancesDialogs(props: RangeInstancesDialogsProps) {
-  const { isPageActive, confirmDestroyTarget, isConfirmingDestroy, batchDestroyTarget, isSubmittingAction, exportTarget, includeCredentials, exportPending } = props;
+}) {
   if (!isPageActive) return null;
   return (
     <>
@@ -110,8 +128,8 @@ export function RangeInstancesDialogs(props: RangeInstancesDialogsProps) {
           open
           pending={isConfirmingDestroy}
           title={confirmDestroyTarget.status === 'destroy_failed' ? '重试回收编排实例' : '销毁编排实例'}
-          onConfirm={props.onConfirmDestroy}
-          onOpenChange={(open) => { if (!open && !isConfirmingDestroy) props.onCloseConfirmDestroy(); }}
+          onConfirm={onConfirmDestroy}
+          onOpenChange={(open) => { if (!open && !isConfirmingDestroy) onCloseConfirmDestroy(); }}
         />
       ) : null}
 
@@ -122,11 +140,11 @@ export function RangeInstancesDialogs(props: RangeInstancesDialogsProps) {
           size="compact"
           description={`将销毁“${batchDestroyTarget.name}”下 ${batchDestroyTarget.instances.length} 套编排实例，数据不可恢复。`}
           pending={isSubmittingAction !== null}
-          onOpenChange={(open) => { if (!open && props.canCloseBatchDestroy) props.onCloseBatchDestroy(); }}
+          onOpenChange={(open) => { if (!open && canCloseBatchDestroy) onCloseBatchDestroy(); }}
           footer={
             <>
-              <Button disabled={isSubmittingAction !== null} onClick={props.onCloseBatchDestroy} type="button" variant="outline">取消</Button>
-              <Button disabled={isSubmittingAction !== null} onClick={props.onConfirmBatchDestroy} type="button" variant="destructive">确认销毁整批</Button>
+              <Button disabled={isSubmittingAction !== null} onClick={onCloseBatchDestroy} type="button" variant="outline">取消</Button>
+              <Button disabled={isSubmittingAction !== null} onClick={onConfirmBatchDestroy} type="button" variant="destructive">确认销毁整批</Button>
             </>
           }
         >
@@ -139,7 +157,7 @@ export function RangeInstancesDialogs(props: RangeInstancesDialogsProps) {
             ))}
           </ul>
           {batchDestroyTarget.skipped ? <p className="mt-3 text-xs text-muted-foreground">另有 {batchDestroyTarget.skipped} 套不可回收，已跳过。</p> : null}
-          {isSubmittingAction ? <p className="mt-3 text-sm" role="status">已处理 {props.batchProgress} / {batchDestroyTarget.instances.length} 套。</p> : null}
+          {isSubmittingAction ? <p className="mt-3 text-sm" role="status">已处理 {batchProgress} / {batchDestroyTarget.instances.length} 套。</p> : null}
         </AdminDialog>
       ) : null}
 
@@ -150,22 +168,22 @@ export function RangeInstancesDialogs(props: RangeInstancesDialogsProps) {
           size="compact"
           description={`导出「${exportTarget.name}」共 ${exportTarget.instances.length} 套实例（含 IP、入口与到期时间）。`}
           pending={exportPending}
-          onOpenChange={(open) => { if (!open && props.canCloseExport) props.onCloseExport(); }}
+          onOpenChange={(open) => { if (!open && canCloseExport) onCloseExport(); }}
           footer={
             <>
-              <Button disabled={exportPending} onClick={props.onCloseExport} type="button" variant="outline">取消</Button>
-              <Button disabled={exportPending} onClick={props.onConfirmExport} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button>
+              <Button disabled={exportPending} onClick={onCloseExport} type="button" variant="outline">取消</Button>
+              <Button disabled={exportPending} onClick={onConfirmExport} type="button">{exportPending ? '正在导出…' : '导出 CSV'}</Button>
             </>
           }
         >
-          {props.canExportCredentialsForTarget ? (
+          {canExportCredentialsForTarget ? (
             <label className="flex items-start gap-2 text-sm">
-              <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={(c) => props.onIncludeCredentialsChange(c === true)} />
+              <Checkbox checked={includeCredentials} disabled={exportPending} onCheckedChange={(c) => onIncludeCredentialsChange(c === true)} />
               包含节点登录账号和密码（敏感）
             </label>
           ) : null}
           {includeCredentials ? <p className="mt-2 text-xs text-destructive">导出文件包含明文登录凭据，请妥善保管。</p> : null}
-          {props.exportError ? <AdminNotice tone="error" className="mt-3">{props.exportError}</AdminNotice> : null}
+          {exportError ? <AdminNotice tone="error" className="mt-3">{exportError}</AdminNotice> : null}
         </AdminDialog>
       ) : null}
     </>

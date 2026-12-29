@@ -120,11 +120,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const canReadImage = allowedOwner && permitted('range.image.read');
   const canReadPrivateImage = allowedOwner && permitted('range.image.private.read');
   const delegatedSource = detail?.readOnly && !workspace?.isReadOnly && (detail.source === 'private' || detail.source === 'class') && permitted('range.orchestration.read_all') ? detail.source : null;
-  const canControlDelegated = Boolean(delegatedSource && detail?.status === 'running' && permitted('range.orchestration.control') && permitted(`range.orchestration.${delegatedSource}_node_power_all`));
+  const canControlDelegated = Boolean(
+    delegatedSource && detail?.status === 'running'
+      && permitted('range.orchestration.control') && permitted(`range.orchestration.${delegatedSource}_node_power_all`),
+  );
   const classHostRights = detail?.source === 'class' && detail.status === 'running' && !workspace?.isReadOnly && permitted('range.orchestration.read_all')
     ? { credentials: permitted('range.credentials.class_read_all'), vnc: permitted('range.credentials.class_vnc_all') } : undefined;
   const canManageNodes = Boolean(canControlDelegated || classHostRights?.credentials || classHostRights?.vnc);
-  const canReleaseDelegated = Boolean(delegatedSource && detail && ['running', 'destroy_failed'].includes(detail.status) && permitted('range.orchestration.destroy') && permitted(`range.orchestration.${delegatedSource}_destroy_all`));
+  const canReleaseDelegated = Boolean(
+    delegatedSource && detail && ['running', 'destroy_failed'].includes(detail.status)
+      && permitted('range.orchestration.destroy') && permitted(`range.orchestration.${delegatedSource}_destroy_all`),
+  );
   const privateInstance = detail !== null && detail.source !== 'class' && detail.source !== 'unknown';
 
   const setDetail = (next: React.SetStateAction<RangeInstanceDetail | null>) => {

@@ -244,21 +244,31 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const [message, setMessage] = useState('');
   const [exporting, setExporting] = useState<'list' | 'credentials' | null>(null);
   const [exportError, setExportError] = useState<{ kind: 'list' | 'credentials'; message: string } | null>(null);
-  const exportAbort = useAbortController();
+  const {
+    controllerRef: exportControllerRef,
+    nextSignal: nextExportSignal,
+    abort: abortExport,
+    clear: clearExportController,
+  } = useAbortController();
   const exportQuery = new URLSearchParams(query);
   exportQuery.delete('page');
   exportQuery.delete('pageSize');
   const exportPath = `${endpoint}/task-export?${exportQuery}`;
-  const canExportCredentials = Boolean(taskId && classId && readable && view === 'current' && context.writableWorkspace
-    && api.allowed('teaching.instance.read', classId) && api.allowed('teaching.instance.export_credentials', classId));
+  const canExportCredentials = Boolean(
+    taskId && classId && readable && view === 'current' && context.writableWorkspace
+      && api.allowed('teaching.instance.read', classId)
+      && api.allowed('teaching.instance.export_credentials', classId),
+  );
   useEffect(() => {
     setExportError(null);
     setExporting(null);
-    return () => { exportAbort.abort(); };
-  }, [exportPath, canExportCredentials, exportAbort]);
+    return () => {
+      abortExport();
+    };
+  }, [exportPath, canExportCredentials, abortExport]);
   async function downloadTaskList(kind: 'list' | 'credentials') {
-    if (exportAbort.controllerRef.current || (kind === 'credentials' && !canExportCredentials)) return;
-    const controller = exportAbort.nextSignal();
+    if (exportControllerRef.current || (kind === 'credentials' && !canExportCredentials)) return;
+    const controller = nextExportSignal();
     setExporting(kind);
     setExportError(null);
     try {
@@ -267,16 +277,27 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       } else {
         await api.downloadAttachment(exportPath, `${mode === 'single' ? '任务实例' : '任务编排实例'}清单.csv`, controller.signal);
       }
-      if (!controller.signal.aborted) setMessage(kind === 'credentials' ? '已导出靶机凭据。' : '已导出任务实例清单。');
+      if (!controller.signal.aborted) {
+        setMessage(kind === 'credentials' ? '已导出靶机凭据。' : '已导出任务实例清单。');
+      }
     } catch (failure) {
-      if (!controller.signal.aborted) setExportError({ kind, message: teachingErrorMessage(reason(failure), context.isPlatformAdmin) });
+      if (!controller.signal.aborted) {
+        setExportError({ kind, message: teachingErrorMessage(reason(failure), context.isPlatformAdmin) });
+      }
     } finally {
-      if (exportAbort.controllerRef.current === controller) { exportAbort.controllerRef.current = null; setExporting(null); }
+      if (exportControllerRef.current === controller) {
+        clearExportController(controller);
+        setExporting(null);
+      }
     }
   }
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const releaseAbort = useAbortController();
+  const {
+    controllerRef: releaseControllerRef,
+    nextSignal: nextReleaseSignal,
+    clear: clearReleaseController,
+  } = useAbortController();
   function change(values: Record<string, string>) {
     const next = new URLSearchParams(query);
     if (back) next.set('returnTo', back);
@@ -309,11 +330,16 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     setActivityRefresh(version => version + 1);
   }
   async function release(row: Instance) {
-    if (releaseAbort.controllerRef.current || !canRelease(row) || row.version !== selection?.version || error) return;
-    const controller = releaseAbort.nextSignal();
+    if (releaseControllerRef.current || !canRelease(row) || row.version !== selection?.version || error) return;
+    const controller = nextReleaseSignal();
     setBusy(true);
     try {
-      const result = await api.request<{ status: string }>(`${endpoint}/${encodeURIComponent(row.id)}/release`, 'POST', { expectedVersion: row.version }, controller.signal);
+      const result = await api.request<{ status: string }>(
+        `${endpoint}/${encodeURIComponent(row.id)}/release`,
+        'POST',
+        { expectedVersion: row.version },
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
         setMessage(result.status === 'destroyed' ? '实例已回收。' : '回收请求已受理，可在实例详情核对作业进度。');
         setVerifyingRelease(true);
@@ -327,7 +353,10 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
         list.retry();
       }
     } finally {
-      if (releaseAbort.controllerRef.current === controller) { releaseAbort.controllerRef.current = null; setBusy(false); }
+      if (releaseControllerRef.current === controller) {
+        clearReleaseController(controller);
+        setBusy(false);
+      }
     }
   }
   const close = () => { setTiming(null); setSelection(null); setError(''); };

@@ -52,7 +52,13 @@ function BasicNodeInfoGroup({
           <Input aria-label={nameAriaLabel} value={selectedNode.label} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, label: e.target.value })} />
         </PropertyField>
         <PropertyField label="描述" className="template-property-field-switch-description-inline">
-          <Textarea aria-label={descAriaLabel} rows={3} placeholder="请输入描述" value={selectedNode.description ?? ''} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, description: e.target.value })} />
+          <Textarea
+            aria-label={descAriaLabel}
+            rows={3}
+            placeholder="请输入描述"
+            value={selectedNode.description ?? ''}
+            onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, description: e.target.value })}
+          />
         </PropertyField>
       </PropertyGroup>
       <NodeIconGroup selectedNode={selectedNode} onUpdateNode={onUpdateNode} readOnly={readOnly} />
@@ -178,7 +184,17 @@ export function RouterPropertyFields({
 }: {
   selectedNode: RouterTemplateNode; onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void; runtimeExistingNode?: boolean; readOnly?: boolean;
 }) {
-  return <BasicNodeInfoGroup badge="路由器" nameAriaLabel="名称" descAriaLabel="路由描述" selectedNode={selectedNode} onUpdateNode={onUpdateNode} runtimeExistingNode={runtimeExistingNode} readOnly={readOnly} />;
+  return (
+    <BasicNodeInfoGroup
+      badge="路由器"
+      nameAriaLabel="名称"
+      descAriaLabel="路由描述"
+      selectedNode={selectedNode}
+      onUpdateNode={onUpdateNode}
+      runtimeExistingNode={runtimeExistingNode}
+      readOnly={readOnly}
+    />
+  );
 }
 
 const formatEnvLines = (env?: Record<string, string>) => Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');

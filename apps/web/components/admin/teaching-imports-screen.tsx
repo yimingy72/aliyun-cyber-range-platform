@@ -278,16 +278,63 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
         {!loading && !error && (batch?.status === 'confirming' || batch?.status === 'rejected' || actionError) ? <TableRow><TableCell colSpan={columns.length}>
             {batch?.status === 'confirming' ? <AdminNotice className="my-3" tone="warning">
               正在核验原确认，尚未受理账号创建。请等待状态更新。确认进程中断后，可重新选择原文件继续同一编号，或停止此确认后重新预检。
-              {batch.confirmationRequest ? <div className="mt-3 flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={!canAct || fileReader.reading} onClick={() => confirmationInput.current?.click()}>选择原确认文件</Button><span className="min-w-0 break-all text-xs">{batch.confirmationRequest.filename}{confirmationFile ? ' · 已选择' : ''}</span><Button size="sm" disabled={!canAct || fileReader.reading || !confirmationFile} onClick={() => void run(signal => confirmTeachingImport(base, session.token!, batch.class.id, { operationId: batchId, ...batch.confirmationRequest!, ...confirmationFile! }, { ...options, signal }))}>继续原确认</Button>
-                <input ref={confirmationInput} aria-label="原确认文件" type="file" className="hidden" accept=".xlsx,.csv" onChange={event => {
-                  fileReader.abort(); setConfirmationFile(null);
-                  const file = event.target.files?.[0]; if (!file) return;
-                  if (file.name !== batch.confirmationRequest?.filename || file.size > 1024 * 1024) { setActionError({ message: '请选择同名原文件，大小不超过 1 MiB。', readOnly: true }); event.target.value = ''; return; }
-                  fileReader.readFile(file, {
-                    onLoad: (contentBase64) => setConfirmationFile({ contentBase64 }),
-                    onError: () => setActionError({ message: '原文件读取失败，请重新选择。', readOnly: true }),
-                  });
-                }} /></div> : <p className="mt-2 text-xs">此记录缺少原确认资料，请停止此确认后重新预检，或联系管理员核验原编号。</p>}
+              {batch.confirmationRequest ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canAct || fileReader.reading}
+                    onClick={() => confirmationInput.current?.click()}
+                  >
+                    选择原确认文件
+                  </Button>
+                  <span className="min-w-0 break-all text-xs">
+                    {batch.confirmationRequest.filename}
+                    {confirmationFile ? ' · 已选择' : ''}
+                  </span>
+                  <Button
+                    size="sm"
+                    disabled={!canAct || fileReader.reading || !confirmationFile}
+                    onClick={() =>
+                      void run((signal) =>
+                        confirmTeachingImport(
+                          base,
+                          session.token!,
+                          batch.class.id,
+                          { operationId: batchId, ...batch.confirmationRequest!, ...confirmationFile! },
+                          { ...options, signal },
+                        ),
+                      )
+                    }
+                  >
+                    继续原确认
+                  </Button>
+                  <input
+                    ref={confirmationInput}
+                    aria-label="原确认文件"
+                    type="file"
+                    className="hidden"
+                    accept=".xlsx,.csv"
+                    onChange={(event) => {
+                      fileReader.abort();
+                      setConfirmationFile(null);
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      if (file.name !== batch.confirmationRequest?.filename || file.size > 1024 * 1024) {
+                        setActionError({ message: '请选择同名原文件，大小不超过 1 MiB。', readOnly: true });
+                        event.target.value = '';
+                        return;
+                      }
+                      fileReader.readFile(file, {
+                        onLoad: (contentBase64) => setConfirmationFile({ contentBase64 }),
+                        onError: () => setActionError({ message: '原文件读取失败，请重新选择。', readOnly: true }),
+                      });
+                    }}
+                  />
+                </div>
+              ) : (
+                <p className="mt-2 text-xs">此记录缺少原确认资料，请停止此确认后重新预检，或联系管理员核验原编号。</p>
+              )}
             </AdminNotice> : null}
             {batch?.status === 'rejected' ? <AdminNotice className="my-3" tone="warning" actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={`/admin/teaching/imports/new?${new URLSearchParams({ classId: batch.class.id, returnTo })}`}>重新预检</AdminRouteLink></Button>}>原确认已明确拒绝，账号创建未受理。请修正文件或班级条件后重新预检。</AdminNotice> : null}
             {actionError && !error ? <AdminNotice className="my-3" tone="error">{actionError.message}{actionError.readOnly ? <p className="mt-2 text-xs">请重试读取或下载。</p> : <p className="mt-2 text-xs">原批次编号 <span className="break-all font-mono">{batchId}</span>。请刷新核验原批次。未查询到回执时，保留此编号并联系管理员，不重新建立批次。</p>}</AdminNotice> : null}

@@ -240,7 +240,21 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
     <p className="mb-3 text-xs text-muted-foreground">支持 XLSX、UTF-8 CSV，最多 500 名、1 MiB。预检不创建账号、不预留用户名，创建时仍会复核。</p>
     <AdminWorkbenchControls title="预检结果" views={<span aria-label="预检摘要" className="text-sm font-mono">共 {summary?.total ?? '—'} 行 · 可创建 {summary?.create ?? '—'} · 已在本班 {summary?.skip ?? '—'} · 原开通待处理 {summary?.pending ?? '—'} · 待管理员核验 {summary?.review ?? '—'} · 需修正 {summary?.invalid ?? '—'}</span>}
       actions={summary?.pending && target ? <Button variant="outline" onClick={() => router.push(teachingImportHref(null, returnTo, target.id))}>查看导入记录</Button> : undefined} />
-    <div ref={list}><AdminPaginatedList className={`admin-records-list ${styles.list}`} footer={<ImportPagination label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined} pageSize={25} loading={loading || busy || fileReader.reading} unknownLabel={!visibleError && !preview ? '尚未预检' : undefined} onPage={changePage} />}>
+    <div ref={list}>
+      <AdminPaginatedList
+        className={`admin-records-list ${styles.list}`}
+        footer={
+          <ImportPagination
+            label="预检结果分页"
+            page={page}
+            total={!visibleError && !busy ? preview?.rows.length : undefined}
+            pageSize={25}
+            loading={loading || busy || fileReader.reading}
+            unknownLabel={!visibleError && !preview ? '尚未预检' : undefined}
+            onPage={changePage}
+          />
+        }
+      >
       <AdminDataTable label="学员导入预检" columns={columns}>
         {(tableColumns, visible) => loading || busy ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'} />
           : visibleError ? <AdminDataTableState columns={tableColumns} variant="error" title="预检未完成" description={`${visibleError}${unconfirmed && frozen.current ? ` 原提交编号 ${frozen.current.operationId}。提交结果尚未确认，请先核验原批次，关闭后仅保留原提交编号。` : ''}`} onRetry={unconfirmed || denied ? undefined : catalogError ? onReload : file ? () => void preflight() : undefined}

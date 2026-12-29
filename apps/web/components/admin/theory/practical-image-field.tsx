@@ -12,20 +12,28 @@ import { dateLabel, ErrorMessage, Field, Paging, RecordsTable, useTheoryRead, ty
 import styles from './content-catalog.module.css';
 
 type DraftNode = { key: string; ports: string };
-type Source = { image: TeachingImage | null; template: TeachingTemplate | null; ports: string; visibleNodes: DraftNode[] };
+type Source = {
+  image: TeachingImage | null;
+  template: TeachingTemplate | null;
+  ports: string;
+  visibleNodes: DraftNode[];
+};
 type Props = Source & {
-  canSelectImage: boolean; canSelectTemplate: boolean;
+  canSelectImage: boolean;
+  canSelectTemplate: boolean;
   request: ReturnType<typeof useTheoryRequest>['request'];
   onConfirm: (value: Source, reselectedImage: boolean) => void;
 };
-
 export function parseDisplayPorts(text: string): number[] | null {
   if (!text.trim()) return [];
   const fields = text.trim().split(/[,，\s]+/);
   const ports = fields.map(Number);
-  return fields.every((field) => /^\d+$/.test(field)) && ports.every((port) => port >= 1 && port <= 65535) && new Set(ports).size === ports.length ? ports : null;
+  return fields.every((field) => /^\d+$/.test(field)) &&
+    ports.every((port) => port >= 1 && port <= 65535) &&
+    new Set(ports).size === ports.length
+    ? ports
+    : null;
 }
-
 export function PracticalSourceField(props: Props) {
   const [open, setOpen] = useState(false);
   const triggerId = useId();
@@ -33,8 +41,16 @@ export function PracticalSourceField(props: Props) {
   return (
     <div className={styles.resourceField}>
       <strong className={styles.fieldTitle}>实操环境</strong>
-      <Button type="button" id={triggerId} aria-label="选择实操环境" aria-haspopup="dialog" variant="outline"
-        className="min-w-0 justify-between" disabled={!props.canSelectImage && !props.canSelectTemplate} onClick={() => setOpen(true)}>
+      <Button
+        type="button"
+        id={triggerId}
+        aria-label="选择实操环境"
+        aria-haspopup="dialog"
+        variant="outline"
+        className="min-w-0 justify-between"
+        disabled={!props.canSelectImage && !props.canSelectTemplate}
+        onClick={() => setOpen(true)}
+      >
         <span className={styles.sourceSelection}>
           {source && <span>{props.image ? '平台镜像' : '平台编排拓扑'}</span>}
           <span className="truncate" title={source?.name}>{source?.name ?? '选择平台镜像或编排拓扑'}</span>
@@ -43,18 +59,33 @@ export function PracticalSourceField(props: Props) {
         <ChevronDown aria-hidden="true" className="shrink-0" />
       </Button>
       {!props.canSelectImage && props.image && props.ports && <span className="text-sm">展示端口 {props.ports}</span>}
-      {!props.canSelectTemplate && props.template && props.visibleNodes.map((node) => (
-        <span key={node.key} className="text-sm">
-          {props.template!.nodes.find((n) => n.key === node.key)?.name}{node.ports && ` · ${node.ports}`}
-        </span>
-      ))}
+      {!props.canSelectTemplate &&
+        props.template &&
+        props.visibleNodes.map((node) => (
+          <span key={node.key} className="text-sm">
+            {props.template!.nodes.find((n) => n.key === node.key)?.name}
+            {node.ports && ` · ${node.ports}`}
+          </span>
+        ))}
       {open && <SourceDialog {...props} triggerId={triggerId} close={() => setOpen(false)} />}
     </div>
   );
 }
-
-function SourceDialog({ image, template, ports, visibleNodes, canSelectImage, canSelectTemplate, request, onConfirm, close, triggerId }: Props & { close: () => void; triggerId: string }) {
-  const [kind, setKind] = useState<'image' | 'template'>(canSelectTemplate && (template || !canSelectImage) ? 'template' : 'image');
+function SourceDialog({
+  image,
+  template,
+  ports,
+  visibleNodes,
+  canSelectImage,
+  canSelectTemplate,
+  request,
+  onConfirm,
+  close,
+  triggerId,
+}: Props & { close: () => void; triggerId: string }) {
+  const [kind, setKind] = useState<'image' | 'template'>(
+    canSelectTemplate && (template || !canSelectImage) ? 'template' : 'image',
+  );
   const [draft, setDraft] = useState<Source>({ image, template, ports, visibleNodes });
   const [candidate, selectCandidate] = useState<TeachingTemplateVersion | null>(null);
   const [pickedImage, setPickedImage] = useState(false);
@@ -63,13 +94,26 @@ function SourceDialog({ image, template, ports, visibleNodes, canSelectImage, ca
   const [page, setPage] = useState(1);
   const [error, setError] = useState('');
   const query = new URLSearchParams({ search, page: String(page), pageSize: '10' });
-  const images = useTheoryRead<PageData<TeachingImage>>(request, kind === 'image' && canSelectImage ? `${contentApi}/image-candidates?${query}` : null);
-  const templates = useTheoryRead<PageData<TeachingTemplateVersion>>(request, kind === 'template' && canSelectTemplate ? `${contentApi}/template-candidates?${query}` : null);
-  const details = useTheoryRead<TeachingTemplate>(request, candidate && canSelectTemplate
-    ? `${contentApi}/template-candidates/${encodeURIComponent(candidate.id)}?${new URLSearchParams({ versionId: candidate.versionId })}` : null);
+  const images = useTheoryRead<PageData<TeachingImage>>(
+    request,
+    kind === 'image' && canSelectImage ? `${contentApi}/image-candidates?${query}` : null,
+  );
+  const templates = useTheoryRead<PageData<TeachingTemplateVersion>>(
+    request,
+    kind === 'template' && canSelectTemplate ? `${contentApi}/template-candidates?${query}` : null,
+  );
+  const details = useTheoryRead<TeachingTemplate>(
+    request,
+    candidate && canSelectTemplate
+      ? `${contentApi}/template-candidates/${encodeURIComponent(candidate.id)}?${new URLSearchParams({ versionId: candidate.versionId })}`
+      : null,
+  );
   const list = kind === 'image' ? images : templates;
   const noun = kind === 'image' ? '平台镜像' : '平台编排拓扑';
-  const ready = candidate && details.data?.id === candidate.id && details.data.versionId === candidate.versionId ? details.data : null;
+  const ready =
+    candidate && details.data?.id === candidate.id && details.data.versionId === candidate.versionId
+      ? details.data
+      : null;
   const shown = candidate ? ready : draft.template;
   function switchKind(next: typeof kind) {
     if (next === kind) return;
@@ -81,23 +125,39 @@ function SourceDialog({ image, template, ports, visibleNodes, canSelectImage, ca
   }
   function confirm() {
     if (candidate && !ready) return;
-    if ((draft.image && !parseDisplayPorts(draft.ports)) || draft.visibleNodes.some((node) => !parseDisplayPorts(node.ports))) {
+    if (
+      (draft.image && !parseDisplayPorts(draft.ports)) ||
+      draft.visibleNodes.some((node) => !parseDisplayPorts(node.ports))
+    ) {
       setError('端口须为 1 至 65535 之间的不重复整数。');
       return;
     }
-    const unchanged = !pickedImage && (draft.image?.id ?? null) === (image?.id ?? null) && (shown?.versionId ?? null) === (template?.versionId ?? null)
-      && draft.ports === ports && JSON.stringify(draft.visibleNodes) === JSON.stringify(visibleNodes);
-    if (!unchanged) onConfirm({ ...draft, template: shown }, pickedImage);
+    const unchanged =
+      !pickedImage &&
+      (draft.image?.id ?? null) === (image?.id ?? null) &&
+      (shown?.versionId ?? null) === (template?.versionId ?? null) &&
+      draft.ports === ports &&
+      JSON.stringify(draft.visibleNodes) === JSON.stringify(visibleNodes);
+    if (!unchanged) {
+      onConfirm({ ...draft, template: shown }, pickedImage);
+    }
     close();
   }
   const canClear = draft.image ? canSelectImage : canSelectTemplate;
   return (
-    <AdminDialog open title="选择实操环境" size="wide" className={styles.sourceDialog} initialFocusRef={searchInput}
-      returnFocusId={triggerId} onOpenChange={(v) => { if (!v) close(); }}
+    <AdminDialog
+      open
+      title="选择实操环境"
+      size="wide"
+      className={styles.sourceDialog}
+      initialFocusRef={searchInput}
+      returnFocusId={triggerId}
+      onOpenChange={(v) => { if (!v) close(); }}
       footer={<>
         <Button type="button" variant="outline" onClick={close}>取消</Button>
         <Button type="button" disabled={!!candidate && !ready} onClick={confirm}>确认选择</Button>
-      </>}>
+      </>}
+    >
       <div className={styles.sourceLayout}>
         <div className={styles.sourceDirectory}>
           <div className={styles.sourceToolbar}>

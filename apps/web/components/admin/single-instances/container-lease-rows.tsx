@@ -99,7 +99,14 @@ export function ContainerLeaseRow(p: {
   const failureReason = isFailed ? readContainerLeaseError(lease) : null;
   const hostLabel = lease.hostKey && lease.hostKey !== 'pending' ? lease.hostKey : '宿主机分配中';
   const hostSummary = lease.hostKey && lease.hostKey !== 'pending' ? `宿主机 ${lease.hostKey}` : '宿主机分配中';
-  const destroyBtn = <Button className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive" disabled={isBusy} onClick={() => p.onOpenDestroy(lease)} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" />销毁容器</Button>;
+  const destroyBtn = (
+    <Button
+      className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive"
+      disabled={isBusy} onClick={() => p.onOpenDestroy(lease)} size="sm" type="button" variant="outline"
+    >
+      <Trash2 aria-hidden="true" />销毁容器
+    </Button>
+  );
 
   const parentActions = history ? <span className="text-muted-foreground">—</span> : isReadOnly ? null : isFailed ? (
     canDestroyInstances ? <RowActions>{destroyBtn}</RowActions> : null
@@ -107,31 +114,59 @@ export function ContainerLeaseRow(p: {
     canDestroyInstances ? (
       <RowActions>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">更多<ChevronDown aria-hidden="true" className="size-3" /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem></DropdownMenuContent>
+          <DropdownMenuTrigger asChild>
+            <Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">
+              更多<ChevronDown aria-hidden="true" className="size-3" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}>
+              <Trash2 aria-hidden="true" />销毁容器
+            </DropdownMenuItem>
+          </DropdownMenuContent>
         </DropdownMenu>
       </RowActions>
     ) : null
   ) : (!isHttpProxy && !canControlInstances && !canDestroyInstances) ? null : (
     <RowActions>
       {isHttpProxy && isRunning ? (
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline">
+          <ExternalLink aria-hidden="true" />访问服务
+        </Button>
       ) : canControlInstances && isRunning ? (
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />终端</Button>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline">
+          <Terminal aria-hidden="true" />终端
+        </Button>
       ) : null}
       {canControlInstances || canDestroyInstances ? (
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">更多<ChevronDown aria-hidden="true" className="size-3" /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild>
+            <Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">
+              更多<ChevronDown aria-hidden="true" className="size-3" />
+            </Button>
+          </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {isHttpProxy && canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => p.onOpenTerminal(lease, name)}><Terminal aria-hidden="true" />终端</DropdownMenuItem> : null}
-            {canControlInstances && !isRunning ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'start')}><Play aria-hidden="true" />启动</DropdownMenuItem> : null}
-            {canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'stop')}><Power aria-hidden="true" />停止</DropdownMenuItem> : null}
-            {canControlInstances ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'reset')}><RotateCw aria-hidden="true" />重置容器</DropdownMenuItem> : null}
-            {canControlInstances ? <DropdownMenuItem onSelect={() => p.onOpenSnapshot(lease, name)}><Camera aria-hidden="true" />保存新容器镜像</DropdownMenuItem> : null}
+            {isHttpProxy && canControlInstances && isRunning ? (
+              <DropdownMenuItem onSelect={() => p.onOpenTerminal(lease, name)}><Terminal aria-hidden="true" />终端</DropdownMenuItem>
+            ) : null}
+            {canControlInstances && !isRunning ? (
+              <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'start')}><Play aria-hidden="true" />启动</DropdownMenuItem>
+            ) : null}
+            {canControlInstances && isRunning ? (
+              <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'stop')}><Power aria-hidden="true" />停止</DropdownMenuItem>
+            ) : null}
+            {canControlInstances ? (
+              <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'reset')}><RotateCw aria-hidden="true" />重置容器</DropdownMenuItem>
+            ) : null}
+            {canControlInstances ? (
+              <DropdownMenuItem onSelect={() => p.onOpenSnapshot(lease, name)}><Camera aria-hidden="true" />保存新容器镜像</DropdownMenuItem>
+            ) : null}
             {canDestroyInstances ? (
               <>
                 {canControlInstances ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}>
+                  <Trash2 aria-hidden="true" />销毁容器
+                </DropdownMenuItem>
               </>
             ) : null}
           </DropdownMenuContent>
@@ -141,10 +176,25 @@ export function ContainerLeaseRow(p: {
   );
 
   const memberActions = history ? <span className="text-muted-foreground">—</span> : isReadOnly ? null : (
-    isRunning && canControlInstances ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />打开终端</Button></RowActions>
-    : isRunning && isHttpProxy ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button></RowActions>
-    : isStopped && canControlInstances ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onContainerAction(lease, 'start')} size="sm" type="button" variant="outline"><Play aria-hidden="true" />启动</Button></RowActions>
-    : isFailed && canDestroyInstances ? <RowActions>{destroyBtn}</RowActions>
+    isRunning && canControlInstances ? (
+      <RowActions>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline">
+          <Terminal aria-hidden="true" />打开终端
+        </Button>
+      </RowActions>
+    ) : isRunning && isHttpProxy ? (
+      <RowActions>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline">
+          <ExternalLink aria-hidden="true" />访问服务
+        </Button>
+      </RowActions>
+    ) : isStopped && canControlInstances ? (
+      <RowActions>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onContainerAction(lease, 'start')} size="sm" type="button" variant="outline">
+          <Play aria-hidden="true" />启动
+        </Button>
+      </RowActions>
+    ) : isFailed && canDestroyInstances ? <RowActions>{destroyBtn}</RowActions>
     : <span className="text-muted-foreground">—</span>
   );
 
@@ -162,7 +212,10 @@ export function ContainerLeaseRow(p: {
         fields={{
           name: (
             <div className={styles.rangeNamePrimary}>
-              <Button aria-expanded={isExpanded} aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`} className={styles.batchExpandButton} onClick={() => p.onToggleExpand(lease.id)} size="icon-xs" type="button" variant="ghost">
+              <Button
+                aria-expanded={isExpanded} aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`}
+                className={styles.batchExpandButton} onClick={() => p.onToggleExpand(lease.id)} size="icon-xs" type="button" variant="ghost"
+              >
                 {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
               </Button>
               <AdminDataTableText asChild className="font-semibold"><strong title={name}>{name}</strong></AdminDataTableText>
@@ -177,7 +230,14 @@ export function ContainerLeaseRow(p: {
           'time-range': <CompactTimeRange startAt={lease.createdAt} endAt={endedAt} />,
           duration: formatDuration(lease.createdAt, endedAt),
           'created-by': readContainerLeaseOwner(lease),
-          status: <div className={styles.rangeStatusCell}><StatusCountBadges entries={[{ ...meta, count: containerCount }]} tooltipByStatus={failureReason ? { [meta.status]: failureReason } : undefined} /></div>,
+          status: (
+            <div className={styles.rangeStatusCell}>
+              <StatusCountBadges
+                entries={[{ ...meta, count: containerCount }]}
+                tooltipByStatus={failureReason ? { [meta.status]: failureReason } : undefined}
+              />
+            </div>
+          ),
           actions: parentActions,
         }}
       />
@@ -201,7 +261,12 @@ export function ContainerLeaseRow(p: {
             type: containerTypeBadge,
             image: (
               <div className={styles.containerMemberStack}>
-                <AdminDataTableText title={fullImage === '—' ? undefined : fullImage} tooltipContent={fullImage === '—' ? undefined : `${fullImage} · ${specSummary}`}>{displayImage}</AdminDataTableText>
+                <AdminDataTableText
+                  title={fullImage === '—' ? undefined : fullImage}
+                  tooltipContent={fullImage === '—' ? undefined : `${fullImage} · ${specSummary}`}
+                >
+                  {displayImage}
+                </AdminDataTableText>
                 <span className={styles.containerMemberMeta} title={specSummary}>{specSummary}</span>
               </div>
             ),

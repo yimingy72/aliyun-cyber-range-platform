@@ -86,7 +86,11 @@ export function RangeInstanceRecoveryBanners({
           <div className="mt-2 flex flex-wrap gap-2">
             <Button onClick={onRetryLookup} size="sm" type="button" variant="outline">查询请求状态</Button>
             {canPerformRecovery(pendingRecoveryLookup.trigger) ? (
-              <Button disabled={isWorkspaceReadOnly || isRecoverySubmitting} onClick={() => onPerformRecovery(pendingRecoveryLookup.trigger, true)} size="sm" type="button" variant="outline">
+              <Button
+                disabled={isWorkspaceReadOnly || isRecoverySubmitting}
+                onClick={() => onPerformRecovery(pendingRecoveryLookup.trigger, true)}
+                size="sm" type="button" variant="outline"
+              >
                 安全重试原请求
               </Button>
             ) : null}
@@ -186,10 +190,22 @@ export function RangeInstanceDetailToolbar({
               </>
             ) : null}
             {canWriteOrchestration && canControlOrchestration ? (
-              <Button disabled={!canApplyInstance || isSavingDraft || isCopyingTemplate || hasTrackedUpdateJob} title={!canApplyInstance ? '当前尚未开放编排资源变更。' : undefined} onClick={onApplyDraft} size="sm" type="button" variant="outline">{isSavingDraft ? '处理中...' : '预览变更'}</Button>
+              <Button
+                disabled={!canApplyInstance || isSavingDraft || isCopyingTemplate || hasTrackedUpdateJob}
+                title={!canApplyInstance ? '当前尚未开放编排资源变更。' : undefined}
+                onClick={onApplyDraft} size="sm" type="button" variant="outline"
+              >
+                {isSavingDraft ? '处理中...' : '预览变更'}
+              </Button>
             ) : null}
             {canCopyTemplate ? (
-              <Button disabled={isSavingDraft || isCopyingTemplate || (!canWriteOrchestration && !hasSavedTemplateDraft)} title={!canWriteOrchestration && !hasSavedTemplateDraft ? '实例尚无已保存草稿，需要先保存草稿后再另存。' : undefined} onClick={onOpenCopyTemplate} size="sm" type="button">{isCopyingTemplate ? '处理中...' : '另存为新拓扑'}</Button>
+              <Button
+                disabled={isSavingDraft || isCopyingTemplate || (!canWriteOrchestration && !hasSavedTemplateDraft)}
+                title={!canWriteOrchestration && !hasSavedTemplateDraft ? '实例尚无已保存草稿，需要先保存草稿后再另存。' : undefined}
+                onClick={onOpenCopyTemplate} size="sm" type="button"
+              >
+                {isCopyingTemplate ? '处理中...' : '另存为新拓扑'}
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -211,7 +227,10 @@ export function RangeInstanceDetailDialogs(p: {
     canOperate: boolean; dialog: { nodeId: string; nodeName: string; preview: RangeNodeResetPreview | null; loading: boolean; error: string | null; uncertain: boolean } | null;
     pending: boolean; onClose: () => void; onRetryPreview: (nodeId: string) => void; onConfirm: (name: string) => void;
   };
-  recovery: { trigger: 'retry' | 'destroy' | null; canPerform: (trigger: 'retry' | 'destroy') => boolean; pending: boolean; onClose: () => void; onConfirm: (trigger: 'retry' | 'destroy') => void };
+  recovery: {
+    trigger: 'retry' | 'destroy' | null; canPerform: (trigger: 'retry' | 'destroy') => boolean;
+    pending: boolean; onClose: () => void; onConfirm: (trigger: 'retry' | 'destroy') => void;
+  };
   templateCopy: {
     canCopy: boolean; open: boolean; pending: boolean; name: string; description: string;
     onNameChange: (v: string) => void; onDescriptionChange: (v: string) => void; onClose: () => void; onConfirm: () => void;
@@ -254,12 +273,27 @@ export function RangeInstanceDetailDialogs(p: {
         onConfirm={() => { if (recovery.trigger) recovery.onConfirm(recovery.trigger); }}
         onOpenChange={(open) => { if (!open && !recovery.pending) recovery.onClose(); }}
       />
-      <AdminDialog open={templateCopy.canCopy && templateCopy.open} size="compact" title="另存为新拓扑" pending={templateCopy.pending}
+      <AdminDialog
+        open={templateCopy.canCopy && templateCopy.open} size="compact" title="另存为新拓扑" pending={templateCopy.pending}
         onOpenChange={(open) => { if (!open) templateCopy.onClose(); }}
-        footer={<><Button disabled={templateCopy.pending} variant="outline" onClick={templateCopy.onClose}>取消</Button><Button disabled={templateCopy.pending || !templateCopy.name.trim()} onClick={templateCopy.onConfirm}>{templateCopy.pending ? '正在保存…' : '保存新拓扑'}</Button></>}>
+        footer={
+          <>
+            <Button disabled={templateCopy.pending} variant="outline" onClick={templateCopy.onClose}>取消</Button>
+            <Button disabled={templateCopy.pending || !templateCopy.name.trim()} onClick={templateCopy.onConfirm}>
+              {templateCopy.pending ? '正在保存…' : '保存新拓扑'}
+            </Button>
+          </>
+        }
+      >
         <div className="grid gap-3">
-          <label className="grid gap-2 text-sm"><span>新拓扑名称</span><Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopy.name} disabled={templateCopy.pending} onChange={(e) => templateCopy.onNameChange(e.target.value)} /></label>
-          <label className="grid gap-2 text-sm"><span>描述</span><Input aria-label="新拓扑描述" value={templateCopy.description} disabled={templateCopy.pending} onChange={(e) => templateCopy.onDescriptionChange(e.target.value)} /></label>
+          <label className="grid gap-2 text-sm">
+            <span>新拓扑名称</span>
+            <Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopy.name} disabled={templateCopy.pending} onChange={(e) => templateCopy.onNameChange(e.target.value)} />
+          </label>
+          <label className="grid gap-2 text-sm">
+            <span>描述</span>
+            <Input aria-label="新拓扑描述" value={templateCopy.description} disabled={templateCopy.pending} onChange={(e) => templateCopy.onDescriptionChange(e.target.value)} />
+          </label>
         </div>
       </AdminDialog>
       {isPageActive && packImage.canPack && packImage.dialog && detail ? (

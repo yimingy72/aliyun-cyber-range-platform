@@ -163,7 +163,12 @@ export function ImageCenterDialogs(p: ImageCenterDialogsProps) {
                 {confirmState.snapshot.ownedSnapshotCleanup ? (
                   <label className="flex items-start gap-2">
                     <RadioGroupItem value="snapshots" />
-                    <span>{deleted ? '回收所属快照' : '同时清理所属快照'}<span className="mt-1 block text-xs text-muted-foreground">{confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收，回收后不可恢复。</span></span>
+                    <span>
+                      {deleted ? '回收所属快照' : '同时清理所属快照'}
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {confirmState.snapshot.ownedSnapshotCleanup.snapshotCount} 个待回收，回收后不可恢复。
+                      </span>
+                    </span>
                   </label>
                 ) : <p className="text-xs text-muted-foreground">无关联打包快照可自动清理。</p>}
               </RadioGroup>

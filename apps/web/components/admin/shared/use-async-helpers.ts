@@ -1,11 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPagination, useAdminPageSize, type AdminPageSize } from '../admin-pagination';
 
 export function useMountedRef() {
   const mountedRef = useRef(true);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   return mountedRef;
 }
 
@@ -17,15 +22,31 @@ export function useLatestRef<T>(value: T) {
 
 export function useAbortController() {
   const controllerRef = useRef<AbortController | null>(null);
-  useEffect(() => () => { controllerRef.current?.abort(); controllerRef.current = null; }, []);
+
+  const abort = useCallback(() => {
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+  }, []);
+
+  const clear = useCallback((controller?: AbortController) => {
+    if (!controller || controllerRef.current === controller) {
+      controllerRef.current = null;
+    }
+  }, []);
+
   const nextSignal = useCallback(() => {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
     return controller;
   }, []);
-  const abort = useCallback(() => { controllerRef.current?.abort(); controllerRef.current = null; }, []);
-  return { controllerRef, nextSignal, abort };
+
+  useEffect(() => abort, [abort]);
+
+  return useMemo(
+    () => ({ controllerRef, nextSignal, abort, clear }),
+    [nextSignal, abort, clear],
+  );
 }
 
 export function useDebouncedSearch<T extends { id: string }>(
@@ -43,26 +64,40 @@ export function useDebouncedSearch<T extends { id: string }>(
 
   useEffect(() => {
     if (!enabled) return;
-    if (itemsRef.current.some((item) => item.id === query)) { setLoading(false); return; }
+    if (itemsRef.current.some((item) => item.id === query)) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     const timer = window.setTimeout(() => {
       setError(null);
-      void callbacks.current.fetcher(query, controller.signal)
-        .then((rows) => { if (!controller.signal.aborted) setItems(rows); })
+      void callbacks.current
+        .fetcher(query, controller.signal)
+        .then((rows) => {
+          if (!controller.signal.aborted) setItems(rows);
+        })
         .catch((failure) => {
           if (controller.signal.aborted) return;
           if (callbacks.current.onError?.(failure)) return;
           setItems([]);
           setError(failure instanceof Error ? failure.message : callbacks.current.fallbackError);
         })
-        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
     }, options.delayMs ?? 200);
-    return () => { window.clearTimeout(timer); controller.abort(); };
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [enabled, query, attempt, options.delayMs, options.depsKey, itemsRef, callbacks]);
 
   const retry = useCallback(() => setAttempt((v) => v + 1), []);
-  return { items, setItems, error, loading, retry };
+  return useMemo(
+    () => ({ items, setItems, error, loading, retry }),
+    [items, error, loading, retry],
+  );
 }
 
 export function usePagedSlice<T>(items: readonly T[], initialSize?: AdminPageSize) {
@@ -125,7 +160,7 @@ export function useToggleIdList(initial: string[] = []) {
     setIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   }, []);
   const clear = useCallback(() => setIds([]), []);
-  return { ids, setIds, toggle, clear };
+  return useMemo(() => ({ ids, setIds, toggle, clear }), [ids, toggle, clear]);
 }
 
 export function useBase64FileReader() {
@@ -152,10 +187,14 @@ export function useBase64FileReader() {
       setReading(false);
       fn();
     };
-    reader.onload = () => done(() => { const r = String(reader.result ?? ''); callbacks.onLoad(r.slice(r.indexOf(',') + 1)); });
+    reader.onload = () =>
+      done(() => {
+        const result = String(reader.result ?? '');
+        callbacks.onLoad(result.slice(result.indexOf(',') + 1));
+      });
     reader.onerror = () => done(callbacks.onError);
     reader.readAsDataURL(file);
   }, [abort]);
 
-  return { reading, readFile, abort };
+  return useMemo(() => ({ reading, readFile, abort }), [reading, readFile, abort]);
 }

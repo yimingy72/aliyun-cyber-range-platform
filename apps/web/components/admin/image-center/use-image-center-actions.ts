@@ -33,7 +33,22 @@ type UseImageCenterActionsOptions = {
 };
 
 export function useImageCenterActions(o: UseImageCenterActionsOptions) {
-  const { apiBaseUrl, token, isReadOnly, canManageCloud, canWriteImages, canPublishImages, canDeleteImages, mountedRef, reqVersions, beginAction, endAction, setActionErrorMessage, syncAssetAcrossViews, removeAssetFromViews } = o;
+  const {
+    apiBaseUrl,
+    token,
+    isReadOnly,
+    canManageCloud,
+    canWriteImages,
+    canPublishImages,
+    canDeleteImages,
+    mountedRef,
+    reqVersions,
+    beginAction,
+    endAction,
+    setActionErrorMessage,
+    syncAssetAcrossViews,
+    removeAssetFromViews,
+  } = o;
   const screenCache = useAdminScreenCache();
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [deletingTag, setDeletingTag] = useState<PlatformImageTag | null>(null);

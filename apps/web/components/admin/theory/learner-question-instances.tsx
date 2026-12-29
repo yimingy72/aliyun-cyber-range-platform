@@ -211,7 +211,15 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                     canOpenVnc={node.canOpenVnc} vncUrl={node.vncUrl}
                     httpProxyEnabled={node.httpProxyEnabled} proxyPath={node.proxyPath} canExecTerminal={node.canExecTerminal}
                     busyAccessKey={busyAccessKey}
-                    onOpenVnc={() => handleOpenVnc(nodeAccessKey, node.name, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl, `learner-vnc-${nodeAccessKey}`)}
+                    onOpenVnc={() =>
+                      handleOpenVnc(
+                        nodeAccessKey,
+                        node.name,
+                        `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`,
+                        node.vncUrl,
+                        `learner-vnc-${nodeAccessKey}`,
+                      )
+                    }
                     onOpenContainerProxy={() => void handleOpenContainerProxy(nodeAccessKey, row.id, node.id)}
                     onOpenTerminal={() => setTerminalTarget({ instanceId: row.id, nodeKey: node.id, label: node.name })}
                   />

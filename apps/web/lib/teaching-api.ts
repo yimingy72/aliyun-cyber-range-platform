@@ -327,8 +327,20 @@ export const createTeachingPasswordReset = (base: string, token: string, input: 
   req<TeachingPasswordResetBatch>(base, token, 'teaching/learner-password-resets', options, { method: 'POST', cache: 'no-store', body: input });
 export const fetchTeachingPasswordReset = (base: string, token: string, id: string, options: TeachingRequestOptions & { page?: number; pageSize?: number } = {}) =>
   req<TeachingPasswordResetBatch>(base, token, `teaching/learner-password-resets/${enc(id)}`, options, { query: { page: options.page ?? 1, pageSize: options.pageSize ?? 25 }, cache: 'no-store' });
-export const readTeachingPasswordResetPasswords = (base: string, token: string, id: string, operationIds: string[], options: TeachingRequestOptions = {}) =>
-  req<{ batchId: string; items: AccountPasswordRecord[] }>(base, token, `teaching/learner-password-resets/${enc(id)}/password-records`, options, { method: 'POST', cache: 'no-store', body: { operationIds } });
+export const readTeachingPasswordResetPasswords = (
+  base: string,
+  token: string,
+  id: string,
+  operationIds: string[],
+  options: TeachingRequestOptions = {},
+) =>
+  req<{ batchId: string; items: AccountPasswordRecord[] }>(
+    base,
+    token,
+    `teaching/learner-password-resets/${enc(id)}/password-records`,
+    options,
+    { method: 'POST', cache: 'no-store', body: { operationIds } },
+  );
 export const downloadTeachingPasswordResetPasswords = (base: string, token: string, id: string, operationIds: string[], options: TeachingRequestOptions = {}) =>
   req<Blob>(base, token, `teaching/learner-password-resets/${enc(id)}/password-records.xlsx`, options, { method: 'POST', cache: 'no-store', body: { operationIds }, responseType: 'blob' });
 

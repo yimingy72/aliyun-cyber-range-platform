@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export function useClipboardCopy(timeoutMs = 1800) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -33,7 +33,9 @@ export function useClipboardCopy(timeoutMs = 1800) {
     }
   }, [timeoutMs]);
 
-  return { copiedKey, isCopied: (key = 'default') => copiedKey === key, copy };
+  const isCopied = useCallback((key = 'default') => copiedKey === key, [copiedKey]);
+
+  return useMemo(() => ({ copiedKey, isCopied, copy }), [copiedKey, isCopied, copy]);
 }
 
 export function formatDuration(startedAt?: string | null, finishedAt?: string | null): string {

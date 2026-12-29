@@ -27,8 +27,20 @@ import { contentApi, type Paper } from './content-model';
 import { environmentLimitLabel, stateName, taskKindLabel, type Participant, type Task, type TaskKind } from './assessment-model';
 import { TaskStatus, TaskWindow } from './assessment-presentation';
 import {
-  Choice, dateLabel, ErrorMessage, Field, PageLink, Paging, RecordsTable, tasksPath,
-  useTheoryDirectory, useTheoryMutation, useTheoryRead, useTheoryRequest, WorkPage, type PageData,
+  Choice,
+  dateLabel,
+  ErrorMessage,
+  Field,
+  PageLink,
+  Paging,
+  RecordsTable,
+  tasksPath,
+  useTheoryDirectory,
+  useTheoryMutation,
+  useTheoryRead,
+  useTheoryRequest,
+  WorkPage,
+  type PageData,
 } from './workspace';
 import type { SelectedTaskPaper } from './task-paper-picker';
 import styles from './workspace.module.css';
@@ -40,17 +52,20 @@ const TaskGradeDialog = dynamic(() => import('./task-grade-dialog').then(module 
 const workbenchPath = '/admin/workbench';
 const scheduleKeys = ['scheduleDate', 'scheduleDays', 'timeZone'] as const;
 const taskNavigationKey = 'teaching:directory:task-navigation';
-
-function buildRosterColumns(graded: boolean): AdminDataColumn[] {
-  return [
-    { id: 'username', label: '学员', width: graded ? '22%' : '32%', minWidth: '9rem', priority: 'primary' },
-    { id: 'rounds', label: '已用次数', width: graded ? '11%' : '16%', minWidth: '6rem', priority: 'secondary', align: 'left' },
-    ...(graded ? [{ id: 'score', label: '成绩', width: '15%', minWidth: '7.5rem', priority: 'secondary' as const, align: 'left' as const }] : []),
-    { id: 'endedAt', label: '最近一轮结束时间', width: graded ? '22%' : '30%', minWidth: graded ? '11rem' : '11.5rem', priority: 'tertiary', align: 'left' },
-    { id: 'state', label: '参加状态', width: graded ? '14%' : '22%', minWidth: graded ? '7.5rem' : '8rem', priority: 'secondary' },
-    ...(graded ? [{ id: 'actions', label: '操作', width: '16%', minWidth: '8.5rem', priority: 'primary' as const }] : []),
-  ];
-}
+const rosterColumns = [
+  { id: 'username', label: '学员', width: '32%', minWidth: '9rem', priority: 'primary' },
+  { id: 'rounds', label: '已用次数', width: '16%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+  { id: 'endedAt', label: '最近一轮结束时间', width: '30%', minWidth: '11.5rem', priority: 'tertiary', align: 'left' },
+  { id: 'state', label: '参加状态', width: '22%', minWidth: '8rem', priority: 'secondary' },
+] satisfies AdminDataColumn[];
+const gradedRosterColumns = [
+  { id: 'username', label: '学员', width: '22%', minWidth: '9rem', priority: 'primary' },
+  { id: 'rounds', label: '已用次数', width: '11%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+  { id: 'score', label: '成绩', width: '15%', minWidth: '7.5rem', priority: 'secondary', align: 'left' },
+  { id: 'endedAt', label: '最近一轮结束时间', width: '22%', minWidth: '11rem', priority: 'tertiary', align: 'left' },
+  { id: 'state', label: '参加状态', width: '14%', minWidth: '7.5rem', priority: 'secondary' },
+  { id: 'actions', label: '操作', width: '16%', minWidth: '8.5rem', priority: 'primary' },
+] satisfies AdminDataColumn[];
 
 function useTaskNavigationHint() {
   const cache = useAdminScreenCache();
@@ -236,9 +251,16 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
   const params = useSearchParams();
   const pinnedId = draft ? null : params.get('paperId');
   const pinnedVersion = draft ? null : params.get('paperVersionId');
-  const pinned = useTheoryRead<Paper>(api.request,
-    pinnedId && pinnedVersion ? `${contentApi}/papers/${encodeURIComponent(pinnedId)}?versionId=${encodeURIComponent(pinnedVersion)}` : null);
-  const classes = useTheoryRead<{ items: { id: string; name: string; code: string }[] }>(api.request, draft ? null : `${contentApi}/classes`);
+  const pinned = useTheoryRead<Paper>(
+    api.request,
+    pinnedId && pinnedVersion
+      ? `${contentApi}/papers/${encodeURIComponent(pinnedId)}?versionId=${encodeURIComponent(pinnedVersion)}`
+      : null,
+  );
+  const classes = useTheoryRead<{ items: { id: string; name: string; code: string }[] }>(
+    api.request,
+    draft ? null : `${contentApi}/classes`,
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<SelectedTaskPaper | null>(
@@ -268,7 +290,11 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
   const requestId = useRef<{ body: string; id: string } | null>(null);
   const mutation = useTheoryMutation();
   const [error, setError] = useState('');
-  const leave = useUnsavedChanges({ when: () => dirty.current, onClose, pending: mutation.busy });
+  const leave = useUnsavedChanges({
+    when: () => dirty.current,
+    onClose,
+    pending: mutation.busy,
+  });
   function update(values: Partial<typeof form>) {
     dirty.current = true;
     setForm((current) => ({ ...current, ...values }));
@@ -286,8 +312,13 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     }
     const body = {
       ...(hasEnvironment && { environmentLimit: Number(form.environmentLimit) }),
-      classId: form.classId, kind: form.kind, title: form.title, description: form.description,
-      paperVersionId: paper.id, opensAt: opens.toISOString(), closesAt: closes.toISOString(),
+      classId: form.classId,
+      kind: form.kind,
+      title: form.title,
+      description: form.description,
+      paperVersionId: paper.id,
+      opensAt: opens.toISOString(),
+      closesAt: closes.toISOString(),
       ...(form.kind === 'assessment' ? { durationMinutes: form.duration ? Number(form.duration) : null, maxAttempts: Number(form.attempts) } : {}),
       ...(form.kind === 'practice' && { practiceFeedbackTiming: form.practiceFeedbackTiming, showPracticeExplanations: form.showPracticeExplanations }),
       aggregation: form.aggregation,
@@ -298,10 +329,16 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     const operationId = requestId.current.id;
     setError('');
     void mutation.run(
-      () => draft
-        ? api.request<Task>(`${contentApi}/tasks/${encodeURIComponent(draft.id)}`, 'PATCH', { ...draftChanges, expectedRevision: draft.revision })
-        : api.request<Task>(`${contentApi}/tasks`, 'POST', { classId, ...draftChanges, operationId }),
-      (saved) => { dirty.current = false; onSaved(saved); },
+      () =>
+        draft
+          ? api.request<Task>(`${contentApi}/tasks/${encodeURIComponent(draft.id)}`, 'PATCH', {
+              ...draftChanges, expectedRevision: draft.revision,
+            })
+          : api.request<Task>(`${contentApi}/tasks`, 'POST', { classId, ...draftChanges, operationId }),
+      (saved) => {
+        dirty.current = false;
+        onSaved(saved);
+      },
     );
   }
   return (
@@ -310,12 +347,24 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
       className={styles.taskDialog}
       returnFocusId={draft ? 'edit-class-task' : `create-class-${initialKind}`}
       onClose={leave.close} pending={mutation.busy}
-      footer={<>
-        <Button variant="outline" disabled={mutation.busy} onClick={leave.close}>取消</Button>
-        <Button form="task-draft" type="submit" disabled={mutation.busy}>{mutation.busy ? '正在保存…' : published ? '保存更新' : '保存草稿'}</Button>
-      </>}
+      footer={
+        <>
+          <Button variant="outline" disabled={mutation.busy} onClick={leave.close}>
+            取消
+          </Button>
+          <Button form="task-draft" type="submit" disabled={mutation.busy}>
+            {mutation.busy ? '正在保存…' : published ? '保存更新' : '保存草稿'}
+          </Button>
+        </>
+      }
     >
-      <form id="task-draft" onSubmit={(event) => { event.preventDefault(); save(); }}>
+      <form
+        id="task-draft"
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
         <fieldset className={`${styles.form} ${styles.taskDraftForm}`} disabled={mutation.busy}>
           <div className={styles.taskIdentity} data-with-kind={!published || undefined}>
             {!published && <Field label="任务类型">
@@ -323,13 +372,23 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
                 onChange={kind => update({ kind: kind as TaskKind })} />
             </Field>}
             <Field label="任务名称">
-              <Input required value={form.title} maxLength={120} onChange={(event) => update({ title: event.target.value })} />
+              <Input
+                required
+                value={form.title}
+                maxLength={120}
+                onChange={(event) => update({ title: event.target.value })}
+              />
             </Field>
             <Field label="班级">
-              {draft ? <span className={styles.formValue}>{draft.className}</span> : (
-                <Choice label="目标班级" value={form.classId}
+              {draft ? (
+                <span className={styles.formValue}>{draft.className}</span>
+              ) : (
+                <Choice
+                  label="目标班级"
+                  value={form.classId}
                   values={(classes.data?.items ?? []).map((row) => [row.id, `${row.name}（${row.code}）`])}
-                  onChange={(classId) => update({ classId })} />
+                  onChange={(classId) => update({ classId })}
+                />
               )}
             </Field>
           </div>
@@ -346,8 +405,20 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
               {published && <p>缩短截止时间会影响正在进行的作答。</p>}
             </div>
             <div className={styles.fields}>
-              <Field label="开始时间"><DateTimePicker aria-label="开始时间" value={form.opensAt} onValueChange={(opensAt) => update({ opensAt })} /></Field>
-              <Field label="截止时间"><DateTimePicker aria-label="截止时间" value={form.closesAt} onValueChange={(closesAt) => update({ closesAt })} /></Field>
+              <Field label="开始时间">
+                <DateTimePicker
+                  aria-label="开始时间"
+                  value={form.opensAt}
+                  onValueChange={(opensAt) => update({ opensAt })}
+                />
+              </Field>
+              <Field label="截止时间">
+                <DateTimePicker
+                  aria-label="截止时间"
+                  value={form.closesAt}
+                  onValueChange={(closesAt) => update({ closesAt })}
+                />
+              </Field>
             </div>
           </section>
           <section className={styles.taskFormSection} aria-label="作答与成绩规则">
@@ -356,25 +427,51 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
             </div>
             <div className={styles.taskRules}>
               {form.kind !== 'practice' && <>
-                <Field label="个人时长（分钟）"><Input placeholder="以任务截止为限" type="number" min="1" max="10080" value={form.duration} onChange={(e) => update({ duration: e.target.value })} /></Field>
-                <Field label="最多作答次数"><Input required type="number" min="1" max="50" value={form.attempts} onChange={(e) => update({ attempts: e.target.value })} /></Field>
+                <Field label="个人时长（分钟）">
+                  <Input
+                    placeholder="以任务截止为限"
+                    type="number"
+                    min="1"
+                    max="10080"
+                    value={form.duration}
+                    onChange={(event) => update({ duration: event.target.value })}
+                  />
+                </Field>
+                <Field label="最多作答次数">
+                  <Input
+                    required
+                    type="number"
+                    min="1"
+                    max="50"
+                    value={form.attempts}
+                    onChange={(event) => update({ attempts: event.target.value })}
+                  />
+                </Field>
               </>}
               <Field label="成绩规则">
-                <Choice label="成绩规则" value={form.aggregation} values={[['highest', '最高一次'], ['latest', '最后一次']]} onChange={(aggregation) => update({ aggregation })} />
+                <Choice
+                  label="成绩规则"
+                  value={form.aggregation}
+                  values={[
+                    ['highest', '最高一次'],
+                    ['latest', '最后一次'],
+                  ]}
+                  onChange={(aggregation) => update({ aggregation })}
+                />
               </Field>
               {form.kind === 'practice' && <>
                 <Field label="整轮成绩可见时间"><Choice label="整轮成绩可见时间" value={form.practiceFeedbackTiming}
-                  values={[['after_close', '练习结束后'], ['after_submit', '每轮交卷并判分后']]}
+                  values={[[ 'after_close', '练习结束后' ], [ 'after_submit', '每轮交卷并判分后' ]]}
                   onChange={value => update({ practiceFeedbackTiming: value === 'after_submit' ? 'after_submit' : 'after_close' })} /></Field>
                 <Field label="练习解析"><Choice label="练习解析" value={form.showPracticeExplanations ? 'show' : 'hide'}
-                  values={[['hide', '不展示'], ['show', '随整轮成绩展示']]}
+                  values={[[ 'hide', '不展示' ], [ 'show', '随整轮成绩展示' ]]}
                   onChange={value => update({ showPracticeExplanations: value === 'show' })} /></Field>
               </>}
-              {hasEnvironment && <Field label={environmentLimitLabel}><Input type="number" required min={1} max={500} step={1} value={form.environmentLimit} onChange={e => update({ environmentLimit: e.target.value })} /></Field>}
+              {hasEnvironment && <Field label={environmentLimitLabel}><Input type="number" required min={1} max={500} step={1} value={form.environmentLimit} onChange={event => update({ environmentLimit: event.target.value })} /></Field>}
             </div>
           </section>
           <Field label="任务说明">
-            <Textarea rows={2} placeholder="填写需要学员提前了解的事项" value={form.description} onChange={(e) => update({ description: e.target.value })} />
+            <Textarea rows={2} placeholder="填写需要学员提前了解的事项" value={form.description} onChange={(event) => update({ description: event.target.value })} />
           </Field>
         </fieldset>
       </form>
@@ -532,7 +629,7 @@ function TaskDetail({ id }: { id: string }) {
             retry={participants.retry}
             empty={!roster ? '暂无作答记录。' : row.kind === 'practice' ? '暂无学员开始练习。' : '暂无参加名单。'}
             id={(entry) => entry.userId}
-            columns={buildRosterColumns(grades)}
+            columns={grades ? gradedRosterColumns : rosterColumns}
             cell={(entry, key) => {
               const status = row.phase === 'ended' && entry.status === 'not_started' ? '未参加' : stateName(entry.status);
               switch (key) {
@@ -560,17 +657,28 @@ function TaskDetail({ id }: { id: string }) {
         </>
       )}
       {grades && gradeDetail && <TaskGradeDialog address={address} {...gradeDetail} onClose={() => setGradeDetail(null)} />}
-      <ConfirmActionDialog open={confirm && canEdit} pending={mutation.busy} title={`发布${taskKindLabel(row?.kind)}`}
-        description={row?.kind === 'practice' ? `“${row.className}”的有效成员可在开放时段内参加练习。` : `发布后，参加资格按“${row?.className ?? ''}”当前的有效名单固定。`}
-        confirmLabel="确认发布" onOpenChange={(open) => { if (!open) setConfirm(false); }}
+      <ConfirmActionDialog
+        open={confirm && canEdit}
+        pending={mutation.busy}
+        title={`发布${taskKindLabel(row?.kind)}`}
+        description={row?.kind === 'practice' ? `“${row.className}”的有效成员可在开放时段内参加练习。`
+          : `发布后，参加资格按“${row?.className ?? ''}”当前的有效名单固定。`}
+        confirmLabel="确认发布"
+        onOpenChange={(open) => {
+          if (!open) setConfirm(false);
+        }}
         onConfirm={() => {
-          if (row && confirm && row.phase === 'draft' && canEdit) {
+          if (row && confirm && row.phase === 'draft' && canEdit)
             void mutation.run(
               () => api.request<Task>(`${address}/publish`, 'POST', { expectedRevision: row.revision }),
-              () => { setMessage(`${taskKindLabel(row.kind)}已发布。`); setConfirm(false); task.retry(); },
+              () => {
+                setMessage(`${taskKindLabel(row.kind)}已发布。`);
+                setConfirm(false);
+                task.retry();
+              },
             );
-          }
-        }} />
+        }}
+      />
     </WorkPage>
   );
 }

@@ -559,7 +559,19 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             searchValue={searchName}
             views={[{ value: 'active', label: '实例列表' }, { value: 'history', label: '实例历史' }]}
           >
-            <AdminPaginatedList footer={hasVisibleContent ? <AdminPaginationControls label={`${tableLabel} 分页`} onPageSelect={setActivePage} onPageSizeChange={setPageSize} pageSize={pageSize} pagination={activePagination} /> : null}>
+            <AdminPaginatedList
+              footer={
+                hasVisibleContent ? (
+                  <AdminPaginationControls
+                    label={`${tableLabel} 分页`}
+                    onPageSelect={setActivePage}
+                    onPageSizeChange={setPageSize}
+                    pageSize={pageSize}
+                    pagination={activePagination}
+                  />
+                ) : null
+              }
+            >
               <div className="w-full min-w-0" data-instance-table={listMode === 'history' ? 'single-history' : 'single-active'} data-list-mode={listMode}>
                 <AdminDataTable rangeDirectory disableColumnCollapse columns={tableColumns} contentVersion={tableContentVersions[listMode]} isRefreshing={isBootstrapLoading || (isRefreshing && hasCurrentViewSnapshot)} label={tableLabel}>
                   {(columns, visibleColumns) => {
@@ -574,7 +586,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     const vmShared: VmRowSharedProps = {
                       apiBaseUrl, token: session.token!, launchScope, profile: session.profile, isAdmin: session.isAdmin, isReadOnly: Boolean(workspace?.isReadOnly), workspaceId: workspace?.id,
                       supportsPowerControl, supportsExpiryUpdate, canReadJobs, canControlInstances, canDestroyInstances, canManageWorkspaceInstances, canManageReboot, canManagePower, canManageRelease, canVerifyLifecycle, canVerifyPower,
-                      columns, visibleColumns, history, hasBatchRows: pagedRows.some((r) => r.kind === 'vm-batch' || r.kind === 'container'), highlightedInstanceId: instanceId, pendingActionInstanceId, copiedPasswordInstanceId: passwordCopy.copiedKey,
+                      columns,
+                      visibleColumns,
+                      history,
+                      hasBatchRows: pagedRows.some((r) => r.kind === 'vm-batch' || r.kind === 'container'),
+                      highlightedInstanceId: instanceId,
+                      pendingActionInstanceId,
+                      copiedPasswordInstanceId: passwordCopy.copiedKey,
                       ownsInstance, canReadPrivateCredentials, canUseInstanceAction, canConnectClassHost, getHistoryTimestamps,
                       onAction: (i, a) => void handleAction(i, a), onCopyPassword: (i) => void handleCopyPassword(i), onExportInstances: exportInstances, onRefreshManaged: refreshManagedInstance,
                       onOpenHost: setHostTarget, onOpenReboot: setRebootTarget, onOpenPower: setPowerTarget, onOpenRelease: setReleaseTarget, onOpenPortMapping: setPortMappingTarget,

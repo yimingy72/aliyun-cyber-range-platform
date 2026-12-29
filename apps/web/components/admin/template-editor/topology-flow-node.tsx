@@ -72,7 +72,15 @@ export const TopologyFlowNode = React.memo(function TopologyFlowNode({ id, data,
     >
       <Handle className="topology-flow-node-default-handle" data-testid="topology-flow-target-handle" id="target-default" isConnectable={connectable} position={Position.Left} type="target" />
       <AssignedPortHandles type="target" ports={targetPorts} isConnectable={connectable} />
-      <img alt="" aria-hidden="true" className="topology-flow-node-icon" data-custom-icon={iconMeta.isCustom ? 'true' : 'false'} data-icon-key={iconMeta.key} data-testid="topology-flow-node-icon" src={iconMeta.src} />
+      <img
+        alt=""
+        aria-hidden="true"
+        className="topology-flow-node-icon"
+        data-custom-icon={iconMeta.isCustom ? 'true' : 'false'}
+        data-icon-key={iconMeta.key}
+        data-testid="topology-flow-node-icon"
+        src={iconMeta.src}
+      />
       <span className="topology-flow-node-copy">
         <strong title={topologyNode.label}>{topologyNode.label}</strong>
         <span>{showNetworks ? `${nicCount ? `${nicCount} 张网卡 · ` : '连接 '}${networks.length} 个网络区域` : readNodeMeta(topologyNode)}</span>
@@ -80,7 +88,11 @@ export const TopologyFlowNode = React.memo(function TopologyFlowNode({ id, data,
       {showNetworks ? (
         <div className="topology-flow-network-memberships" aria-label="网卡与网络区域">
           {networkRows(networks).map((row) => (
-            <div className="topology-flow-network-row" key={`${row.switchId}:${row.id}`} title={`${row.ordinal ? `网卡 ${row.ordinal} · ` : ''}${row.label} · ${row.cidr}${row.connected ? '' : ' · 待连线'}`}>
+            <div
+              className="topology-flow-network-row"
+              key={`${row.switchId}:${row.id}`}
+              title={`${row.ordinal ? `网卡 ${row.ordinal} · ` : ''}${row.label} · ${row.cidr}${row.connected ? '' : ' · 待连线'}`}
+            >
               <i aria-hidden="true" style={{ backgroundColor: row.color }} />
               <span>{row.ordinal ? `网卡 ${row.ordinal}` : '接入'} · {row.label}</span>
               <small>{row.privateIp || row.cidr}</small>

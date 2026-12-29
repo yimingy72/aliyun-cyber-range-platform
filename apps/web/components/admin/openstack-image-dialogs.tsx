@@ -3,14 +3,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, History, RefreshCw, Sparkles, XCircle } from 'lucide-react';
 import {
-  cancelImageExport, createImageExport, downloadImageExportStream, fetchImageExport, fetchImageExports,
-  fetchPlatformImageOpenStackProperties, updatePlatformImageOpenStackProperties,
+  cancelImageExport,
+  createImageExport,
+  downloadImageExportStream,
+  fetchImageExport,
+  fetchImageExports,
+  fetchPlatformImageOpenStackProperties,
+  updatePlatformImageOpenStackProperties,
 } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
 import { downloadBlob, getErrorMessage } from '@/lib/ui-utils';
 import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import type {
-  ImageExportTask, OpenStackCompatibilityPreset, OpenStackGlanceHardwareProperties, PlatformImageAsset,
+  ImageExportTask,
+  OpenStackCompatibilityPreset,
+  OpenStackGlanceHardwareProperties,
+  PlatformImageAsset,
 } from '@/lib/admin-types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,115 +29,269 @@ import { useLatestRef, useMountedRef } from './shared/use-async-helpers';
 
 export type GlancePropertyFormValues = {
   compatibilityPreset: OpenStackCompatibilityPreset;
-  hwDiskBus: '' | 'virtio' | 'sata' | 'ide' | 'scsi'; hwVifModel: '' | 'virtio' | 'e1000' | 'rtl8139';
-  hwMachineType: '' | 'pc' | 'q35'; hwVideoModel: '' | 'cirrus' | 'vga' | 'qxl' | 'virtio';
-  osType?: 'linux' | 'windows'; hwQemuGuestAgent: '' | 'yes' | 'no';
+  hwDiskBus: '' | 'virtio' | 'sata' | 'ide' | 'scsi';
+  hwVifModel: '' | 'virtio' | 'e1000' | 'rtl8139';
+  hwMachineType: '' | 'pc' | 'q35';
+  hwVideoModel: '' | 'cirrus' | 'vga' | 'qxl' | 'virtio';
+  osType?: 'linux' | 'windows';
+  hwQemuGuestAgent: '' | 'yes' | 'no';
 };
 
 export const DEFAULT_GLANCE_PROPERTY_FORM: GlancePropertyFormValues = {
-  compatibilityPreset: 'default', hwDiskBus: '', hwVifModel: '', hwMachineType: '', hwVideoModel: '', hwQemuGuestAgent: '',
+  compatibilityPreset: 'default',
+  hwDiskBus: '',
+  hwVifModel: '',
+  hwMachineType: '',
+  hwVideoModel: '',
+  hwQemuGuestAgent: '',
 };
+
 export const LEGACY_OS_GLANCE_FORM_PRESET: GlancePropertyFormValues = {
-  compatibilityPreset: 'legacy_os', hwDiskBus: 'ide', hwVifModel: 'e1000', hwMachineType: 'pc', hwVideoModel: 'vga', hwQemuGuestAgent: 'no',
+  compatibilityPreset: 'legacy_os',
+  hwDiskBus: 'ide',
+  hwVifModel: 'e1000',
+  hwMachineType: 'pc',
+  hwVideoModel: 'vga',
+  hwQemuGuestAgent: 'no',
 };
 
 const GLANCE_SELECT_FIELDS = [
-  { key: 'hwDiskBus', id: 'glance-disk-bus', label: '磁盘总线（hw_disk_bus）', ariaLabel: 'hw_disk_bus', colSpan: 'sm:col-span-2', values: ['virtio', 'sata', 'ide', 'scsi'] },
-  { key: 'hwVifModel', id: 'glance-vif-model', label: '网卡型号（hw_vif_model）', ariaLabel: 'hw_vif_model', colSpan: 'sm:col-span-2', values: ['virtio', 'e1000', 'rtl8139'] },
-  { key: 'hwMachineType', id: 'glance-machine-type', label: '机型架构（hw_machine_type）', ariaLabel: 'hw_machine_type', colSpan: 'sm:col-span-2', values: ['pc', 'q35'] },
-  { key: 'hwVideoModel', id: 'glance-video-model', label: '显卡型号（hw_video_model）', ariaLabel: 'hw_video_model', colSpan: 'sm:col-span-3', values: ['cirrus', 'vga', 'qxl', 'virtio'] },
-  { key: 'hwQemuGuestAgent', id: 'glance-qga', label: 'QEMU Guest Agent', ariaLabel: 'hw_qemu_guest_agent', colSpan: 'sm:col-span-3', values: ['yes', 'no'] },
+  {
+    key: 'hwDiskBus',
+    id: 'glance-disk-bus',
+    label: '磁盘总线（hw_disk_bus）',
+    ariaLabel: 'hw_disk_bus',
+    colSpan: 'sm:col-span-2',
+    values: ['virtio', 'sata', 'ide', 'scsi'],
+  },
+  {
+    key: 'hwVifModel',
+    id: 'glance-vif-model',
+    label: '网卡型号（hw_vif_model）',
+    ariaLabel: 'hw_vif_model',
+    colSpan: 'sm:col-span-2',
+    values: ['virtio', 'e1000', 'rtl8139'],
+  },
+  {
+    key: 'hwMachineType',
+    id: 'glance-machine-type',
+    label: '机型架构（hw_machine_type）',
+    ariaLabel: 'hw_machine_type',
+    colSpan: 'sm:col-span-2',
+    values: ['pc', 'q35'],
+  },
+  {
+    key: 'hwVideoModel',
+    id: 'glance-video-model',
+    label: '显卡型号（hw_video_model）',
+    ariaLabel: 'hw_video_model',
+    colSpan: 'sm:col-span-3',
+    values: ['cirrus', 'vga', 'qxl', 'virtio'],
+  },
+  {
+    key: 'hwQemuGuestAgent',
+    id: 'glance-qga',
+    label: 'QEMU Guest Agent',
+    ariaLabel: 'hw_qemu_guest_agent',
+    colSpan: 'sm:col-span-3',
+    values: ['yes', 'no'],
+  },
 ] as const;
 
 const matchesLegacyOsPreset = (next: GlancePropertyFormValues) =>
   GLANCE_SELECT_FIELDS.every(({ key }) => next[key] === LEGACY_OS_GLANCE_FORM_PRESET[key]);
 
-export function glancePropertiesToForm(props?: OpenStackGlanceHardwareProperties | null, osType?: 'linux' | 'windows'): GlancePropertyFormValues {
+export function glancePropertiesToForm(
+  props?: OpenStackGlanceHardwareProperties | null,
+  osType?: 'linux' | 'windows',
+): GlancePropertyFormValues {
   const base: GlancePropertyFormValues = {
-    compatibilityPreset: 'default', hwDiskBus: props?.hw_disk_bus ?? '', hwVifModel: props?.hw_vif_model ?? '',
-    hwMachineType: props?.hw_machine_type ?? '', hwVideoModel: props?.hw_video_model ?? '',
-    osType: props?.os_type ?? osType, hwQemuGuestAgent: props?.hw_qemu_guest_agent ?? '',
+    compatibilityPreset: 'default',
+    hwDiskBus: props?.hw_disk_bus ?? '',
+    hwVifModel: props?.hw_vif_model ?? '',
+    hwMachineType: props?.hw_machine_type ?? '',
+    hwVideoModel: props?.hw_video_model ?? '',
+    osType: props?.os_type ?? osType,
+    hwQemuGuestAgent: props?.hw_qemu_guest_agent ?? '',
   };
   return { ...base, compatibilityPreset: matchesLegacyOsPreset(base) ? 'legacy_os' : 'default' };
 }
 
-export function OpenStackGlancePropertyFields({ value, onChange, disabled, showOsType = false }: {
-  value: GlancePropertyFormValues; onChange: (next: GlancePropertyFormValues) => void; disabled?: boolean; showOsType?: boolean;
+export function OpenStackGlancePropertyFields({
+  value,
+  onChange,
+  disabled,
+  showOsType = false,
+}: {
+  value: GlancePropertyFormValues;
+  onChange: (next: GlancePropertyFormValues) => void;
+  disabled?: boolean;
+  showOsType?: boolean;
 }) {
   const updateField = (patch: Partial<GlancePropertyFormValues>) => {
     const next: GlancePropertyFormValues = { ...value, ...patch };
     onChange({ ...next, compatibilityPreset: matchesLegacyOsPreset(next) ? 'legacy_os' : 'default' });
   };
-  const hasCustomValue = value.compatibilityPreset === 'legacy_os' || GLANCE_SELECT_FIELDS.some(({ key }) => Boolean(value[key]));
+  const hasCustomValue =
+    value.compatibilityPreset === 'legacy_os' || GLANCE_SELECT_FIELDS.some(({ key }) => Boolean(value[key]));
   return (
     <div className="grid gap-3 rounded-[var(--radius)] border border-border/80 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">Glance 硬件属性（兼容老旧靶机）</span>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" size="sm" variant={value.compatibilityPreset === 'legacy_os' ? 'secondary' : 'outline'} disabled={disabled}
-            onClick={() => onChange({ ...value, ...LEGACY_OS_GLANCE_FORM_PRESET })}>
-            <Sparkles aria-hidden="true" className="size-3.5" />老系统兼容（WinXP / 2003 / 老 Linux）
+          <Button
+            type="button"
+            size="sm"
+            variant={value.compatibilityPreset === 'legacy_os' ? 'secondary' : 'outline'}
+            disabled={disabled}
+            onClick={() => onChange({ ...value, ...LEGACY_OS_GLANCE_FORM_PRESET })}
+          >
+            <Sparkles aria-hidden="true" className="size-3.5" />
+            老系统兼容（WinXP / 2003 / 老 Linux）
           </Button>
-          {hasCustomValue ? <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => onChange({ ...DEFAULT_GLANCE_PROPERTY_FORM, osType: value.osType })}>恢复默认</Button> : null}
+          {hasCustomValue ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={disabled}
+              onClick={() => onChange({ ...DEFAULT_GLANCE_PROPERTY_FORM, osType: value.osType })}
+            >
+              恢复默认
+            </Button>
+          ) : null}
         </div>
       </div>
       <div className={showOsType ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-6'}>
         {showOsType ? (
-          <LabeledSelectField compact id="glance-os-type" label="os_type" ariaLabel="os_type" disabled={disabled}
-            selectClassName="h-8 w-full min-w-0 text-xs" value={value.osType ?? 'linux'}
-            options={[{ label: 'linux', value: 'linux' }, { label: 'windows', value: 'windows' }]}
-            onValueChange={(next) => onChange({ ...value, osType: next === 'windows' ? 'windows' : 'linux' })} />
+          <LabeledSelectField
+            compact
+            id="glance-os-type"
+            label="os_type"
+            ariaLabel="os_type"
+            disabled={disabled}
+            selectClassName="h-8 w-full min-w-0 text-xs"
+            value={value.osType ?? 'linux'}
+            options={[
+              { label: 'linux', value: 'linux' },
+              { label: 'windows', value: 'windows' },
+            ]}
+            onValueChange={(next) => onChange({ ...value, osType: next === 'windows' ? 'windows' : 'linux' })}
+          />
         ) : null}
         {GLANCE_SELECT_FIELDS.map(({ key, id, label, ariaLabel, colSpan, values }) => (
-          <LabeledSelectField key={key} compact id={id} label={label} ariaLabel={ariaLabel} disabled={disabled}
-            className={showOsType ? undefined : colSpan} selectClassName="h-8 w-full min-w-0 text-xs"
-            emptyOptionLabel="默认（不指定）" value={value[key]} options={values.map((v) => ({ label: v, value: v }))}
-            onValueChange={(next) => updateField({ [key]: next } as Partial<GlancePropertyFormValues>)} />
+          <LabeledSelectField
+            key={key}
+            compact
+            id={id}
+            label={label}
+            ariaLabel={ariaLabel}
+            disabled={disabled}
+            className={showOsType ? undefined : colSpan}
+            selectClassName="h-8 w-full min-w-0 text-xs"
+            emptyOptionLabel="默认（不指定）"
+            value={value[key]}
+            options={values.map((v) => ({ label: v, value: v }))}
+            onValueChange={(next) => updateField({ [key]: next } as Partial<GlancePropertyFormValues>)}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-export function OpenStackGlancePropertiesDialog({ apiBaseUrl, token, asset, onClose, onSaved }: {
-  apiBaseUrl: string; token: string; asset: PlatformImageAsset; onClose: () => void; onSaved: (updated: PlatformImageAsset) => void;
+export function OpenStackGlancePropertiesDialog({
+  apiBaseUrl,
+  token,
+  asset,
+  onClose,
+  onSaved,
+}: {
+  apiBaseUrl: string;
+  token: string;
+  asset: PlatformImageAsset;
+  onClose: () => void;
+  onSaved: (updated: PlatformImageAsset) => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [form, setForm] = useState<GlancePropertyFormValues>(() => glancePropertiesToForm(null, asset.osType === 'windows' ? 'windows' : 'linux'));
+  const [form, setForm] = useState<GlancePropertyFormValues>(() =>
+    glancePropertiesToForm(null, asset.osType === 'windows' ? 'windows' : 'linux'),
+  );
   const tokenRef = useLatestRef(token);
 
   useEffect(() => {
     let active = true;
-    setLoading(true); setError('');
+    setLoading(true);
+    setError('');
     void fetchPlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id)
-      .then((result) => { if (active) setForm(glancePropertiesToForm(result.glanceProperties, asset.osType === 'windows' ? 'windows' : 'linux')); })
-      .catch((failure) => { if (active) setError(getErrorMessage(failure, '读取镜像硬件属性失败。')); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+      .then((result) => {
+        if (active) {
+          setForm(glancePropertiesToForm(result.glanceProperties, asset.osType === 'windows' ? 'windows' : 'linux'));
+        }
+      })
+      .catch((failure) => {
+        if (active) setError(getErrorMessage(failure, '读取镜像硬件属性失败。'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [apiBaseUrl, asset.id, asset.osType]);
 
   async function handleSave() {
     if (saving || loading) return;
-    setSaving(true); setError('');
+    setSaving(true);
+    setError('');
     try {
       const updated = await updatePlatformImageOpenStackProperties(apiBaseUrl, tokenRef.current, asset.id, {
-        compatibilityPreset: form.compatibilityPreset, hwDiskBus: form.hwDiskBus || null, hwVifModel: form.hwVifModel || null,
-        hwMachineType: form.hwMachineType || null, hwVideoModel: form.hwVideoModel || null,
-        ...(form.osType ? { osType: form.osType } : {}), hwQemuGuestAgent: form.hwQemuGuestAgent || null,
+        compatibilityPreset: form.compatibilityPreset,
+        hwDiskBus: form.hwDiskBus || null,
+        hwVifModel: form.hwVifModel || null,
+        hwMachineType: form.hwMachineType || null,
+        hwVideoModel: form.hwVideoModel || null,
+        ...(form.osType ? { osType: form.osType } : {}),
+        hwQemuGuestAgent: form.hwQemuGuestAgent || null,
       });
-      onSaved(updated); onClose();
-    } catch (failure) { setError(getErrorMessage(failure, '更新镜像硬件属性失败。')); }
-    finally { setSaving(false); }
+      onSaved(updated);
+      onClose();
+    } catch (failure) {
+      setError(getErrorMessage(failure, '更新镜像硬件属性失败。'));
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
-    <AdminDialog open size="standard" title={`编辑硬件属性 · ${asset.displayName}`} description="仅对新建实例生效。" pending={saving}
-      onOpenChange={(open) => { if (!open && !saving) onClose(); }}
-      footer={<><Button type="button" variant="outline" disabled={saving} onClick={onClose}>取消</Button><Button type="button" disabled={saving || loading} onClick={() => void handleSave()}>{saving ? '保存中…' : '保存属性'}</Button></>}>
+    <AdminDialog
+      open
+      size="standard"
+      title={`编辑硬件属性 · ${asset.displayName}`}
+      description="仅对新建实例生效。"
+      pending={saving}
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+      footer={
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            取消
+          </Button>
+          <Button type="button" disabled={saving || loading} onClick={() => void handleSave()}>
+            {saving ? '保存中…' : '保存属性'}
+          </Button>
+        </>
+      }
+    >
       <div className="grid gap-3">
-        {loading ? <p className="text-sm text-muted-foreground">正在读取 Glance 硬件属性…</p> : <OpenStackGlancePropertyFields value={form} onChange={setForm} disabled={saving} showOsType />}
+        {loading ? (
+          <p className="text-sm text-muted-foreground">正在读取 Glance 硬件属性…</p>
+        ) : (
+          <OpenStackGlancePropertyFields value={form} onChange={setForm} disabled={saving} showOsType />
+        )}
         {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
       </div>
     </AdminDialog>
@@ -139,11 +301,25 @@ export function OpenStackGlancePropertiesDialog({ apiBaseUrl, token, asset, onCl
 export { uploadOpenStackImageFile, type OpenStackUploadProgress } from './image-center/openstack-image-upload';
 
 const exportStatusLabel: Record<ImageExportTask['status'], string> = {
-  exporting: '导出中', ready: '可下载', failed: '失败', cancelled: '已取消', expired: '已过期',
+  exporting: '导出中',
+  ready: '可下载',
+  failed: '失败',
+  cancelled: '已取消',
+  expired: '已过期',
 };
 
-export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAsset, onOpenChange }: {
-  apiBaseUrl: string; token: string; open: boolean; initialAsset?: PlatformImageAsset | null; onOpenChange: (open: boolean) => void;
+export function OpenStackImageExportsDialog({
+  apiBaseUrl,
+  token,
+  open,
+  initialAsset,
+  onOpenChange,
+}: {
+  apiBaseUrl: string;
+  token: string;
+  open: boolean;
+  initialAsset?: PlatformImageAsset | null;
+  onOpenChange: (open: boolean) => void;
 }) {
   const [tasks, setTasks] = useState<ImageExportTask[]>([]);
   const [loading, setLoading] = useState(true);
@@ -159,9 +335,12 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
     try {
       const items = await fetchImageExports(apiBaseUrl, tokenRef.current);
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setTasks(items); setError('');
+      setTasks(items);
+      setError('');
     } catch (failure) {
-      if (mountedRef.current && seq === loadSeqRef.current) setError(getErrorMessage(failure, '加载镜像导出任务失败。'));
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setError(getErrorMessage(failure, '加载镜像导出任务失败。'));
+      }
     } finally {
       if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
@@ -169,8 +348,11 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
 
   useEffect(() => {
     if (!open) return;
-    setLoading(true); void loadTasks();
-    return () => { loadSeqRef.current += 1; };
+    setLoading(true);
+    void loadTasks();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [open, apiBaseUrl]);
 
   useEffect(() => {
@@ -179,40 +361,61 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
     if (activeTasks.length === 0) return;
     let active = true;
     const cancel = scheduleVisibleTimeout(() => {
-      void Promise.all(activeTasks.map((task) => fetchImageExport(apiBaseUrl, tokenRef.current, task.id).catch(() => task))).then((updated) => {
+      void Promise.all(
+        activeTasks.map((task) => fetchImageExport(apiBaseUrl, tokenRef.current, task.id).catch(() => task)),
+      ).then((updated) => {
         if (!active || !mountedRef.current) return;
         setTasks((prev) => prev.map((item) => updated.find((next) => next.id === item.id) ?? item));
       });
     }, 3000);
-    return () => { active = false; cancel(); };
+    return () => {
+      active = false;
+      cancel();
+    };
   }, [open, tasks, apiBaseUrl]);
 
   async function runTaskBusy(taskId: string, fallback: string, fn: () => Promise<void>) {
-    setBusyId(taskId); setError('');
-    try { await fn(); }
-    catch (failure) { if (mountedRef.current) setError(getErrorMessage(failure, fallback)); }
-    finally { if (mountedRef.current) setBusyId(null); }
+    setBusyId(taskId);
+    setError('');
+    try {
+      await fn();
+    } catch (failure) {
+      if (mountedRef.current) setError(getErrorMessage(failure, fallback));
+    } finally {
+      if (mountedRef.current) setBusyId(null);
+    }
   }
 
   async function handleStartExport(asset: PlatformImageAsset) {
     if (creating) return;
-    setCreating(true); setError('');
+    setCreating(true);
+    setError('');
     try {
       const created = await createImageExport(apiBaseUrl, tokenRef.current, { platformImageAssetId: asset.id });
-      if (mountedRef.current) setTasks((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
-    } catch (failure) { if (mountedRef.current) setError(getErrorMessage(failure, '发起镜像导出失败。')); }
-    finally { if (mountedRef.current) setCreating(false); }
+      if (mountedRef.current) {
+        setTasks((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      }
+    } catch (failure) {
+      if (mountedRef.current) setError(getErrorMessage(failure, '发起镜像导出失败。'));
+    } finally {
+      if (mountedRef.current) setCreating(false);
+    }
   }
 
   const handleCancel = (task: ImageExportTask) =>
     runTaskBusy(task.id, '取消导出任务失败。', async () => {
       const updated = await cancelImageExport(apiBaseUrl, tokenRef.current, task.id);
-      if (mountedRef.current) setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (mountedRef.current) {
+        setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      }
     });
 
   async function handleDownload(task: ImageExportTask) {
     if (task.mode === 'swift_temp_url' && task.downloadUrl) {
-      if (!/^https?:\/\//i.test(task.downloadUrl)) { setError('下载链接协议无效，请刷新后重试。'); return; }
+      if (!/^https?:\/\//i.test(task.downloadUrl)) {
+        setError('下载链接协议无效，请刷新后重试。');
+        return;
+      }
       window.open(task.downloadUrl, '_blank', 'noopener,noreferrer');
       return;
     }
@@ -223,13 +426,20 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
   }
 
   return (
-    <AdminDialog open={open} size="standard" title="导出虚拟机镜像" onOpenChange={onOpenChange}
+    <AdminDialog
+      open={open}
+      size="standard"
+      title="导出虚拟机镜像"
+      onOpenChange={onOpenChange}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void loadTasks()}>
-            <RefreshCw aria-hidden="true" className="size-3.5" />刷新任务
+            <RefreshCw aria-hidden="true" className="size-3.5" />
+            刷新任务
           </Button>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            关闭
+          </Button>
         </div>
       }
     >
@@ -259,11 +469,16 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
         ) : (
           <ul className="grid max-h-80 gap-2 overflow-y-auto">
             {tasks.map((task) => (
-              <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/70 p-2.5 text-xs">
+              <li
+                key={task.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border/70 p-2.5 text-xs"
+              >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium text-foreground">{task.displayName}</span>
-                    <Badge variant={task.status === 'ready' ? 'default' : 'secondary'}>{exportStatusLabel[task.status] ?? task.status}</Badge>
+                    <Badge variant={task.status === 'ready' ? 'default' : 'secondary'}>
+                      {exportStatusLabel[task.status] ?? task.status}
+                    </Badge>
                     <Badge variant="outline">{task.mode === 'swift_temp_url' ? 'Swift 临时链接' : '流式下载'}</Badge>
                   </div>
                   <div className="mt-1 text-muted-foreground">
@@ -279,8 +494,15 @@ export function OpenStackImageExportsDialog({ apiBaseUrl, token, open, initialAs
                     </Button>
                   ) : null}
                   {task.status === 'exporting' ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busyId === task.id} onClick={() => void handleCancel(task)}>
-                      <XCircle aria-hidden="true" className="size-3.5" />取消导出
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === task.id}
+                      onClick={() => void handleCancel(task)}
+                    >
+                      <XCircle aria-hidden="true" className="size-3.5" />
+                      取消导出
                     </Button>
                   ) : null}
                 </div>

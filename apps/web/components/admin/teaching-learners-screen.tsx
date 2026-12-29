@@ -368,7 +368,17 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {!embedded ? <TeachingClassSelect value={classFilter} classes={classes} label="按班级筛选" allLabel="所有班级" showCode={false}
           className="w-[clamp(8rem,17cqi,14rem)]" onValueChange={value => updateFilters({ classId: value })} /> : null}
-        <AdminSelectField ariaLabel="学员账号状态" className="w-28" value={statusFilter} onValueChange={value => updateFilters({ [statusKey]: value })} options={[{ value: 'all', label: '所有状态' }, { value: 'active', label: '有效' }, { value: 'disabled', label: '已停用' }]} />
+        <AdminSelectField
+          ariaLabel="学员账号状态"
+          className="w-28"
+          value={statusFilter}
+          onValueChange={(value) => updateFilters({ [statusKey]: value })}
+          options={[
+            { value: 'all', label: '所有状态' },
+            { value: 'active', label: '有效' },
+            { value: 'disabled', label: '已停用' },
+          ]}
+        />
       </div>
     </div>;
   const pageCheckbox = canSelect ? <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}

@@ -374,7 +374,14 @@ export function OpenStackAccountFormFields({
     { key: 'pullHost', id: 'openstack-registry-pull-host', label: '宿主机拉取地址', placeholder: '可选，默认同仓库地址' },
     { key: 'project', id: 'openstack-registry-project', label: '默认项目名', placeholder: '如 cyber-range' },
     { key: 'username', id: 'openstack-registry-username', label: '用户名', autoComplete: 'off', placeholder: '如 robot$cyber-range 或 admin' },
-    { key: 'password', id: 'openstack-registry-password', label: '密码', type: 'password', autoComplete: 'new-password', placeholder: state.containerRegistry.hasPassword ? '已配置，留空保持不变' : '仓库访问密码 / Robot Token' },
+    {
+      key: 'password',
+      id: 'openstack-registry-password',
+      label: '密码',
+      type: 'password',
+      autoComplete: 'new-password',
+      placeholder: state.containerRegistry.hasPassword ? '已配置，留空保持不变' : '仓库访问密码 / Robot Token',
+    },
   ] as const;
 
   return (

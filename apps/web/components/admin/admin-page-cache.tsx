@@ -100,7 +100,12 @@ export function ReadAdminRouteQuery({ children }: RouteQueryReader) {
 }
 
 const RetainedAdminPage = memo(function RetainedAdminPage({ route, active, page, query, awaitingRoute, surfaceKey = route }: {
-  route: string; active: boolean; page: ReactNode; awaitingRoute?: boolean; query?: AdminRouteQuery; surfaceKey?: string;
+  route: string;
+  active: boolean;
+  page: ReactNode;
+  awaitingRoute?: boolean;
+  query?: AdminRouteQuery;
+  surfaceKey?: string;
 }) {
   const lastActiveQuery = useRef(query);
   if (active) lastActiveQuery.current = query;
@@ -116,17 +121,27 @@ const RetainedAdminPage = memo(function RetainedAdminPage({ route, active, page,
 });
 
 export type AdminPageCacheProps = {
-  pathname: string; children: ReactNode; previewPath?: string; previewSearch?: string;
-  clientDirectories?: boolean; createPage?: (pathname: string) => ReactNode | null;
+  pathname: string;
+  children: ReactNode;
+  previewPath?: string;
+  previewSearch?: string;
+  clientDirectories?: boolean;
+  createPage?: (pathname: string) => ReactNode | null;
 };
 
 export const AdminPageCache = memo(function AdminPageCache({
-  pathname, children, previewPath, previewSearch = '', clientDirectories = false, createPage = createRetainedAdminPage,
+  pathname,
+  children,
+  previewPath,
+  previewSearch = '',
+  clientDirectories = false,
+  createPage = createRetainedAdminPage,
 }: AdminPageCacheProps) {
   const query = useSearchParams();
   const destination = previewPath ?? pathname;
   const waiting = Boolean(previewPath && previewPath !== pathname);
   const displayedQuery = useMemo(() => waiting ? new ReadonlyURLSearchParams(previewSearch) : query, [query, waiting, previewSearch]);
+  // Keep a mounted entry when its router slot arrives, including while the next destination is pending.
   const mountedEntries = useRef<readonly string[]>([]);
   const earlyEntries = (waiting ? [pathname, destination] : [pathname]).filter(route =>
     Object.hasOwn(moduleEntries, route) && (clientDirectories || route === previewPath || mountedEntries.current.includes(route)));
@@ -134,17 +149,20 @@ export const AdminPageCache = memo(function AdminPageCache({
   const retainedPagesRef = useRef(new Map<string, ReactNode>());
   const scrollPositionsRef = useRef(new Map<string, number>());
   const detailOpener = useRef<{ route: string; list: HTMLElement; trigger: HTMLElement } | null>(null);
+  // An editor is a dialog within its catalog. Keep the list and its scroll container mounted beneath it.
   const surfaceKey = contentCatalogSurface(pathname);
   const scrollKey = waiting ? destination : surfaceKey;
 
   const detailRoute = rangeDetailRoute.test(destination) ? rangeDetailRoute : templateEditorRoute.test(destination) ? templateEditorRoute : null;
+  const canRetain = Boolean(detailRoute) || Boolean(retainedScreenFor(destination));
   const pages = retainedPagesRef.current;
   const retainedPage = pages.get(destination);
   if (retainedPage && detailRoute) {
     pages.delete(destination);
     pages.set(destination, retainedPage);
-  } else if ((detailRoute || retainedScreenFor(destination)) && !retainedPage) {
+  } else if (canRetain && !retainedPage) {
     const page = createPage(destination);
+    // The Next.js child slot follows the active route even when its parent is hidden.
     if (page != null) {
       pages.set(destination, page);
       if (detailRoute) {
@@ -156,11 +174,11 @@ export const AdminPageCache = memo(function AdminPageCache({
 
   useEffect(() => {
     const main = document.querySelector('.admin-main-content');
-    const rememberOpener = (event: Event) => {
+    function rememberOpener(event: Event) {
       const trigger = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-detail-opener]') : null;
       const list = trigger?.closest<HTMLElement>('[data-route]');
       if (trigger && list?.dataset.route) detailOpener.current = { route: list.dataset.route, list, trigger };
-    };
+    }
     main?.addEventListener('click', rememberOpener, true);
     return () => main?.removeEventListener('click', rememberOpener, true);
   }, []);
@@ -181,16 +199,31 @@ export const AdminPageCache = memo(function AdminPageCache({
 
   useEffect(() => {
     const scrollContainer = document.querySelector<HTMLElement>('.admin-main-content');
-    if (!scrollContainer) return;
-    const rememberScrollPosition = () => { scrollPositionsRef.current.set(scrollKey, scrollContainer.scrollTop); };
+
+    if (!scrollContainer) {
+      return;
+    }
+
+    const rememberScrollPosition = () => {
+      scrollPositionsRef.current.set(scrollKey, scrollContainer.scrollTop);
+    };
+
     rememberScrollPosition();
     scrollContainer.addEventListener('scroll', rememberScrollPosition, { passive: true });
-    return () => scrollContainer.removeEventListener('scroll', rememberScrollPosition);
+
+    return () => {
+      scrollContainer.removeEventListener('scroll', rememberScrollPosition);
+    };
   }, [scrollKey]);
 
   useLayoutEffect(() => {
     const scrollContainer = document.querySelector<HTMLElement>('.admin-main-content');
-    if (scrollContainer) scrollContainer.scrollTop = scrollPositionsRef.current.get(scrollKey) ?? 0;
+
+    if (!scrollContainer) {
+      return;
+    }
+
+    scrollContainer.scrollTop = scrollPositionsRef.current.get(scrollKey) ?? 0;
   }, [scrollKey]);
 
   return (

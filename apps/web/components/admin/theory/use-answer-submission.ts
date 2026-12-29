@@ -46,7 +46,11 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   const [restoredDrafts, setRestoredDrafts] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
-  const active = useAbortController();
+  const {
+    controllerRef: activeControllerRef,
+    nextSignal: nextActiveSignal,
+    clear: clearActiveController,
+  } = useAbortController();
   const storageKey = `learner-answer-drafts:${storageScope}:${initial.id}`;
   const restoredKeyRef = useRef<string | null>(null);
   const persistTimerRef = useRef<number | null>(null);
@@ -169,19 +173,30 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
 
   const send = useCallback(async (id: string, values?: Selection) => {
     const current = latest.current;
-    if (active.controllerRef.current || (values !== undefined && (failureRef.current || current.state !== 'in_progress'))) return;
+    if (activeControllerRef.current || (values !== undefined && (failureRef.current || current.state !== 'in_progress'))) return;
     flushPendingDraftStorage();
-    const controller = active.nextSignal();
+    const controller = nextActiveSignal();
     setPending(id);
     try {
-      const next = values === undefined ? await requestRef.current<Attempt>(address, 'GET', undefined, controller.signal)
-        : await requestRef.current<Attempt>(`${address}/answers/${encodeURIComponent(id)}`, 'PUT', {
-          expectedRevision: current.revision, ...(typeof values === 'string' ? { textAnswer: values } : { selectedOptionIds: values }),
-        }, controller.signal);
+      const next = values === undefined
+        ? await requestRef.current<Attempt>(address, 'GET', undefined, controller.signal)
+        : await requestRef.current<Attempt>(
+            `${address}/answers/${encodeURIComponent(id)}`,
+            'PUT',
+            {
+              expectedRevision: current.revision,
+              ...(typeof values === 'string' ? { textAnswer: values } : { selectedOptionIds: values }),
+            },
+            controller.signal,
+          );
       if (controller.signal.aborted) return;
-      if (next.id !== current.id || next.taskId !== current.taskId || next.revision < current.revision) throw new Error('作答回执与当前记录不符，请核对已提交答案。');
+      if (next.id !== current.id || next.taskId !== current.taskId || next.revision < current.revision) {
+        throw new Error('作答回执与当前记录不符，请核对已提交答案。');
+      }
       const confirmed = next.answers.find(answer => answer.questionId === id);
-      if (values !== undefined && next.state === 'in_progress' && (!confirmed || !matches(values, confirmed))) throw new Error('本次提交尚未确认，请核对已提交答案。');
+      if (values !== undefined && next.state === 'in_progress' && (!confirmed || !matches(values, confirmed))) {
+        throw new Error('本次提交尚未确认，请核对已提交答案。');
+      }
       setAttempt(next);
       setFailure(null);
     } catch (error) {
@@ -189,9 +204,12 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
       if (error instanceof AdminApiError && [401, 403, 404].includes(error.status)) onForbiddenRef.current();
       else setFailure({ id, message: reason(error) });
     } finally {
-      if (active.controllerRef.current === controller) { active.controllerRef.current = null; setPending(null); }
+      if (activeControllerRef.current === controller) {
+        clearActiveController(controller);
+        setPending(null);
+      }
     }
-  }, [active, address, failureRef, flushPendingDraftStorage, onForbiddenRef, requestRef, setAttempt]);
+  }, [activeControllerRef, address, clearActiveController, failureRef, flushPendingDraftStorage, nextActiveSignal, onForbiddenRef, requestRef, setAttempt]);
 
   return { attempt, setAttempt, drafts, answers, edit, send, pending, failure, restoredDrafts, discardDrafts };
 }

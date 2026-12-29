@@ -63,15 +63,46 @@ export function ImageImportDialog(p: ImageImportDialogProps) {
             <small className="text-xs text-muted-foreground">{isOpenStack ? '支持 QCOW2、RAW、VMDK、VHD、ISO。' : '支持 QCOW2、RAW、VHD。'}</small>
           </div>
           <AdminTextField id="image-import-name" label="镜像名" aria-label="上传镜像名" value={draft.displayName} onChange={(displayName) => onUpdate({ displayName })} required />
-          <AdminTextField id="image-import-host-name" label="默认主机名" aria-label="上传镜像默认主机名" value={draft.defaultHostName} onChange={(defaultHostName) => onUpdate({ defaultHostName })} placeholder="可选，创建实例时使用" />
-          <AdminTextField id="image-import-password" label="默认登录密码" aria-label="上传镜像默认登录密码" type="password" value={draft.defaultPassword} onChange={(defaultPassword) => onUpdate({ defaultPassword })} autoComplete="new-password" placeholder="可选，保存后不再回显" />
-          <AdminTextField id="image-import-description" label="备注" aria-label="上传镜像备注" value={draft.description} onChange={(description) => onUpdate({ description })} placeholder="镜像用途或来源说明" />
-          <LabeledSelectField id="image-import-os-type" label="操作系统" ariaLabel="上传镜像操作系统" value={draft.osType} options={[{ label: 'Linux', value: 'linux' }, { label: 'Windows', value: 'windows' }]} onValueChange={(v) => onUpdate({ osType: v as ImageImportDialogDraft['osType'] })} />
-          <AdminTextField id="image-import-platform" label="系统版本 / 平台" aria-label="上传镜像系统版本" value={draft.platform} onChange={(platform) => onUpdate({ platform })} placeholder="例如 Ubuntu 22.04" />
-          <LabeledSelectField id="image-import-architecture" label="架构" ariaLabel="上传镜像架构" value={draft.architecture} options={[{ label: 'x86_64', value: 'x86_64' }, { label: 'arm64', value: 'arm64' }]} onValueChange={(v) => onUpdate({ architecture: v as ImageImportDialogDraft['architecture'] })} />
-          <LabeledSelectField id="image-import-boot-mode" label="启动模式" ariaLabel="上传镜像启动模式" value={draft.bootMode} options={[{ label: 'BIOS', value: 'BIOS' }, { label: 'UEFI', value: 'UEFI' }]} onValueChange={(v) => onUpdate({ bootMode: v as ImageImportDialogDraft['bootMode'] })} />
-          <LabeledSelectField id="image-import-format" label="镜像格式" ariaLabel="上传镜像格式" value={draft.imageFormat} options={formatOptions} onValueChange={(v) => onUpdate({ imageFormat: v as ImageImportDialogDraft['imageFormat'] })} />
-          <AdminTextField id="image-import-system-disk-size" label="系统盘大小（GiB）" aria-label="上传镜像系统盘大小" type="number" min="1" max="2048" value={draft.systemDiskSize} onChange={(systemDiskSize) => onUpdate({ systemDiskSize })} required />
+          <AdminTextField
+            id="image-import-host-name" label="默认主机名" aria-label="上传镜像默认主机名"
+            value={draft.defaultHostName} onChange={(defaultHostName) => onUpdate({ defaultHostName })} placeholder="可选，创建实例时使用"
+          />
+          <AdminTextField
+            id="image-import-password" label="默认登录密码" aria-label="上传镜像默认登录密码" type="password"
+            value={draft.defaultPassword} onChange={(defaultPassword) => onUpdate({ defaultPassword })} autoComplete="new-password" placeholder="可选，保存后不再回显"
+          />
+          <AdminTextField
+            id="image-import-description" label="备注" aria-label="上传镜像备注"
+            value={draft.description} onChange={(description) => onUpdate({ description })} placeholder="镜像用途或来源说明"
+          />
+          <LabeledSelectField
+            id="image-import-os-type" label="操作系统" ariaLabel="上传镜像操作系统" value={draft.osType}
+            options={[{ label: 'Linux', value: 'linux' }, { label: 'Windows', value: 'windows' }]}
+            onValueChange={(v) => onUpdate({ osType: v as ImageImportDialogDraft['osType'] })}
+          />
+          <AdminTextField
+            id="image-import-platform" label="系统版本 / 平台" aria-label="上传镜像系统版本"
+            value={draft.platform} onChange={(platform) => onUpdate({ platform })} placeholder="例如 Ubuntu 22.04"
+          />
+          <LabeledSelectField
+            id="image-import-architecture" label="架构" ariaLabel="上传镜像架构" value={draft.architecture}
+            options={[{ label: 'x86_64', value: 'x86_64' }, { label: 'arm64', value: 'arm64' }]}
+            onValueChange={(v) => onUpdate({ architecture: v as ImageImportDialogDraft['architecture'] })}
+          />
+          <LabeledSelectField
+            id="image-import-boot-mode" label="启动模式" ariaLabel="上传镜像启动模式" value={draft.bootMode}
+            options={[{ label: 'BIOS', value: 'BIOS' }, { label: 'UEFI', value: 'UEFI' }]}
+            onValueChange={(v) => onUpdate({ bootMode: v as ImageImportDialogDraft['bootMode'] })}
+          />
+          <LabeledSelectField
+            id="image-import-format" label="镜像格式" ariaLabel="上传镜像格式" value={draft.imageFormat}
+            options={formatOptions} onValueChange={(v) => onUpdate({ imageFormat: v as ImageImportDialogDraft['imageFormat'] })}
+          />
+          <AdminTextField
+            id="image-import-system-disk-size" label="系统盘大小（GiB）" aria-label="上传镜像系统盘大小"
+            type="number" min="1" max="2048" value={draft.systemDiskSize}
+            onChange={(systemDiskSize) => onUpdate({ systemDiskSize })} required
+          />
           {isOpenStack ? (
             <div className="sm:col-span-2">
               <OpenStackGlancePropertyFields value={draft.glance} disabled={pending} onChange={(glance) => onUpdate({ glance })} />

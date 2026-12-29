@@ -20,7 +20,25 @@ export function useContainerLeases(p: {
   onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>; onCloseCreate: () => void;
   onNotice: (msg: string) => void; onError: (msg: string | null) => void; onListError: (msg: string) => void;
 }) {
-  const { apiBaseUrl, token, isPageActive, isCreateOpen, supportsSingleContainers, createInstanceKind, canProvision, listMode, isCurrentLaunch, invalidateCache, onCreatedLease, onSetListModeActive, onRefreshRows, onCloseCreate, onNotice, onError, onListError } = p;
+  const {
+    apiBaseUrl,
+    token,
+    isPageActive,
+    isCreateOpen,
+    supportsSingleContainers,
+    createInstanceKind,
+    canProvision,
+    listMode,
+    isCurrentLaunch,
+    invalidateCache,
+    onCreatedLease,
+    onSetListModeActive,
+    onRefreshRows,
+    onCloseCreate,
+    onNotice,
+    onError,
+    onListError,
+  } = p;
   const [containerImages, setContainerImages] = useState<OpenStackContainerImage[]>([]);
   const [containerCreateForm, setContainerCreateForm] = useState<ContainerCreateFormState>(() => buildDefaultContainerCreateForm());
   const [containerCreateBusy, setContainerCreateBusy] = useState(false);

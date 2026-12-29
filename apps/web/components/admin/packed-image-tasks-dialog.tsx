@@ -151,10 +151,20 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
       footer={<Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>}>
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {selected ? <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}><ArrowLeft aria-hidden="true" />返回导出记录</Button>
-            : <Input aria-label="搜索导出记录" placeholder="镜像、来源或任务 ID" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} className="min-w-0 max-w-sm flex-1" />}
+          {selected ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedId(null)}>
+              <ArrowLeft aria-hidden="true" />返回导出记录
+            </Button>
+          ) : (
+            <Input
+              aria-label="搜索导出记录" placeholder="镜像、来源或任务 ID" value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }} className="min-w-0 max-w-sm flex-1"
+            />
+          )}
           {!selected && showCount ? <span className="sr-only" role="status">共 {filtered.length} 项</span> : null}
-          <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(pendingId)} onClick={() => setAttempt((v) => v + 1)}><RefreshCw aria-hidden="true" />{loading ? '刷新中…' : '刷新'}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={loading || Boolean(pendingId)} onClick={() => setAttempt((v) => v + 1)}>
+            <RefreshCw aria-hidden="true" />{loading ? '刷新中…' : '刷新'}
+          </Button>
         </div>
         {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
         {notice ? <AdminNotice tone="info">{notice}</AdminNotice> : null}
@@ -170,7 +180,14 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
                 </div>
                 <p className="text-sm text-muted-foreground">{selected.message}</p>
               </div>
-              {canVerifyImages && selected.canVerify ? <Button type="button" disabled={Boolean(pendingId) || workspace?.isReadOnly} onClick={() => void verify(selected)} title="核对原请求的云端结果并恢复镜像收录">{pendingId === selected.id ? '核验中…' : '核验并恢复'}</Button> : null}
+              {canVerifyImages && selected.canVerify ? (
+                <Button
+                  type="button" disabled={Boolean(pendingId) || workspace?.isReadOnly}
+                  onClick={() => void verify(selected)} title="核对原请求的云端结果并恢复镜像收录"
+                >
+                  {pendingId === selected.id ? '核验中…' : '核验并恢复'}
+                </Button>
+              ) : null}
             </div>
             {selected.diagnostic ? (
               <section className="space-y-2 border-l-2 border-destructive/60 pl-3 text-sm" aria-label="失败原因">
@@ -202,7 +219,14 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
                     ['云请求 ID', selected.diagnostic.cloudRequestId || '未返回', 'font-mono'],
                     ...(selected.diagnostic.verificationCheck ? [['来源检查项', selected.diagnostic.verificationCheck, '']] : []),
                   ] : []),
-                  ['关联快照', `${selected.backingSnapshotIds.length ? selected.backingSnapshotIds.join('、') : '尚未返回'}${selected.deletedSnapshotIds.length ? `（已回收 ${selected.deletedSnapshotIds.length} 项）` : ''}`, 'font-mono'],
+                  [
+                    '关联快照',
+                    [
+                      selected.backingSnapshotIds.length ? selected.backingSnapshotIds.join('、') : '尚未返回',
+                      selected.deletedSnapshotIds.length ? `（已回收 ${selected.deletedSnapshotIds.length} 项）` : '',
+                    ].join(''),
+                    'font-mono',
+                  ],
                 ] as const).map(([label, value, cls]) => (
                   <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className={`mt-1 break-all ${cls}`.trim()}>{value}</dd></div>
                 ))}
@@ -230,19 +254,37 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
                       <TableRow key={task.id}>
                         <AdminDataTableCell column={nameColumn}>
                           <strong className="block truncate" title={task.displayName}>{task.displayName}</strong>
-                          <p className="truncate text-xs font-normal text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>{task.sourceName} · {task.sourceHostKey}</p>
-                          {!visible.includes(statusColumn) && <div className="mt-0.5 space-y-0.5 font-normal whitespace-normal">{state}<time className="block text-xs text-muted-foreground" dateTime={task.createdAt}><span className="sr-only">创建时间</span>{created}</time></div>}
+                          <p className="truncate text-xs font-normal text-muted-foreground" title={`${task.sourceName} · ${task.sourceHostKey}`}>
+                            {task.sourceName} · {task.sourceHostKey}
+                          </p>
+                          {!visible.includes(statusColumn) && (
+                            <div className="mt-0.5 space-y-0.5 font-normal whitespace-normal">
+                              {state}
+                              <time className="block text-xs text-muted-foreground" dateTime={task.createdAt}>
+                                <span className="sr-only">创建时间</span>{created}
+                              </time>
+                            </div>
+                          )}
                         </AdminDataTableCell>
                         <AdminDataTableCell column={createdColumn} className="whitespace-normal text-xs"><time dateTime={task.createdAt}>{created}</time></AdminDataTableCell>
                         <AdminDataTableCell column={statusColumn} className="whitespace-normal">{state}</AdminDataTableCell>
-                        <AdminDataTableCell column={actionsColumn}><Button type="button" size="sm" variant="outline" aria-label={`查看详情 ${task.displayName}`} onClick={() => setSelectedId(task.id)}>查看详情</Button></AdminDataTableCell>
+                        <AdminDataTableCell column={actionsColumn}>
+                          <Button type="button" size="sm" variant="outline" aria-label={`查看详情 ${task.displayName}`} onClick={() => setSelectedId(task.id)}>
+                            查看详情
+                          </Button>
+                        </AdminDataTableCell>
                       </TableRow>
                     );
                   })}
                 </>}
               </AdminDataTable>
             </div>
-            {showCount && <AdminPaginationControls label="镜像导出分页" pageSize={pageSize} pagination={pagination} onPageSizeChange={(v) => { setPageSize(v); setPage(1); }} onPageSelect={setPage} />}
+            {showCount && (
+              <AdminPaginationControls
+                label="镜像导出分页" pageSize={pageSize} pagination={pagination}
+                onPageSizeChange={(v) => { setPageSize(v); setPage(1); }} onPageSelect={setPage}
+              />
+            )}
           </>
         )}
       </div>

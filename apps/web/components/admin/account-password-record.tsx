@@ -9,7 +9,11 @@ import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { billingSessionScope } from '@/lib/billing-lifecycle-api';
 import { downloadBlob } from '@/lib/ui-utils';
 import { claimIdentityCredential, readPlatformAccountPassword, type AccountPasswordRecord as PasswordRecord } from '@/lib/platform-accounts-api';
-import { claimTeachingLearnerCredential, readTeachingImportPasswords, readTeachingLearnerPassword, readTeachingPasswordResetPasswords, downloadTeachingPasswordResetPasswords, readTeachingTeacherAccountPassword, readTeachingTeacherPassword } from '@/lib/teaching-api';
+import {
+  claimTeachingLearnerCredential, downloadTeachingPasswordResetPasswords, readTeachingImportPasswords,
+  readTeachingLearnerPassword, readTeachingPasswordResetPasswords, readTeachingTeacherAccountPassword,
+  readTeachingTeacherPassword,
+} from '@/lib/teaching-api';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice } from './shared/admin-notice';
 import { useAbortController, useLatestRef } from './shared/use-async-helpers';
@@ -180,7 +184,11 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
           <>
             {inlineRecord ? (
               <div data-password-control-row="" className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-                <Input aria-label={`${inlineRecord.username}的密码`} className="min-w-[11rem] flex-1 font-mono max-sm:w-full max-sm:basis-full" type="text" value={inlineRecord.password} readOnly autoComplete="off" />
+                <Input
+                  aria-label={`${inlineRecord.username}的密码`}
+                  className="min-w-[11rem] flex-1 font-mono max-sm:w-full max-sm:basis-full"
+                  type="text" value={inlineRecord.password} readOnly autoComplete="off"
+                />
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button type="button" variant="outline" aria-pressed="true" disabled={busy} onClick={close}>隐藏密码</Button>
                   <Button type="button" variant="outline" disabled={busy} onClick={() => void copy(inlineRecord)}>复制</Button>
@@ -225,7 +233,11 @@ function PasswordRecordContent({ kind, id, token, workspaceId, operationIds, aut
           </div>
         </div>)}
       </div> : null}
-      {records?.length && kind === 'password-reset-batch' ? <Button type="button" className="justify-self-start" size="sm" variant="outline" disabled={busy} onClick={() => void downloadBatch()}>下载账号密码</Button> : null}
+      {records?.length && kind === 'password-reset-batch' ? (
+        <Button type="button" className="justify-self-start" size="sm" variant="outline" disabled={busy} onClick={() => void downloadBatch()}>
+          下载账号密码
+        </Button>
+      ) : null}
     </section>
   </>;
 }
