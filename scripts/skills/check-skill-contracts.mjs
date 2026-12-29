@@ -17,14 +17,55 @@ const MAX_DESCRIPTION_CHARS = 1024;
 const CONTRACT_START = '<!-- CYBER_RANGE_RUNTIME_CONTRACT_START -->';
 const CONTRACT_END = '<!-- CYBER_RANGE_RUNTIME_CONTRACT_END -->';
 
-const TOOL_LIKE_PREFIX =
-  /^(?:cloud|openstack|acr|platform|image|range|single_instance|provision|teaching|billing|resource|admin|tencent|mogong)_[a-z0-9_]+$/;
+// Explicit allowlist of non-tool snake_case enum/config/prefix literals used in skill docs.
+// Every other lowercase snake_case identifier in backticks, table tool columns, function calls,
+// schema URIs, or CLI schema examples MUST exist in MCP_TOOL_CATALOG.
 const NON_TOOL_IDENTIFIERS = new Set([
+  'alibaba_cloud',
+  'application_credential',
+  'billing_patrol',
+  'change_expiry',
+  'confirmation_required',
+  'direct_fip',
+  'dry_run',
+  'economical_stop',
+  'internal_estimate',
+  'multiple_choice',
+  'not_applicable',
+  'not_found',
+  'not_required',
+  'oci_registry',
   'platform_port_mapping',
   'platform_resources',
   'range_instance',
+  'rate_limit',
+  'single_choice',
+  'single_instance',
+  'single_instances',
+  'true_false',
+  'user_required',
+  'workspace_settings',
+]);
+
+const SCHEMA_CLI_NON_TOOL_TARGETS = new Set([
+  'cloud',
+  'instances',
+  'topology',
+  'teaching',
+  'platform',
+  'openstack',
+  'billing',
+  'workspace_settings',
+  'images',
+  'templates',
+  'single_instances',
+  'ranges',
+  'billing_patrol',
+  'range_instance',
   'single_instance',
 ]);
+
+const SNAKE_CASE_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
 
 function walkMarkdown(dir, out = []) {
   if (!existsSync(dir)) return out;
@@ -83,15 +124,79 @@ function loadCatalogEntries(rootDir) {
   return entries;
 }
 
-function extractReferencedTools(markdown) {
-  const stripped = markdown.replace(/```[\s\S]*?```/g, '').replace(/<!--[\s\S]*?-->/g, '');
+function splitMarkdownTableCells(line) {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+export function extractReferencedTools(markdown) {
+  const noComments = markdown.replace(/<!--[\s\S]*?-->/g, '');
   const found = new Set();
-  for (const match of stripped.matchAll(/`([a-z][a-z0-9_]+)`/g)) {
-    const token = match[1];
-    if (TOOL_LIKE_PREFIX.test(token) && !NON_TOOL_IDENTIFIERS.has(token)) {
-      found.add(token);
+
+  // 1. All lowercase snake_case backticked identifiers (including call-style `tool_name(...)` and key=value)
+  for (const match of noComments.matchAll(/`([^`\r\n]+)`/g)) {
+    const inner = match[1].trim();
+    // Direct identifier or call expression: `tool_name` or `tool_name(...)`
+    const callHead = /^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?:\s*\(|$)/.exec(inner);
+    if (callHead && !NON_TOOL_IDENTIFIERS.has(callHead[1])) {
+      found.add(callHead[1]);
+      continue;
+    }
+    // Check snake_case tokens inside inline snippets like `status=not_required` or `schema <tool>`
+    for (const tokenMatch of inner.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/g)) {
+      const token = tokenMatch[1];
+      if (!NON_TOOL_IDENTIFIERS.has(token)) {
+        found.add(token);
+      }
     }
   }
+
+  // 2. Markdown table tool columns (catches even non-snake-case typos in tool columns!)
+  const lines = noComments.split(/\r?\n/);
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    if (!lines[i].includes('|') || !/^\s*\|?[\s:-]+\|/.test(lines[i + 1])) continue;
+    const headers = splitMarkdownTableCells(lines[i]);
+    const toolCols = headers
+      .map((h, idx) => ({ h, idx }))
+      .filter(({ h }) => /(?:^工具$|唯一推荐工具|预览工具|提交工具)/.test(h))
+      .map(({ idx }) => idx);
+    if (toolCols.length === 0) continue;
+
+    for (let r = i + 2; r < lines.length && lines[r].includes('|'); r += 1) {
+      const cells = splitMarkdownTableCells(lines[r]);
+      for (const colIdx of toolCols) {
+        const cell = cells[colIdx] ?? '';
+        for (const m of cell.matchAll(/`([a-zA-Z0-9_.-]+)(?:\([^)]*\))?`/g)) {
+          const candidate = m[1].trim();
+          if (candidate && !NON_TOOL_IDENTIFIERS.has(candidate)) {
+            found.add(candidate);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. cyber-range://schema/tools/<toolName> URIs (prose + code blocks)
+  for (const uriMatch of noComments.matchAll(/cyber-range:\/\/schema\/tools\/([a-zA-Z0-9_-]+)/g)) {
+    const candidate = uriMatch[1];
+    if (candidate && !NON_TOOL_IDENTIFIERS.has(candidate)) {
+      found.add(candidate);
+    }
+  }
+
+  // 4. CLI `schema <target>` invocations (prose + fenced code blocks)
+  for (const cliMatch of noComments.matchAll(/\bschema\s+([a-zA-Z0-9_]+)\b/g)) {
+    const candidate = cliMatch[1];
+    if (
+      candidate &&
+      !SCHEMA_CLI_NON_TOOL_TARGETS.has(candidate) &&
+      !NON_TOOL_IDENTIFIERS.has(candidate) &&
+      SNAKE_CASE_RE.test(candidate)
+    ) {
+      found.add(candidate);
+    }
+  }
+
   return found;
 }
 
@@ -165,8 +270,8 @@ export function checkSkillContracts(rootDir) {
         }
       }
 
-      const cleaned = md.replace(/```[\s\S]*?```/g, '').replace(/<!--[\s\S]*?-->/g, '');
-      for (const linkMatch of cleaned.matchAll(/\[[^\]]*\]\((?:<([^>]+)>|((?:[^()\s]|\([^()\r\n]*\))+))(?:\s+["'][^"']*["'])?\)/g)) {
+      const cleanedLinks = md.replace(/```[\s\S]*?```/g, '').replace(/<!--[\s\S]*?-->/g, '');
+      for (const linkMatch of cleanedLinks.matchAll(/\[[^\]]*\]\((?:<([^>]+)>|((?:[^()\s]|\([^()\r\n]*\))+))(?:\s+["'][^"']*["'])?\)/g)) {
         const rawTarget = linkMatch[1] ?? linkMatch[2];
         if (!rawTarget || /^(?:[a-z][a-z\d+.-]*:|#)/i.test(rawTarget)) continue;
         const targetPath = rawTarget.split('#')[0];
@@ -197,7 +302,6 @@ export function checkSkillContracts(rootDir) {
     });
   }
 
-  // Also check skills/README.md relative links
   const skillsReadme = resolve(rootDir, 'skills/README.md');
   if (!existsSync(skillsReadme)) {
     errors.push('[missing-readme] skills/README.md does not exist.');
@@ -212,7 +316,6 @@ export function checkSkillContracts(rootDir) {
     }
   }
 
-  // Verify 100% owning-skill coverage for every MCP_TOOL_CATALOG tool
   let coveredCatalogTools = 0;
   for (const entry of catalog) {
     const ownerTools = documentedBySkill.get(entry.skill);

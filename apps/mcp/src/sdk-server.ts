@@ -1,5 +1,5 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 
 import type { PlatformApiClientLike } from '@aliyun-cyber-range/platform-api-client';
 import type { McpToolAccessContext } from '@aliyun-cyber-range/scenario-runtime';
@@ -7,45 +7,67 @@ import type { McpToolAccessContext } from '@aliyun-cyber-range/scenario-runtime'
 import type { McpRuntimePolicy } from './runtime-policy';
 import { createToolRegistry, getRegisteredTools } from './server';
 import { queryRuntimeToolSchema } from './tools/framework';
-import { classifyToolError } from './tools/tool-result';
+import { classifyToolError, sanitizeThrownError } from './tools/tool-result';
 
 export type SdkServerOptions = {
   runtimePolicy?: McpRuntimePolicy;
   accessContext?: McpToolAccessContext;
 };
 
-function registerSchemaResources(server: McpServer) {
-  const tools = getRegisteredTools();
+function registerSchemaResources(server: McpServer, allowedToolNames: ReadonlySet<string>) {
+  const tools = getRegisteredTools().filter((tool) => allowedToolNames.has(tool.name));
   const jsonContent = (uri: string, data: unknown) => ({
     contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
   });
 
+  const requireLevel = (
+    target: string,
+    expectedLevel: 'domain' | 'group' | 'leaf',
+  ) => {
+    const trimmed = target.trim();
+    if (!trimmed) {
+      throw new McpError(ErrorCode.InvalidParams, `Schema ${expectedLevel} target must not be empty.`);
+    }
+    const result = queryRuntimeToolSchema(tools, {
+      target: trimmed,
+      compact: true,
+      allowedToolNames,
+    });
+    if (result.level !== expectedLevel) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Schema resource mismatch or unauthorized target "${trimmed}" (expected ${expectedLevel}, got ${result.level}).`,
+      );
+    }
+    return result;
+  };
+
   server.registerResource(
     'schema-domains',
     'cyber-range://schema',
-    { title: 'Cyber Range MCP Schema Domains', description: 'Level 1 progressive schema overview of all domains and owning skills.', mimeType: 'application/json' },
-    async (uri) => jsonContent(uri.href, queryRuntimeToolSchema(tools, { compact: true })),
+    { title: 'Cyber Range MCP Schema Domains', description: 'Level 1 progressive schema overview of authorized domains and owning skills.', mimeType: 'application/json' },
+    async (uri) => jsonContent(uri.href, queryRuntimeToolSchema(tools, { compact: true, allowedToolNames })),
   );
 
   server.registerResource(
     'schema-domain',
     new ResourceTemplate('cyber-range://schema/domains/{domain}', { list: undefined }),
-    { title: 'Cyber Range MCP Domain Schema', description: 'Level 2 compact tool listing for one domain (cloud|instances|topology|teaching|platform).', mimeType: 'application/json' },
-    async (uri, vars) => jsonContent(uri.href, queryRuntimeToolSchema(tools, { target: String(vars.domain ?? ''), compact: true })),
+    { title: 'Cyber Range MCP Domain Schema', description: 'Level 2 compact tool listing for one authorized domain.', mimeType: 'application/json' },
+    async (uri, vars) => jsonContent(uri.href, requireLevel(String(vars.domain ?? ''), 'domain')),
   );
 
   server.registerResource(
     'schema-group',
     new ResourceTemplate('cyber-range://schema/groups/{group}', { list: undefined }),
-    { title: 'Cyber Range MCP Group Schema', description: 'Level 3 compact tool listing filtered by group or tool prefix.', mimeType: 'application/json' },
-    async (uri, vars) => jsonContent(uri.href, queryRuntimeToolSchema(tools, { target: String(vars.group ?? ''), compact: true })),
+    { title: 'Cyber Range MCP Group Schema', description: 'Level 3 compact tool listing filtered by authorized group or tool prefix.', mimeType: 'application/json' },
+    async (uri, vars) => jsonContent(uri.href, requireLevel(String(vars.group ?? ''), 'group')),
   );
 
   server.registerResource(
     'schema-tool',
     new ResourceTemplate('cyber-range://schema/tools/{toolName}', { list: undefined }),
-    { title: 'Cyber Range MCP Tool Leaf Schema', description: 'Level 4 exact tool contract including parameters, constraints, risk, and confirmation rules.', mimeType: 'application/json' },
-    async (uri, vars) => jsonContent(uri.href, queryRuntimeToolSchema(tools, { target: String(vars.toolName ?? ''), compact: true })),
+    { title: 'Cyber Range MCP Tool Leaf Schema', description: 'Level 4 exact tool contract for one authorized tool.', mimeType: 'application/json' },
+    async (uri, vars) => jsonContent(uri.href, requireLevel(String(vars.toolName ?? ''), 'leaf')),
   );
 }
 
@@ -61,10 +83,10 @@ export function createSdkServer(
     version: '0.0.0',
   });
 
-  registerSchemaResources(server);
-
   const listedTools = registry.listTools(scopes, role, options.accessContext);
   const allowedNames = new Set(listedTools.map((tool) => tool.name));
+
+  registerSchemaResources(server, allowedNames);
 
   const resolveRequestAuth = (extra: { authInfo?: unknown }) => {
     const authScopes = extra.authInfo ? pickScopes(extra.authInfo).filter((scope) => scopes.includes(scope)) : scopes;
@@ -86,7 +108,11 @@ export function createSdkServer(
       },
       async (args, extra) => {
         const { authScopes, effectiveRole, requestAccess } = resolveRequestAuth(extra);
-        return registry.callTool(tool.name, authScopes, args as Record<string, unknown>, effectiveRole, requestAccess);
+        try {
+          return await registry.callTool(tool.name, authScopes, args as Record<string, unknown>, effectiveRole, requestAccess);
+        } catch (error) {
+          throw sanitizeThrownError(error, args);
+        }
       },
     );
   }

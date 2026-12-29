@@ -435,6 +435,7 @@ export interface McpToolSchemaQueryOptions {
   fields?: readonly string[];
   includeAllForAudit?: boolean;
   authMode?: string;
+  allowedToolNames?: ReadonlySet<string>;
   runtimeDetailsByName?: ReadonlyMap<string, McpToolSchemaLeafExtra>;
 }
 
@@ -460,11 +461,17 @@ function editDistance(a: string, b: string): number {
   return prev[n]!;
 }
 
-export function suggestSimilarTools(unknownName: string, limit = 5, authMode?: string): string[] {
+export function suggestSimilarTools(
+  unknownName: string,
+  limit = 5,
+  authMode?: string,
+  allowedToolNames?: ReadonlySet<string>,
+): string[] {
   const query = unknownName.trim().toLowerCase();
   if (!query) return [];
   const queryTokens = new Set(query.split(/[_\s-]+/).filter(Boolean));
   return getActiveMcpToolCatalog(authMode)
+    .filter((entry) => !allowedToolNames || allowedToolNames.has(entry.name))
     .map((entry) => {
       const name = entry.name.toLowerCase();
       const tokens = name.split('_');
@@ -536,7 +543,10 @@ function buildLeafContract(
 }
 
 export function queryMcpToolSchema(options: McpToolSchemaQueryOptions = {}) {
-  const catalog = getActiveMcpToolCatalog(options.authMode);
+  const activeCatalog = getActiveMcpToolCatalog(options.authMode);
+  const catalog = options.allowedToolNames
+    ? activeCatalog.filter((entry) => options.allowedToolNames!.has(entry.name))
+    : activeCatalog;
   const compact = options.compact === true;
   const target = options.target?.trim() ?? '';
 
@@ -574,7 +584,7 @@ export function queryMcpToolSchema(options: McpToolSchemaQueryOptions = {}) {
           toolCount: items.length,
           groups: [...new Set(items.map((item) => item.group))],
         };
-      }),
+      }).filter((d) => !options.allowedToolNames || d.toolCount > 0),
     };
   }
 
@@ -584,6 +594,15 @@ export function queryMcpToolSchema(options: McpToolSchemaQueryOptions = {}) {
   const domainMeta = MCP_TOOL_DOMAINS.find((d) => d.id === normalized || d.skill === normalized);
   if (domainMeta) {
     const items = catalog.filter((entry) => entry.domain === domainMeta.id);
+    if (options.allowedToolNames && items.length === 0) {
+      return {
+        level: 'not_found' as const,
+        code: 'UNKNOWN_SCHEMA_TARGET' as const,
+        target,
+        message: `未找到当前会话权限内可访问的领域：${target}`,
+        suggestions: [],
+      };
+    }
     return {
       level: 'domain' as const,
       domain: domainMeta.id,
@@ -622,6 +641,6 @@ export function queryMcpToolSchema(options: McpToolSchemaQueryOptions = {}) {
     code: 'UNKNOWN_SCHEMA_TARGET' as const,
     target,
     message: `未找到匹配的领域、分组或工具：${target}`,
-    suggestions: suggestSimilarTools(target, 5, options.authMode),
+    suggestions: suggestSimilarTools(target, 5, options.authMode, options.allowedToolNames),
   };
 }

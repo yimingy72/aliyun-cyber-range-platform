@@ -32,6 +32,10 @@ export interface CompletenessMeta {
   hasMore?: boolean;
 }
 
+export function normalizeSecretKey(key: string): string {
+  return key.toLowerCase().replace(/[-_]/g, '');
+}
+
 const DEFAULT_SECRET_KEYS = new Set([
   'password',
   'custompassword',
@@ -43,22 +47,41 @@ const DEFAULT_SECRET_KEYS = new Set([
   'runtimecredentials',
   'credentials',
   'authorization',
+  'proxyauthorization',
   'accesstoken',
   'refreshtoken',
   'token',
+  'xauthtoken',
+  'xsubjecttoken',
   'secret',
+  'clientsecret',
+  'apikey',
   'privatekey',
   'tempurlkey',
+  'xaccountmetatempurlkey',
+  'xcontainermetatempurlkey',
+  'cookie',
+  'setcookie',
   'ssh',
   'vncurl',
 ]);
+
+const INLINE_AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+const INLINE_AUTH_HEADER_RE = /\b(Authorization|Proxy-Authorization|X-Auth-Token|X-Subject-Token)\s*:\s*[^\s,;]+/gi;
+
+export function scrubInlineSecrets(text: string, literals: readonly string[] = []): string {
+  let scrubbed = literals.reduce((acc, secret) => acc.replaceAll(secret, '[redacted]'), text);
+  scrubbed = scrubbed.replace(INLINE_AUTH_SCHEME_RE, '$1 [redacted]');
+  scrubbed = scrubbed.replace(INLINE_AUTH_HEADER_RE, '$1: [redacted]');
+  return scrubbed;
+}
 
 export function redactSensitiveFields<T>(value: T, secretKeys: ReadonlySet<string> = DEFAULT_SECRET_KEYS): T {
   if (Array.isArray(value)) return value.map((item) => redactSensitiveFields(item, secretKeys)) as T;
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => !secretKeys.has(key.toLowerCase()))
+      .filter(([key]) => !secretKeys.has(normalizeSecretKey(key)))
       .map(([key, child]) => [key, redactSensitiveFields(child, secretKeys)]),
   ) as T;
 }
@@ -68,7 +91,7 @@ export function sanitizeToolError(error: unknown, input?: unknown): unknown {
   function collect(value: unknown) {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
-      if (DEFAULT_SECRET_KEYS.has(key.toLowerCase()) && typeof child === 'string' && child.length) {
+      if (DEFAULT_SECRET_KEYS.has(normalizeSecretKey(key)) && typeof child === 'string' && child.length) {
         secrets.push(child);
       } else {
         collect(child);
@@ -78,18 +101,26 @@ export function sanitizeToolError(error: unknown, input?: unknown): unknown {
   collect(input);
 
   function redact(value: unknown): unknown {
-    if (typeof value === 'string') {
-      return secrets.reduce((text, secret) => text.replaceAll(secret, '[redacted]'), value);
-    }
+    if (typeof value === 'string') return scrubInlineSecrets(value, secrets);
     if (Array.isArray(value)) return value.map(redact);
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(
       Object.entries(value)
-        .filter(([key]) => !DEFAULT_SECRET_KEYS.has(key.toLowerCase()))
+        .filter(([key]) => !DEFAULT_SECRET_KEYS.has(normalizeSecretKey(key)))
         .map(([key, child]) => [key, redact(child)]),
     );
   }
   return redact(error);
+}
+
+export function sanitizeThrownError(error: unknown, input?: unknown): Error {
+  const rawMessage = error instanceof Error ? error.message : String(error ?? 'MCP tool call failed');
+  const safeMessage = String(sanitizeToolError(rawMessage, input));
+  const safeError = new Error(safeMessage);
+  if (error instanceof Error && error.name) {
+    safeError.name = error.name;
+  }
+  return safeError;
 }
 
 export function classifyToolError(error: unknown, input?: unknown, toolName?: string): StructuredToolError {

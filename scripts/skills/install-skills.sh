@@ -8,6 +8,7 @@ DEST_DIR="${HOME}/.agents/skills"
 MANIFEST_NAME=".cyber-range-skills-state.json"
 
 DRY_RUN=0
+FORCE=0
 ACTION="install"
 
 usage() {
@@ -19,6 +20,7 @@ Install, upgrade, inspect, or uninstall the Cyber Range companion MultiSkill sui
 Options:
   --dest <dir>   Target skills directory (default: ~/.agents/skills)
   --dry-run      Preview planned operations without modifying disk
+  --force        Allow replacing unmanaged pre-existing cyber-range-* targets (preserved in .cyber-range-skill-backups/)
   --list         List available suite skills and currently managed installed skills
   --uninstall    Remove only skills proven managed by this suite's manifest
   -h, --help     Show this help message
@@ -47,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       DRY_RUN=1
       shift
       ;;
+    --force)
+      FORCE=1
+      shift
+      ;;
     --list)
       ACTION="list"
       shift
@@ -67,35 +73,65 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Normalize trailing slashes and strictly reject filesystem root
+NORMALIZED_DEST="${DEST_DIR}"
+while [[ "${NORMALIZED_DEST}" != "/" && "${NORMALIZED_DEST}" == */ ]]; do
+  NORMALIZED_DEST="${NORMALIZED_DEST%/}"
+done
+if [[ -z "${NORMALIZED_DEST}" || "${NORMALIZED_DEST}" == "/" ]]; then
+  echo "Error: refusing to operate on root or empty --dest path: '${DEST_DIR}'" >&2
+  exit 2
+fi
+DEST_DIR="${NORMALIZED_DEST}"
 MANIFEST_PATH="${DEST_DIR}/${MANIFEST_NAME}"
 
 discover_source_skills() {
   if [[ ! -d "${SOURCE_DIR}" ]]; then
     echo "Error: source skills directory not found: ${SOURCE_DIR}" >&2
-    exit 1
+    return 1
   fi
   local dir
+  local found=()
   for dir in "${SOURCE_DIR}"/cyber-range-*; do
     if [[ -d "${dir}" && -f "${dir}/SKILL.md" ]]; then
-      basename "${dir}"
+      found+=("$(basename "${dir}")")
     fi
-  done | LC_ALL=C sort
+  done
+  if [[ "${#found[@]}" -eq 0 ]]; then
+    echo "Error: no cyber-range-* skills found in ${SOURCE_DIR}" >&2
+    return 1
+  fi
+  printf '%s\n' "${found[@]}" | LC_ALL=C sort
 }
 
 read_manifest_skills() {
-  if [[ ! -f "${MANIFEST_PATH}" ]]; then
+  if [[ ! -e "${MANIFEST_PATH}" && ! -L "${MANIFEST_PATH}" ]]; then
     return 0
+  fi
+  if [[ ! -f "${MANIFEST_PATH}" ]]; then
+    echo "Error: manifest path exists but is not a regular file: ${MANIFEST_PATH}" >&2
+    return 3
   fi
   node -e '
     const fs = require("node:fs");
-    const raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    if (raw.managedBy !== "aliyun-cyber-range-platform" || !Array.isArray(raw.skills)) {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    } catch (err) {
+      console.error("Error: corrupt manifest JSON:", process.argv[1]);
       process.exit(3);
     }
+    if (!raw || typeof raw !== "object" || raw.managedBy !== "aliyun-cyber-range-platform" || !Array.isArray(raw.skills)) {
+      console.error("Error: foreign or invalid manifest ownership:", process.argv[1]);
+      process.exit(3);
+    }
+    const strictRe = /^cyber-range-[a-z0-9-]+$/;
     for (const s of raw.skills) {
-      if (typeof s === "string" && /^[a-z0-9][a-z0-9-]*$/.test(s)) {
-        process.stdout.write(s + "\n");
+      if (typeof s !== "string" || !strictRe.test(s)) {
+        console.error("Error: invalid skill entry in manifest:", String(s));
+        process.exit(3);
       }
+      process.stdout.write(s + "\n");
     }
   ' "${MANIFEST_PATH}"
 }
@@ -117,16 +153,46 @@ write_manifest() {
   ' "${target}" "$@"
 }
 
+load_lines_into_array() {
+  local raw="$1"
+  local array_name="$2"
+  eval "${array_name}=()"
+  if [[ -n "${raw}" ]]; then
+    local line
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] && eval "${array_name}+=(\"\${line}\")"
+    done <<< "${raw}"
+  fi
+}
+
+is_in_array() {
+  local needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    [[ "${item}" == "${needle}" ]] && return 0
+  done
+  return 1
+}
+
 if [[ "${ACTION}" == "list" ]]; then
+  source_out="$(discover_source_skills)"
+  load_lines_into_array "${source_out}" SOURCE_SKILLS
   echo "Source skills (${SOURCE_DIR}):"
-  while IFS= read -r name; do
-    [[ -n "${name}" ]] && echo "  - ${name}"
-  done < <(discover_source_skills)
+  for name in "${SOURCE_SKILLS[@]}"; do
+    echo "  - ${name}"
+  done
   echo "Managed installed skills (${DEST_DIR}):"
-  if [[ -f "${MANIFEST_PATH}" ]]; then
-    while IFS= read -r name; do
-      [[ -n "${name}" ]] && echo "  - ${name}"
-    done < <(read_manifest_skills)
+  if [[ -e "${MANIFEST_PATH}" || -L "${MANIFEST_PATH}" ]]; then
+    manifest_out="$(read_manifest_skills)"
+    load_lines_into_array "${manifest_out}" MANAGED_SKILLS
+    if [[ "${#MANAGED_SKILLS[@]}" -gt 0 ]]; then
+      for name in "${MANAGED_SKILLS[@]}"; do
+        echo "  - ${name}"
+      done
+    else
+      echo "  (none)"
+    fi
   else
     echo "  (none)"
   fi
@@ -134,19 +200,18 @@ if [[ "${ACTION}" == "list" ]]; then
 fi
 
 if [[ "${ACTION}" == "uninstall" ]]; then
-  if [[ ! -f "${MANIFEST_PATH}" ]]; then
+  if [[ ! -e "${MANIFEST_PATH}" && ! -L "${MANIFEST_PATH}" ]]; then
     echo "No managed Cyber Range skill manifest found at ${MANIFEST_PATH}; nothing to uninstall."
     exit 0
   fi
-  MANAGED_SKILLS=()
-  while IFS= read -r line; do
-    [[ -n "${line}" ]] && MANAGED_SKILLS+=("${line}")
-  done < <(read_manifest_skills)
+  # Command substitution ensures non-zero exit (foreign/corrupt manifest) aborts immediately under set -e
+  manifest_out="$(read_manifest_skills)"
+  load_lines_into_array "${manifest_out}" MANAGED_SKILLS
 
   echo "Uninstall plan (dest=${DEST_DIR}, dry_run=${DRY_RUN}):"
   if [[ "${#MANAGED_SKILLS[@]}" -gt 0 ]]; then
     for skill in "${MANAGED_SKILLS[@]}"; do
-      if [[ -d "${DEST_DIR}/${skill}" ]]; then
+      if [[ -e "${DEST_DIR}/${skill}" || -L "${DEST_DIR}/${skill}" ]]; then
         echo "  [remove] ${skill}"
       else
         echo "  [skip-missing] ${skill}"
@@ -161,7 +226,7 @@ if [[ "${ACTION}" == "uninstall" ]]; then
 
   if [[ "${#MANAGED_SKILLS[@]}" -gt 0 ]]; then
     for skill in "${MANAGED_SKILLS[@]}"; do
-      if [[ -d "${DEST_DIR}/${skill}" ]]; then
+      if [[ -e "${DEST_DIR}/${skill}" || -L "${DEST_DIR}/${skill}" ]]; then
         rm -rf "${DEST_DIR:?}/${skill}"
       fi
     done
@@ -171,40 +236,41 @@ if [[ "${ACTION}" == "uninstall" ]]; then
   exit 0
 fi
 
-SOURCE_SKILLS=()
-while IFS= read -r line; do
-  [[ -n "${line}" ]] && SOURCE_SKILLS+=("${line}")
-done < <(discover_source_skills)
+# Install / upgrade path
+source_out="$(discover_source_skills)"
+load_lines_into_array "${source_out}" SOURCE_SKILLS
 
-if [[ "${#SOURCE_SKILLS[@]}" -eq 0 ]]; then
-  echo "Error: no skills found under ${SOURCE_DIR}" >&2
+PREV_MANAGED=()
+if [[ -e "${MANIFEST_PATH}" || -L "${MANIFEST_PATH}" ]]; then
+  manifest_out="$(read_manifest_skills)"
+  load_lines_into_array "${manifest_out}" PREV_MANAGED
+fi
+
+UNMANAGED_CONFLICTS=()
+for skill in "${SOURCE_SKILLS[@]}"; do
+  if [[ -e "${DEST_DIR}/${skill}" || -L "${DEST_DIR}/${skill}" ]]; then
+    if [[ "${#PREV_MANAGED[@]}" -eq 0 ]] || ! is_in_array "${skill}" "${PREV_MANAGED[@]}"; then
+      UNMANAGED_CONFLICTS+=("${skill}")
+    fi
+  fi
+done
+
+if [[ "${#UNMANAGED_CONFLICTS[@]}" -gt 0 && "${FORCE}" -eq 0 ]]; then
+  echo "Error: unmanaged pre-existing target(s) found in ${DEST_DIR}: ${UNMANAGED_CONFLICTS[*]}" >&2
+  echo "Refusing to overwrite without --force. Inspect them or re-run with --force to back them up and replace." >&2
   exit 1
 fi
 
-PREV_MANAGED=()
-if [[ -f "${MANIFEST_PATH}" ]]; then
-  while IFS= read -r line; do
-    [[ -n "${line}" ]] && PREV_MANAGED+=("${line}")
-  done < <(read_manifest_skills)
-fi
+BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+FORCE_BACKUP_DIR="${DEST_DIR}/.cyber-range-skill-backups/${BACKUP_STAMP}"
 
-is_in_array() {
-  local needle="$1"
-  shift
-  local item
-  for item in "$@"; do
-    [[ "${item}" == "${needle}" ]] && return 0
-  done
-  return 1
-}
-
-echo "Install plan (dest=${DEST_DIR}, dry_run=${DRY_RUN}):"
+echo "Install plan (dest=${DEST_DIR}, dry_run=${DRY_RUN}, force=${FORCE}):"
 for skill in "${SOURCE_SKILLS[@]}"; do
-  if [[ -d "${DEST_DIR}/${skill}" ]]; then
+  if [[ -e "${DEST_DIR}/${skill}" || -L "${DEST_DIR}/${skill}" ]]; then
     if [[ "${#PREV_MANAGED[@]}" -gt 0 ]] && is_in_array "${skill}" "${PREV_MANAGED[@]}"; then
       echo "  [upgrade] ${skill}"
     else
-      echo "  [replace-with-backup] ${skill}"
+      echo "  [replace-with-backup] ${skill} -> ${FORCE_BACKUP_DIR}/${skill}"
     fi
   else
     echo "  [install] ${skill}"
@@ -227,16 +293,32 @@ mkdir -p "${DEST_DIR}"
 STAGE_DIR="$(mktemp -d "${DEST_DIR}/.cr-skills-stage.XXXXXX")"
 BACKUP_DIR="$(mktemp -d "${DEST_DIR}/.cr-skills-backup.XXXXXX")"
 INSTALLED_NOW=()
+USED_FORCE_BACKUP=0
 
 rollback() {
   local s
   if [[ "${#INSTALLED_NOW[@]}" -gt 0 ]]; then
     for s in "${INSTALLED_NOW[@]}"; do
       rm -rf "${DEST_DIR:?}/${s}"
-      if [[ -d "${BACKUP_DIR}/${s}" ]]; then
-        mv "${BACKUP_DIR}/${s}" "${DEST_DIR}/${s}"
+    done
+  fi
+  local backed
+  for backed in "${BACKUP_DIR}"/cyber-range-*; do
+    if [[ -e "${backed}" || -L "${backed}" ]]; then
+      s="$(basename "${backed}")"
+      rm -rf "${DEST_DIR:?}/${s}"
+      mv "${backed}" "${DEST_DIR}/${s}"
+    fi
+  done
+  if [[ "${USED_FORCE_BACKUP}" -eq 1 && -d "${FORCE_BACKUP_DIR}" ]]; then
+    for backed in "${FORCE_BACKUP_DIR}"/cyber-range-*; do
+      if [[ -e "${backed}" || -L "${backed}" ]]; then
+        s="$(basename "${backed}")"
+        rm -rf "${DEST_DIR:?}/${s}"
+        mv "${backed}" "${DEST_DIR}/${s}"
       fi
     done
+    rmdir "${FORCE_BACKUP_DIR}" 2>/dev/null || true
   fi
   rm -rf "${STAGE_DIR}" "${BACKUP_DIR}"
 }
@@ -248,8 +330,14 @@ for skill in "${SOURCE_SKILLS[@]}"; do
 done
 
 for skill in "${SOURCE_SKILLS[@]}"; do
-  if [[ -d "${DEST_DIR}/${skill}" ]]; then
-    mv "${DEST_DIR}/${skill}" "${BACKUP_DIR}/${skill}"
+  if [[ -e "${DEST_DIR}/${skill}" || -L "${DEST_DIR}/${skill}" ]]; then
+    if [[ "${#PREV_MANAGED[@]}" -gt 0 ]] && is_in_array "${skill}" "${PREV_MANAGED[@]}"; then
+      mv "${DEST_DIR}/${skill}" "${BACKUP_DIR}/${skill}"
+    else
+      mkdir -p "${FORCE_BACKUP_DIR}"
+      USED_FORCE_BACKUP=1
+      mv "${DEST_DIR}/${skill}" "${FORCE_BACKUP_DIR}/${skill}"
+    fi
   fi
   mv "${STAGE_DIR}/${skill}" "${DEST_DIR}/${skill}"
   INSTALLED_NOW+=("${skill}")
@@ -257,7 +345,7 @@ done
 
 if [[ "${#PREV_MANAGED[@]}" -gt 0 ]]; then
   for old_skill in "${PREV_MANAGED[@]}"; do
-    if ! is_in_array "${old_skill}" "${SOURCE_SKILLS[@]}" && [[ -d "${DEST_DIR}/${old_skill}" ]]; then
+    if ! is_in_array "${old_skill}" "${SOURCE_SKILLS[@]}" && [[ -e "${DEST_DIR}/${old_skill}" || -L "${DEST_DIR}/${old_skill}" ]]; then
       rm -rf "${DEST_DIR:?}/${old_skill}"
     fi
   done
@@ -267,4 +355,7 @@ write_manifest "${MANIFEST_PATH}" "${SOURCE_SKILLS[@]}"
 
 trap - ERR
 rm -rf "${STAGE_DIR}" "${BACKUP_DIR}"
+if [[ "${USED_FORCE_BACKUP}" -eq 1 ]]; then
+  echo "Preserved unmanaged pre-existing backup(s) under ${FORCE_BACKUP_DIR}."
+fi
 echo "Installed ${#SOURCE_SKILLS[@]} Cyber Range skill(s) into ${DEST_DIR}."

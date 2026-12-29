@@ -6,6 +6,21 @@ export interface SchemaCliResult {
   stdout: string;
 }
 
+function cliValidationError(code: string, message: string, hint: string): SchemaCliResult {
+  return {
+    exitCode: 2,
+    stdout: JSON.stringify({
+      error: {
+        code,
+        category: 'validation',
+        message,
+        retryable: false,
+        hint,
+      },
+    }, null, 2),
+  };
+}
+
 export function runSchemaCli(argv: readonly string[]): SchemaCliResult {
   let target: string | undefined;
   let compact = false;
@@ -35,28 +50,54 @@ export function runSchemaCli(argv: readonly string[]): SchemaCliResult {
     } else if (arg === '--all') {
       includeAllForAudit = true;
     } else if (arg === '--format') {
-      i += 1; // json is the canonical structured output format
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        return cliValidationError('MISSING_FLAG_VALUE', '--format requires a value.', 'Pass --format json.');
+      }
+      if (next !== 'json') {
+        return cliValidationError('UNSUPPORTED_FORMAT', `Unsupported format: ${next}`, 'Only --format json is supported.');
+      }
+      i += 1;
     } else if (arg.startsWith('--format=')) {
-      // ignore format value (always JSON)
-    } else if (arg === '--fields' && argv[i + 1]) {
-      fields = argv[++i]!.split(',').map((s) => s.trim()).filter(Boolean);
+      const val = arg.slice('--format='.length);
+      if (!val || val.startsWith('-') || val !== 'json') {
+        return cliValidationError('UNSUPPORTED_FORMAT', `Unsupported format: ${val || '(empty)'}`, 'Only --format json is supported.');
+      }
+    } else if (arg === '--fields') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        return cliValidationError('MISSING_FLAG_VALUE', '--fields requires a comma-separated field list.', 'Example: --fields effect,risk,confirmation');
+      }
+      const parsed = next.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parsed.length === 0) {
+        return cliValidationError('INVALID_FIELDS', '--fields must include at least one non-empty field name.', 'Example: --fields effect,risk,confirmation');
+      }
+      fields = parsed;
+      i += 1;
     } else if (arg.startsWith('--fields=')) {
-      fields = arg.slice('--fields='.length).split(',').map((s) => s.trim()).filter(Boolean);
+      const val = arg.slice('--fields='.length);
+      if (!val || val.startsWith('-')) {
+        return cliValidationError('MISSING_FLAG_VALUE', '--fields requires a comma-separated field list.', 'Example: --fields effect,risk,confirmation');
+      }
+      const parsed = val.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parsed.length === 0) {
+        return cliValidationError('INVALID_FIELDS', '--fields must include at least one non-empty field name.', 'Example: --fields effect,risk,confirmation');
+      }
+      fields = parsed;
     } else if (arg.startsWith('-')) {
-      return {
-        exitCode: 2,
-        stdout: JSON.stringify({
-          error: {
-            code: 'UNKNOWN_FLAG',
-            category: 'validation',
-            message: `Unknown flag for schema command: ${arg}`,
-            retryable: false,
-            hint: 'Use --compact, --fields <a,b>, --all, --format json, or --help.',
-          },
-        }, null, 2),
-      };
+      return cliValidationError(
+        'UNKNOWN_FLAG',
+        `Unknown flag for schema command: ${arg}`,
+        'Use --compact, --fields <a,b>, --all, --format json, or --help.',
+      );
     } else if (!target) {
       target = arg;
+    } else {
+      return cliValidationError(
+        'TOO_MANY_ARGUMENTS',
+        `Unexpected extra positional argument: ${arg}`,
+        'Pass at most one [domain|group|tool] target.',
+      );
     }
   }
 

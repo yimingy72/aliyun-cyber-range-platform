@@ -16,7 +16,7 @@ import { singleInstanceTools } from './tools/single-instances';
 import { teachingTools } from './tools/teaching';
 import { templateTools } from './tools/templates';
 import type { ToolContext, ToolDefinition } from './tools/tool-context';
-import { classifyToolError, sanitizeToolError, toToolResult } from './tools/tool-result';
+import { classifyToolError, sanitizeThrownError, sanitizeToolError, toToolResult } from './tools/tool-result';
 import { DEFAULT_RUNTIME_POLICY, type McpRuntimePolicy } from './runtime-policy';
 
 const tools: readonly ToolDefinition[] = [
@@ -86,7 +86,7 @@ export function createToolRegistry(client: PlatformApiClientLike, options: ToolR
         const details = parsed.error.issues
           .map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`)
           .join('; ');
-        throw new Error(`Invalid input for ${name}: ${details}`);
+        throw sanitizeThrownError(new Error(`Invalid input for ${name}: ${details}`), args);
       }
 
       try {
@@ -98,7 +98,7 @@ export function createToolRegistry(client: PlatformApiClientLike, options: ToolR
           const errorClassification = classifyToolError(error, parsed.data, name);
           return toToolResult({ error: sanitized }, true, { errorClassification });
         }
-        throw error;
+        throw sanitizeThrownError(error, parsed.data);
       }
     },
   };
