@@ -71,40 +71,30 @@ export function createRuntimePolicyCache(options: RuntimePolicyCacheOptions = {}
     return cached;
   }
 
+  async function resolveFromFallback(): Promise<McpRuntimePolicy> {
+    const fromDb = await readFallback();
+    return store(fromDb ?? cached ?? DEFAULT_RUNTIME_POLICY);
+  }
+
   return {
     async getForClient(client?: PlatformApiClientLike): Promise<McpRuntimePolicy> {
-      if (isFresh() && cached) {
-        return cached;
-      }
+      if (isFresh() && cached) return cached;
       if (client?.getMcpRuntimePolicy) {
         try {
           const snapshot = await client.getMcpRuntimePolicy();
           if (snapshot && typeof snapshot.enabled === 'boolean') {
-            return store({
-              enabled: snapshot.enabled,
-              disabledTools: snapshot.disabledTools ?? [],
-            });
+            return store({ enabled: snapshot.enabled, disabledTools: snapshot.disabledTools ?? [] });
           }
         } catch {
           // Fall through to database fallback or last known policy.
         }
       }
-      const fromDb = await readFallback();
-      if (fromDb) {
-        return store(fromDb);
-      }
-      return store(cached ?? DEFAULT_RUNTIME_POLICY);
+      return resolveFromFallback();
     },
 
     async getForHealthz(): Promise<McpRuntimePolicy> {
-      if (isFresh() && cached) {
-        return cached;
-      }
-      const fromDb = await readFallback();
-      if (fromDb) {
-        return store(fromDb);
-      }
-      return store(cached ?? DEFAULT_RUNTIME_POLICY);
+      if (isFresh() && cached) return cached;
+      return resolveFromFallback();
     },
 
     invalidate() {

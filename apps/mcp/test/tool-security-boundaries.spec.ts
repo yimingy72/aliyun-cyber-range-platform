@@ -1,14 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ADMIN_SCOPES } from '../src/auth';
-import { createHttpApp } from '../src/http-app';
 import { createOAuthBroker } from '../src/oauth-broker';
 import { createToolRegistry } from '../src/server';
 import * as outputSchemas from '../src/tools/output-schemas';
 import { settingsTools } from '../src/tools/settings';
 import { PlatformApiClient, PlatformApiError } from '@aliyun-cyber-range/platform-api-client';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type RunningMcpServer, startMcpHttpServer } from './support/mcp-test-harness';
 
 describe('tool-boundaries', () => {
 describe('MCP tool scope, confirmation, and input boundaries', () => {
@@ -112,24 +111,20 @@ describe('MCP tool scope, confirmation, and input boundaries', () => {
 });
 
 describe('tool-contract-hardening', () => {
-let server: ReturnType<typeof createHttpApp> | undefined;
-
+let app: RunningMcpServer | undefined;
 let sdk: Client | undefined;
 
 afterEach(async () => {
   await sdk?.close(); sdk = undefined;
-  if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
-  server = undefined;
+  await app?.close(); app = undefined;
 });
 
 async function connect(client: PlatformApiClient, scopes: string[], role?: 'admin' | 'user') {
-  server = createHttpApp({ host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://fixture.invalid' }, {
-    client, authenticateRequest: async () => ({ token: 'fixture-only', clientId: 'contract', scopes, extra: { role } }),
-  });
-  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
-  const address = server.address(); if (!address || typeof address === 'string') throw new Error('Missing fixture port');
-  sdk = new Client({ name: 'tool-contract', version: '1' });
-  await sdk.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`)));
+  app = await startMcpHttpServer(
+    { client, authenticateRequest: async () => ({ token: 'fixture-only', clientId: 'contract', scopes, extra: { role } }) },
+    { platformApiBaseUrl: 'https://fixture.invalid' },
+  );
+  sdk = await app.connectClient({ name: 'tool-contract' });
   return sdk;
 }
 

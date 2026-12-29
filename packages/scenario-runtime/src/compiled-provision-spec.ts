@@ -1,8 +1,15 @@
 import type { HostDnsConfig } from './host-dns';
-
 import type {
+  ScenarioTemplateAclRule,
+  ScenarioTemplateBootstrapScript,
+  ScenarioTemplateContainerPublicAccess,
+  ScenarioTemplateEip,
+  ScenarioTemplateHostNic,
   ScenarioTemplateImagePolicy,
   ScenarioTemplateInstanceTypePolicy,
+  ScenarioTemplateMetadata,
+  ScenarioTemplateNatGateway,
+  ScenarioTemplateSecurityGroupRule,
 } from './scenario-template-spec';
 
 export type CompiledContainerPort = {
@@ -11,13 +18,7 @@ export type CompiledContainerPort = {
   hostPort?: number;
 };
 
-export type CompiledContainerPublicAccess = {
-  mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip';
-  containerPort?: number;
-  protocol?: 'tcp' | 'udp';
-  pathPrefix?: string;
-  externalPort?: number;
-};
+export type CompiledContainerPublicAccess = ScenarioTemplateContainerPublicAccess;
 
 export type CompiledContainerNode = {
   key: string;
@@ -44,8 +45,8 @@ export type CompiledProvisionSpec = {
   identity: {
     templateSlug: string;
     templateVersion: string;
-    cloudProvider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
-    iacType: 'opentofu' | 'terraform';
+    cloudProvider: ScenarioTemplateMetadata['cloudProvider'];
+    iacType: ScenarioTemplateMetadata['iacType'];
   };
   topology: {
     vpcCidr: string;
@@ -89,45 +90,18 @@ export type CompiledHost = {
   exposePublic: boolean;
   platformImageAssetId?: string;
   imageId?: string;
-  accountPreset?: {
-    username?: string;
-    password?: string;
-  };
+  accountPreset?: { username?: string; password?: string };
   dns?: HostDnsConfig;
-  networkInterfaces: Array<{
-    nicId?: string;
-    deviceIndex: number;
-    zoneKey: string;
-    privateIp: string;
-    secondaryIps?: string[];
-    description?: string;
-  }>;
+  networkInterfaces: ScenarioTemplateHostNic[];
   bootstrapScriptKey?: string;
   imagePolicyKey?: string;
   instanceTypePolicyKey?: string;
   tags?: string[];
 };
 
-export type CompiledNatGateway = {
-  key: string;
-  name: string;
-  zoneKey: string;
-};
-
-export type CompiledEip = {
-  key: string;
-  name: string;
-  bindTargetType: 'host' | 'nat_gateway';
-  bindTargetKey: string;
-  bandwidthMbps: number;
-};
-
-export type CompiledSnatEntry = {
-  key: string;
-  zoneKey: string;
-  natGatewayKey: string;
-  eipKey: string;
-};
+export type CompiledNatGateway = ScenarioTemplateNatGateway;
+export type CompiledEip = ScenarioTemplateEip;
+export type CompiledSnatEntry = { key: string; zoneKey: string; natGatewayKey: string; eipKey: string };
 
 export type CompiledDnatEntry = {
   backendPrivateIp?: string;
@@ -141,34 +115,10 @@ export type CompiledDnatEntry = {
   internalPort: number;
 };
 
-export type CompiledSecurityGroupRule = {
-  key: string;
-  targetHostKey: string;
-  targetDeviceIndex?: number;
-  direction: 'ingress' | 'egress';
-  protocol: string;
-  portRange: string;
-  sourceCidr: string;
-  policy: 'accept' | 'drop';
+export type CompiledSecurityGroupRule = ScenarioTemplateSecurityGroupRule & {
   priority: number;
   derivedFromPortGroupKey?: string;
 };
 
-export type CompiledAclRule = {
-  key: string;
-  zoneKey: string;
-  direction: 'inbound' | 'outbound';
-  protocol: string;
-  portRange: string;
-  sourceCidr: string;
-  policy: 'allow' | 'drop';
-  priority: number;
-};
-
-export type CompiledBootstrapScript = {
-  key: string;
-  name: string;
-  type: 'cloud-init' | 'shell';
-  content: string;
-  targetHostKeys: string[];
-};
+export type CompiledAclRule = ScenarioTemplateAclRule & { priority: number };
+export type CompiledBootstrapScript = ScenarioTemplateBootstrapScript & { targetHostKeys: string[] };

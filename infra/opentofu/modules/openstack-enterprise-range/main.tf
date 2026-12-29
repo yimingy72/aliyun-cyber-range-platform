@@ -281,10 +281,10 @@ locals {
       target_nic_key = (
         trimspace(eip.bind_reserved_port_key) != "" ? "" : (
           eip.bind_nic_key != "" ? eip.bind_nic_key : (
-            eip.bind_host_key != "" ? (
-              try(one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index]), null) != null
-              ? one([for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index])
-              : try(local.primary_nic_key_by_host[eip.bind_host_key], "")
+            eip.bind_host_key != "" ? try(
+              [for nic in local.ordered_host_nics[eip.bind_host_key] : nic.key if nic.device_index == eip.bind_device_index][0],
+              local.primary_nic_key_by_host[eip.bind_host_key],
+              "",
             ) : ""
           )
         )
@@ -295,17 +295,11 @@ locals {
 
   direct_eip_by_host = {
     for hkey, _ in local.hosts : hkey => try(
-      one([
+      [
         for ekey, deip in local.direct_eips : ekey
         if contains(keys(local.nics), deip.target_nic_key) && local.nics[deip.target_nic_key].host_key == hkey
-      ]),
-      try(
-        [
-          for ekey, deip in local.direct_eips : ekey
-          if contains(keys(local.nics), deip.target_nic_key) && local.nics[deip.target_nic_key].host_key == hkey
-        ][0],
-        null,
-      ),
+      ][0],
+      null,
     )
   }
 
@@ -316,19 +310,18 @@ locals {
       resolved_nic_key = (
         trimspace(entry.reserved_port_key) != "" ? "" : (
           entry.nic_key != "" ? entry.nic_key : (
-            entry.private_ip != null && trimspace(entry.private_ip) != "" ? (
-              try(one([
+            entry.private_ip != null && trimspace(entry.private_ip) != "" ? try(
+              [
                 for nic in local.ordered_host_nics[entry.host_key] : nic.key
                 if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
-                ]), null) != null ? one([
-                for nic in local.ordered_host_nics[entry.host_key] : nic.key
-                if trimspace(nic.private_ip) == trimspace(entry.private_ip) || contains(local.nic_secondary_fixed_ips[nic.key], trimspace(entry.private_ip))
-              ]) : try(local.primary_nic_key_by_host[entry.host_key], "")
-              ) : (
-              entry.device_index != null ? (
-                try(one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index]), null) != null
-                ? one([for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index])
-                : try(local.primary_nic_key_by_host[entry.host_key], "")
+              ][0],
+              local.primary_nic_key_by_host[entry.host_key],
+              "",
+            ) : (
+              entry.device_index != null ? try(
+                [for nic in local.ordered_host_nics[entry.host_key] : nic.key if nic.device_index == entry.device_index][0],
+                local.primary_nic_key_by_host[entry.host_key],
+                "",
               ) : try(local.primary_nic_key_by_host[entry.host_key], "")
             )
           )

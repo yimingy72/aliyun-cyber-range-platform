@@ -23,6 +23,7 @@ import {
   imageImportJobSchema,
   imageTagListOutputSchema,
   imageTagOutputSchema,
+  pageSizeSchema,
   removedOutputSchema,
   resourceListOutputSchema,
   resourceOutputSchema,
@@ -32,7 +33,7 @@ import type { ToolDefinition } from './tool-context';
 
 const acrListInput = z.strictObject({
   page: z.number().int().min(1).max(999999).optional(),
-  pageSize: z.union([z.literal(20), z.literal(50), z.literal(100)]).optional(),
+  pageSize: pageSizeSchema.optional(),
   search: z.string().max(253).optional(),
 });
 const acrListOutput = resultOutputSchema(z.object({

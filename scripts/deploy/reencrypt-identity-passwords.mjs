@@ -7,12 +7,8 @@
  * - Preserves AES-256-GCM AAD binding (including `issuer`), matching
  *   apps/api/src/identity/saved-password-record.ts and identity-credential.ts byte-for-byte.
  * - Never logs plaintext passwords, ciphertexts, or encryption key material.
- * - Runs all reads/updates in a single atomic database transaction (or optimistic
- *   single-transaction psql commit) and aborts without mutating any row if any
+ * - Runs all reads/updates atomically and aborts without mutating any row if any
  *   stored ciphertext fails both old-issuer and new-issuer AAD verification.
- * - Idempotent: rows already bound to --new-issuer are verified and skipped; rows
- *   whose `issuer` was already changed to --new-issuer by bare SQL while their
- *   ciphertext remained bound to --old-issuer are repaired in place.
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
@@ -32,12 +28,11 @@ const PRISMA_ONLY_URL_PARAMS = [
   'socket_timeout',
   'statement_cache_size',
 ];
+const EMPTY_STATS = { scanned: 0, updated: 0, reencrypted: 0, repaired: 0, issuerOnly: 0, skipped: 0 };
 
 export function sanitizePostgresUrl(databaseUrl) {
   const url = new URL(databaseUrl);
-  for (const key of PRISMA_ONLY_URL_PARAMS) {
-    url.searchParams.delete(key);
-  }
+  for (const key of PRISMA_ONLY_URL_PARAMS) url.searchParams.delete(key);
   return url.toString();
 }
 
@@ -51,16 +46,13 @@ export function parseEncryptionKey(rawKey) {
 
 export function parseEnvFileValue(filePath, keyName) {
   if (!filePath || !existsSync(filePath)) return '';
-  const content = readFileSync(filePath, 'utf8');
   let result = '';
-  for (const rawLine of content.split(/\r?\n/)) {
+  for (const rawLine of readFileSync(filePath, 'utf8').split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const line = trimmed.replace(/^export\s+/, '');
     const eqIdx = line.indexOf('=');
-    if (eqIdx <= 0) continue;
-    const name = line.slice(0, eqIdx).trim();
-    if (name !== keyName) continue;
+    if (eqIdx <= 0 || line.slice(0, eqIdx).trim() !== keyName) continue;
     let val = line.slice(eqIdx + 1).trim();
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
@@ -71,29 +63,18 @@ export function parseEnvFileValue(filePath, keyName) {
 }
 
 export function resolveEncryptionKey({ env = process.env, envFile } = {}) {
-  const candidates = envFile
-    ? [
-        parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_ENCRYPTION_KEY'),
-        parseEnvFileValue(envFile, 'IDENTITY_CREDENTIAL_KEY'),
-        env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY,
-        env.IDENTITY_CREDENTIAL_KEY,
-      ]
-    : [
-        env.IDENTITY_CREDENTIAL_ENCRYPTION_KEY,
-        env.IDENTITY_CREDENTIAL_KEY,
-      ];
+  const envKeys = ['IDENTITY_CREDENTIAL_ENCRYPTION_KEY', 'IDENTITY_CREDENTIAL_KEY'];
+  const candidates = [
+    ...(envFile ? envKeys.map((k) => parseEnvFileValue(envFile, k)) : []),
+    ...envKeys.map((k) => env[k]),
+  ];
   for (const candidate of candidates) {
-    if (candidate && candidate.trim()) {
-      return parseEncryptionKey(candidate);
-    }
+    if (candidate && candidate.trim()) return parseEncryptionKey(candidate);
   }
   throw new Error('Missing IDENTITY_CREDENTIAL_ENCRYPTION_KEY (or IDENTITY_CREDENTIAL_KEY).');
 }
 
-/**
- * Exact byte-for-byte match with savedPasswordContext() in
- * apps/api/src/identity/saved-password-record.ts.
- */
+/** Exact byte-for-byte match with savedPasswordContext() in apps/api/src/identity/saved-password-record.ts. */
 export function savedPasswordContext(operation, issuer = operation.issuer) {
   return JSON.stringify({
     purpose: 'platform-set-password:v1',
@@ -105,10 +86,7 @@ export function savedPasswordContext(operation, issuer = operation.issuer) {
   });
 }
 
-/**
- * Exact byte-for-byte match with encryptIdentityCredential() in
- * apps/api/src/identity/identity-credential.ts.
- */
+/** Exact byte-for-byte match with encryptIdentityCredential() in apps/api/src/identity/identity-credential.ts. */
 export function encryptSavedPassword(keyBuffer, aad, plaintext) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', keyBuffer, iv);
@@ -117,14 +95,9 @@ export function encryptSavedPassword(keyBuffer, aad, plaintext) {
   return [iv, cipher.getAuthTag(), ciphertext].map((buf) => buf.toString('base64url')).join('.');
 }
 
-/**
- * Exact byte-for-byte match with decryptIdentityCredential() in
- * apps/api/src/identity/identity-credential.ts.
- */
+/** Exact byte-for-byte match with decryptIdentityCredential() in apps/api/src/identity/identity-credential.ts. */
 export function decryptSavedPassword(keyBuffer, aad, encrypted) {
-  if (typeof encrypted !== 'string' || !encrypted) {
-    throw new Error('Encrypted credential is empty.');
-  }
+  if (typeof encrypted !== 'string' || !encrypted) throw new Error('Encrypted credential is empty.');
   const parts = encrypted.split('.');
   if (parts.length !== 3 || parts.some((part) => !BASE64URL_RE.test(part))) {
     throw new Error('Malformed encrypted credential envelope.');
@@ -147,46 +120,30 @@ function tryDecryptSavedPassword(keyBuffer, aad, encrypted) {
   }
 }
 
-/**
- * Pure planner: decrypts and re-encrypts candidate IdentityAccountOperation rows
- * under newIssuer AAD (with fresh random IVs), validates every ciphertext, and
- * throws before any write if a row is unreadable under both old and new AAD.
- */
 export function planIdentityOperationReencryption(rows, { oldIssuer, newIssuer, key }) {
-  if (!oldIssuer || !newIssuer) {
-    throw new Error('Both oldIssuer and newIssuer are required.');
-  }
-  if (oldIssuer === newIssuer) {
-    throw new Error('oldIssuer and newIssuer must be different.');
-  }
+  if (!oldIssuer || !newIssuer) throw new Error('Both oldIssuer and newIssuer are required.');
+  if (oldIssuer === newIssuer) throw new Error('oldIssuer and newIssuer must be different.');
   const keyBuffer = Buffer.isBuffer(key) ? key : parseEncryptionKey(key);
 
   const updates = [];
-  const stats = {
-    scanned: rows.length,
-    updated: 0,
-    reencrypted: 0,
-    repaired: 0,
-    issuerOnly: 0,
-    skipped: 0,
+  const stats = { ...EMPTY_STATS, scanned: rows.length };
+  const recordUpdate = (row, newSaved, kind) => {
+    updates.push({
+      id: row.id,
+      expectedIssuer: row.issuer,
+      expectedSaved: row.savedEncryptedCredential ?? null,
+      newIssuer,
+      newSaved,
+    });
+    stats.updated += 1;
+    stats[kind] += 1;
   };
 
   for (const row of rows) {
     const encrypted = row.savedEncryptedCredential;
     if (encrypted === null || encrypted === undefined) {
-      if (row.issuer === oldIssuer) {
-        updates.push({
-          id: row.id,
-          expectedIssuer: row.issuer,
-          expectedSaved: null,
-          newIssuer,
-          newSaved: null,
-        });
-        stats.updated += 1;
-        stats.issuerOnly += 1;
-      } else {
-        stats.skipped += 1;
-      }
+      if (row.issuer === oldIssuer) recordUpdate(row, null, 'issuerOnly');
+      else stats.skipped += 1;
       continue;
     }
 
@@ -196,41 +153,17 @@ export function planIdentityOperationReencryption(rows, { oldIssuer, newIssuer, 
     const underOld = tryDecryptSavedPassword(keyBuffer, oldAad, encrypted);
     if (underOld.ok) {
       const reencrypted = encryptSavedPassword(keyBuffer, newAad, underOld.plaintext);
-      // Sanity check the freshly generated ciphertext before writing.
-      const verifyNew = decryptSavedPassword(keyBuffer, newAad, reencrypted);
-      if (verifyNew !== underOld.plaintext) {
+      if (decryptSavedPassword(keyBuffer, newAad, reencrypted) !== underOld.plaintext) {
         throw new Error(`Re-encryption verification failed for IdentityAccountOperation id=${row.id}.`);
       }
-      updates.push({
-        id: row.id,
-        expectedIssuer: row.issuer,
-        expectedSaved: encrypted,
-        newIssuer,
-        newSaved: reencrypted,
-      });
-      stats.updated += 1;
-      stats.reencrypted += 1;
-      if (row.issuer === newIssuer) {
-        stats.repaired += 1;
-      }
+      recordUpdate(row, reencrypted, 'reencrypted');
+      if (row.issuer === newIssuer) stats.repaired += 1;
       continue;
     }
 
-    const underNew = tryDecryptSavedPassword(keyBuffer, newAad, encrypted);
-    if (underNew.ok) {
-      if (row.issuer === newIssuer) {
-        stats.skipped += 1;
-      } else {
-        updates.push({
-          id: row.id,
-          expectedIssuer: row.issuer,
-          expectedSaved: encrypted,
-          newIssuer,
-          newSaved: encrypted,
-        });
-        stats.updated += 1;
-        stats.issuerOnly += 1;
-      }
+    if (tryDecryptSavedPassword(keyBuffer, newAad, encrypted).ok) {
+      if (row.issuer === newIssuer) stats.skipped += 1;
+      else recordUpdate(row, encrypted, 'issuerOnly');
       continue;
     }
 
@@ -246,27 +179,17 @@ async function loadPostgresDriver() {
   const candidates = [];
   if (import.meta.url.startsWith('file:')) {
     try {
-      const scriptDir = dirname(fileURLToPath(import.meta.url));
-      candidates.push(resolve(scriptDir, '../../apps/api/package.json'));
-    } catch {
-      // ignore synthetic stdin URL
-    }
+      candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), '../../apps/api/package.json'));
+    } catch { /* ignore synthetic stdin URL */ }
   }
-  candidates.push(
-    resolve(process.cwd(), 'package.json'),
-    resolve(process.cwd(), 'apps/api/package.json'),
-    '/app/apps/api/package.json',
-  );
+  candidates.push(resolve(process.cwd(), 'package.json'), resolve(process.cwd(), 'apps/api/package.json'), '/app/apps/api/package.json');
 
   for (const pkgPath of candidates) {
     if (!existsSync(pkgPath)) continue;
     try {
-      const req = createRequire(pkgPath);
-      const mod = req('postgres');
+      const mod = createRequire(pkgPath)('postgres');
       return mod.default ?? mod;
-    } catch {
-      // try next candidate
-    }
+    } catch { /* try next candidate */ }
   }
   const mod = await import('postgres');
   return mod.default ?? mod;
@@ -277,41 +200,27 @@ export async function reencryptWithDatabaseUrl({ databaseUrl, oldIssuer, newIssu
   const sql = postgres(sanitizePostgresUrl(databaseUrl), { max: 1, onnotice: () => {} });
   try {
     return await sql.begin(async (tx) => {
-      const [{ exists }] = await tx`
-        SELECT to_regclass('"IdentityAccountOperation"') IS NOT NULL AS exists
-      `;
-      if (!exists) {
-        return { scanned: 0, updated: 0, reencrypted: 0, repaired: 0, issuerOnly: 0, skipped: 0, dryRun };
-      }
+      const [{ exists }] = await tx`SELECT to_regclass('"IdentityAccountOperation"') IS NOT NULL AS exists`;
+      if (!exists) return { ...EMPTY_STATS, dryRun };
 
       const rows = await tx`
-        SELECT
-          id,
-          "targetUserId",
-          issuer,
-          "externalSubject",
-          "credentialVersion",
-          "savedEncryptedCredential"
+        SELECT id, "targetUserId", issuer, "externalSubject", "credentialVersion", "savedEncryptedCredential"
         FROM "IdentityAccountOperation"
         WHERE issuer IN (${oldIssuer}, ${newIssuer})
         ORDER BY id
         FOR UPDATE
       `;
-
       const { updates, stats } = planIdentityOperationReencryption(rows, { oldIssuer, newIssuer, key });
 
       if (!dryRun) {
         for (const update of updates) {
           await tx`
             UPDATE "IdentityAccountOperation"
-            SET
-              issuer = ${update.newIssuer},
-              "savedEncryptedCredential" = ${update.newSaved}
+            SET issuer = ${update.newIssuer}, "savedEncryptedCredential" = ${update.newSaved}
             WHERE id = ${update.id}
           `;
         }
       }
-
       return { ...stats, dryRun };
     });
   } finally {
@@ -327,13 +236,7 @@ SELECT CASE
     (
       SELECT json_agg(row_to_json(t))::text
       FROM (
-        SELECT
-          id,
-          "targetUserId",
-          issuer,
-          "externalSubject",
-          "credentialVersion",
-          "savedEncryptedCredential"
+        SELECT id, "targetUserId", issuer, "externalSubject", "credentialVersion", "savedEncryptedCredential"
         FROM "IdentityAccountOperation"
         WHERE issuer IN (:'old_issuer', :'new_issuer')
         ORDER BY id
@@ -345,46 +248,29 @@ END;
 `;
 }
 
-export function reencryptWithPgContainer({ pgContainer, pgUser = 'postgres', pgDb = 'cyber_range', oldIssuer, newIssuer, key, dryRun = false }) {
-  const readSql = buildPgContainerReadSql();
-
-  const rawOut = execFileSync(
+function runPgContainerPsql({ pgContainer, pgUser, pgDb, extraArgs, input }) {
+  return execFileSync(
     'docker',
-    [
-      'exec',
-      '-i',
-      pgContainer,
-      'psql',
-      '-U',
-      pgUser,
-      '-d',
-      pgDb,
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-qAt',
-      '-v',
-      `old_issuer=${oldIssuer}`,
-      '-v',
-      `new_issuer=${newIssuer}`,
-    ],
-    { input: readSql, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    ['exec', '-i', pgContainer, 'psql', '-U', pgUser, '-d', pgDb, '-v', 'ON_ERROR_STOP=1', ...extraArgs],
+    { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   );
+}
 
-  const lines = rawOut
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+export function reencryptWithPgContainer({ pgContainer, pgUser = 'postgres', pgDb = 'cyber_range', oldIssuer, newIssuer, key, dryRun = false }) {
+  const rawOut = runPgContainerPsql({
+    pgContainer,
+    pgUser,
+    pgDb,
+    extraArgs: ['-qAt', '-v', `old_issuer=${oldIssuer}`, '-v', `new_issuer=${newIssuer}`],
+    input: buildPgContainerReadSql(),
+  });
+
+  const lines = rawOut.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const jsonLine = lines[lines.length - 1] ?? '[]';
-  if (jsonLine === 'null') {
-    return { scanned: 0, updated: 0, reencrypted: 0, repaired: 0, issuerOnly: 0, skipped: 0, dryRun };
-  }
+  if (jsonLine === 'null') return { ...EMPTY_STATS, dryRun };
 
-  const rows = JSON.parse(jsonLine);
-  const { updates, stats } = planIdentityOperationReencryption(rows, { oldIssuer, newIssuer, key });
-
-  if (dryRun || updates.length === 0) {
-    return { ...stats, dryRun };
-  }
+  const { updates, stats } = planIdentityOperationReencryption(JSON.parse(jsonLine), { oldIssuer, newIssuer, key });
+  if (dryRun || updates.length === 0) return { ...stats, dryRun };
 
   const payloadB64 = Buffer.from(JSON.stringify(updates), 'utf8').toString('base64');
   const writeSql = `
@@ -401,7 +287,6 @@ DECLARE
 BEGIN
   SELECT convert_from(decode(b64, 'base64'), 'UTF8')::jsonb INTO v_updates FROM _reencrypt_payload LIMIT 1;
   v_expected := jsonb_array_length(v_updates);
-
   WITH desired AS (
     SELECT
       elem->>'id' AS id,
@@ -413,9 +298,7 @@ BEGIN
   ),
   applied AS (
     UPDATE "IdentityAccountOperation" op
-    SET
-      issuer = desired.new_issuer,
-      "savedEncryptedCredential" = desired.new_saved
+    SET issuer = desired.new_issuer, "savedEncryptedCredential" = desired.new_saved
     FROM desired
     WHERE op.id = desired.id
       AND op.issuer = desired.expected_issuer
@@ -423,7 +306,6 @@ BEGIN
     RETURNING op.id
   )
   SELECT COUNT(*) INTO v_updated FROM applied;
-
   IF v_updated <> v_expected THEN
     RAISE EXCEPTION 'Concurrent modification detected during IdentityAccountOperation re-encryption (expected % row(s), updated %). Transaction rolled back.',
       v_expected, v_updated;
@@ -433,12 +315,7 @@ $$;
 COMMIT;
 `;
 
-  execFileSync(
-    'docker',
-    ['exec', '-i', pgContainer, 'psql', '-U', pgUser, '-d', pgDb, '-v', 'ON_ERROR_STOP=1', '-q'],
-    { input: writeSql, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-  );
-
+  runPgContainerPsql({ pgContainer, pgUser, pgDb, extraArgs: ['-q'], input: writeSql });
   return { ...stats, dryRun };
 }
 
@@ -467,61 +344,32 @@ function usage() {
   ].join('\n');
 }
 
+const CLI_VALUE_FLAGS = {
+  '--old-issuer': 'oldIssuer',
+  '--new-issuer': 'newIssuer',
+  '--database-url': 'databaseUrl',
+  '--pg-container': 'pgContainer',
+  '--pg-user': 'pgUser',
+  '--pg-db': 'pgDb',
+  '--env-file': 'envFile',
+};
+const CLI_BOOL_FLAGS = { '--dry-run': 'dryRun', '--json': 'json', '-h': 'help', '--help': 'help' };
+
 export function parseCliArgs(argv) {
   const opts = {
-    oldIssuer: '',
-    newIssuer: '',
-    databaseUrl: '',
-    pgContainer: '',
-    pgUser: 'postgres',
-    pgDb: 'cyber_range',
-    envFile: '',
-    dryRun: false,
-    json: false,
-    help: false,
+    oldIssuer: '', newIssuer: '', databaseUrl: '', pgContainer: '',
+    pgUser: 'postgres', pgDb: 'cyber_range', envFile: '',
+    dryRun: false, json: false, help: false,
   };
-
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    const next = () => {
+    if (Object.hasOwn(CLI_VALUE_FLAGS, arg)) {
       if (i + 1 >= argv.length) throw new Error(`Option ${arg} requires a value.`);
-      i += 1;
-      return argv[i];
-    };
-    switch (arg) {
-      case '--old-issuer':
-        opts.oldIssuer = next();
-        break;
-      case '--new-issuer':
-        opts.newIssuer = next();
-        break;
-      case '--database-url':
-        opts.databaseUrl = next();
-        break;
-      case '--pg-container':
-        opts.pgContainer = next();
-        break;
-      case '--pg-user':
-        opts.pgUser = next();
-        break;
-      case '--pg-db':
-        opts.pgDb = next();
-        break;
-      case '--env-file':
-        opts.envFile = next();
-        break;
-      case '--dry-run':
-        opts.dryRun = true;
-        break;
-      case '--json':
-        opts.json = true;
-        break;
-      case '-h':
-      case '--help':
-        opts.help = true;
-        break;
-      default:
-        throw new Error(`Unknown argument: ${arg}`);
+      opts[CLI_VALUE_FLAGS[arg]] = argv[++i];
+    } else if (Object.hasOwn(CLI_BOOL_FLAGS, arg)) {
+      opts[CLI_BOOL_FLAGS[arg]] = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
     }
   }
   return opts;
@@ -529,52 +377,24 @@ export function parseCliArgs(argv) {
 
 async function main(cliArgs) {
   const opts = parseCliArgs(cliArgs);
-  if (opts.help) {
-    console.log(usage());
-    return;
-  }
-  if (!opts.oldIssuer || !opts.newIssuer) {
-    throw new Error('--old-issuer and --new-issuer are required.');
-  }
+  if (opts.help) { console.log(usage()); return; }
+  if (!opts.oldIssuer || !opts.newIssuer) throw new Error('--old-issuer and --new-issuer are required.');
 
   const key = resolveEncryptionKey({ env: process.env, envFile: opts.envFile || undefined });
-
   let result;
   if (opts.pgContainer) {
-    result = reencryptWithPgContainer({
-      pgContainer: opts.pgContainer,
-      pgUser: opts.pgUser,
-      pgDb: opts.pgDb,
-      oldIssuer: opts.oldIssuer,
-      newIssuer: opts.newIssuer,
-      key,
-      dryRun: opts.dryRun,
-    });
+    result = reencryptWithPgContainer({ ...opts, key });
   } else {
-    const databaseUrl =
-      opts.databaseUrl ||
-      (opts.envFile ? parseEnvFileValue(opts.envFile, 'DATABASE_URL') : '') ||
-      process.env.DATABASE_URL ||
-      '';
-    if (!databaseUrl) {
-      throw new Error('Provide --database-url, DATABASE_URL, or --pg-container.');
-    }
-    result = await reencryptWithDatabaseUrl({
-      databaseUrl,
-      oldIssuer: opts.oldIssuer,
-      newIssuer: opts.newIssuer,
-      key,
-      dryRun: opts.dryRun,
-    });
+    const databaseUrl = opts.databaseUrl || (opts.envFile ? parseEnvFileValue(opts.envFile, 'DATABASE_URL') : '') || process.env.DATABASE_URL || '';
+    if (!databaseUrl) throw new Error('Provide --database-url, DATABASE_URL, or --pg-container.');
+    result = await reencryptWithDatabaseUrl({ databaseUrl, oldIssuer: opts.oldIssuer, newIssuer: opts.newIssuer, key, dryRun: opts.dryRun });
   }
 
   if (opts.json) {
     console.log(JSON.stringify(result));
   } else {
     const prefix = result.dryRun ? '[reencrypt] [dry-run]' : '[reencrypt]';
-    console.log(
-      `${prefix} scanned=${result.scanned}, updated=${result.updated}, reencrypted=${result.reencrypted}, repaired=${result.repaired}, issuerOnly=${result.issuerOnly}, skipped=${result.skipped}`,
-    );
+    console.log(`${prefix} scanned=${result.scanned}, updated=${result.updated}, reencrypted=${result.reencrypted}, repaired=${result.repaired}, issuerOnly=${result.issuerOnly}, skipped=${result.skipped}`);
   }
 }
 
@@ -584,12 +404,8 @@ function resolveMainArgs() {
   }
   if (process.argv[1] && import.meta.url.startsWith('file:')) {
     try {
-      if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-        return process.argv.slice(2);
-      }
-    } catch {
-      return null;
-    }
+      if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) return process.argv.slice(2);
+    } catch { return null; }
   }
   return null;
 }

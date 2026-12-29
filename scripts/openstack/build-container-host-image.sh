@@ -12,14 +12,15 @@
 
 set -euo pipefail
 
-BASE_IMAGE=""
-OUTPUT_IMAGE=""
-HOST_ROLE="warm"
-DOCKER_MTU="1450"
-PRIVATE_REGISTRY_MIRROR=""
-DRY_RUN="0"
-declare -a PREPULL_IMAGES=()
-declare -a PRELOADED_TARS=()
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+LOG_PREFIX="golden-image"
+for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
+  [[ -r "$_c" ]] && { # shellcheck source=../lib/common.sh
+    source "$_c"; break; }
+done
+
+BASE_IMAGE="" OUTPUT_IMAGE="" HOST_ROLE="warm" DOCKER_MTU="1450" PRIVATE_REGISTRY_MIRROR="" DRY_RUN="0"
+declare -a PREPULL_IMAGES=() PRELOADED_TARS=()
 
 usage() {
   cat <<'EOF'
@@ -40,61 +41,21 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base-image)
-      BASE_IMAGE="${2:-}"
-      shift 2
-      ;;
-    --output-image)
-      OUTPUT_IMAGE="${2:-}"
-      shift 2
-      ;;
-    --host-role)
-      HOST_ROLE="${2:-}"
-      shift 2
-      ;;
-    --docker-mtu)
-      DOCKER_MTU="${2:-}"
-      shift 2
-      ;;
-    --private-registry-mirror)
-      PRIVATE_REGISTRY_MIRROR="${2:-}"
-      shift 2
-      ;;
-    --preloaded-image-tar)
-      PRELOADED_TARS+=("${2:-}")
-      shift 2
-      ;;
-    --prepull-image)
-      PREPULL_IMAGES+=("${2:-}")
-      shift 2
-      ;;
-    --dry-run)
-      DRY_RUN="1"
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "Unknown option: $1" >&2
-      usage >&2
-      exit 1
-      ;;
+    --base-image)              BASE_IMAGE="${2:-}"; shift 2 ;;
+    --output-image)            OUTPUT_IMAGE="${2:-}"; shift 2 ;;
+    --host-role)               HOST_ROLE="${2:-}"; shift 2 ;;
+    --docker-mtu)              DOCKER_MTU="${2:-}"; shift 2 ;;
+    --private-registry-mirror) PRIVATE_REGISTRY_MIRROR="${2:-}"; shift 2 ;;
+    --preloaded-image-tar)     PRELOADED_TARS+=("${2:-}"); shift 2 ;;
+    --prepull-image)           PREPULL_IMAGES+=("${2:-}"); shift 2 ;;
+    --dry-run)                 DRY_RUN="1"; shift ;;
+    -h|--help)                 usage; exit 0 ;;
+    *)                         echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
 
-if [ -z "$BASE_IMAGE" ] || [ -z "$OUTPUT_IMAGE" ]; then
-  echo "Error: --base-image and --output-image are required." >&2
-  usage >&2
-  exit 1
-fi
-
-if [ "$HOST_ROLE" != "warm" ] && [ "$HOST_ROLE" != "shared_single" ]; then
-  echo "Error: --host-role must be 'warm' or 'shared_single'." >&2
-  exit 1
-fi
-
+[ -n "$BASE_IMAGE" ] && [ -n "$OUTPUT_IMAGE" ] || { echo "Error: --base-image and --output-image are required." >&2; usage >&2; exit 1; }
+[ "$HOST_ROLE" = "warm" ] || [ "$HOST_ROLE" = "shared_single" ] || { echo "Error: --host-role must be 'warm' or 'shared_single'." >&2; exit 1; }
 if ! [[ "$DOCKER_MTU" =~ ^[0-9]+$ ]] || [ "$DOCKER_MTU" -lt 1280 ] || [ "$DOCKER_MTU" -gt 9000 ]; then
   echo "Error: --docker-mtu must be an integer between 1280 and 9000." >&2
   exit 1
