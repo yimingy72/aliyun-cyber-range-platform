@@ -11,37 +11,28 @@ type HostRequest = {
   exactResources?: boolean;
 };
 
-type InstanceTypeMetadata = {
-  instanceTypeId: string;
-  architecture: string;
-  cpu: number;
-  memoryGiB: number;
-  eniQuantity: number;
-};
-
-type AttemptedZone = {
-  zoneId: string;
-  canCreateAllHosts: boolean;
-  estimatedTotalPrice: number | null;
-  reason?: string;
-};
-
-type ZoneEvaluation = AttemptedZone & {
-  hostInstanceTypes: Record<string, string>;
-};
+type InstanceTypeMetadata = { instanceTypeId: string; architecture: string; cpu: number; memoryGiB: number; eniQuantity: number };
+type AttemptedZone = { zoneId: string; canCreateAllHosts: boolean; estimatedTotalPrice: number | null; reason?: string };
+type ZoneEvaluation = AttemptedZone & { hostInstanceTypes: Record<string, string> };
+type MaybeArray<T> = T | T[];
+type AliyunAccount = { accessKeyId: string; accessKeySecret: string };
 
 const ALICLOUD_PAGE_SIZE = 100;
 const PRICE_READ_CONCURRENCY = 3;
 const DEFAULT_FALLBACK_ZONE_EVALUATION_CONCURRENCY = 3;
 
-function readFallbackZoneConcurrency(explicit?: number) {
-  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) {
-    return Math.min(explicit, 8);
-  }
+const requiredNetworkInterfaceCount = (host: HostRequest) => Math.max(1, host.networkInterfaceCount ?? 1);
+const requiresMultiNicInstanceType = (host: HostRequest) => requiredNetworkInterfaceCount(host) > 2;
+const normalizeArray = <T>(value: MaybeArray<T> | null | undefined): T[] => (!value ? [] : Array.isArray(value) ? value : [value]);
+const toNumber = (value: number | string | undefined) => {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+function readFallbackZoneConcurrency(explicit?: number): number {
+  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) return Math.min(explicit, 8);
   const configured = Number(process.env.ALIYUN_ZONE_EVALUATION_CONCURRENCY);
-  if (Number.isSafeInteger(configured) && configured >= 1) {
-    return Math.min(configured, 8);
-  }
+  if (Number.isSafeInteger(configured) && configured >= 1) return Math.min(configured, 8);
   return process.env.NODE_ENV === 'test' ? 1 : DEFAULT_FALLBACK_ZONE_EVALUATION_CONCURRENCY;
 }
 
@@ -50,22 +41,15 @@ export async function selectZoneAndHostInstanceTypes(input: {
   defaultZoneId: string;
   systemDiskCategory?: string;
   hostRequests: HostRequest[];
-  account: { accessKeyId: string; accessKeySecret: string };
+  account: AliyunAccount;
   fallbackZoneConcurrency?: number;
-}): Promise<{
-  selectedZoneId: string;
-  hostInstanceTypes: Record<string, string>;
-  attemptedZones: AttemptedZone[];
-}> {
+}): Promise<{ selectedZoneId: string; hostInstanceTypes: Record<string, string>; attemptedZones: AttemptedZone[] }> {
   const priceRequests = new Map<string, Promise<number | null>>();
   let activePriceReads = 0;
   const priceWaiters: Array<() => void> = [];
   const runPriceSlot = async <T>(work: () => Promise<T>): Promise<T> => {
-    if (activePriceReads >= PRICE_READ_CONCURRENCY) {
-      await new Promise<void>((resolve) => priceWaiters.push(resolve));
-    } else {
-      activePriceReads += 1;
-    }
+    if (activePriceReads >= PRICE_READ_CONCURRENCY) await new Promise<void>((resolve) => priceWaiters.push(resolve));
+    else activePriceReads += 1;
     try {
       return await work();
     } finally {
@@ -83,23 +67,19 @@ export async function selectZoneAndHostInstanceTypes(input: {
     }
     return request;
   };
-  // Instance type catalog and default-zone stock are independent; fetch both concurrently.
+
   const [instanceTypes, defaultZoneSaleableIds] = await Promise.all([
     describeInstanceTypes(input),
     describeAvailableInstanceTypeIds({ ...input, zoneId: input.defaultZoneId }),
   ]);
   const x86InstanceTypesById = new Map(
-    instanceTypes
-      .filter((item) => isX86Architecture(item.architecture))
-      .map((item) => [item.instanceTypeId, item]),
+    instanceTypes.filter((item) => item.architecture.toUpperCase().includes('X86')).map((item) => [item.instanceTypeId, item]),
   );
-  const defaultZoneRequiresPricing = input.hostRequests.some(host => requiresMultiNicInstanceType(host) || host.exactResources);
-
   const defaultZoneEvaluation = await evaluateZone({
     ...input,
     zoneId: input.defaultZoneId,
     x86InstanceTypesById,
-    includePrice: defaultZoneRequiresPricing,
+    includePrice: input.hostRequests.some((host) => requiresMultiNicInstanceType(host) || host.exactResources),
     readPrice,
     preloadedSaleableInstanceTypeIds: defaultZoneSaleableIds,
   });
@@ -112,39 +92,19 @@ export async function selectZoneAndHostInstanceTypes(input: {
     };
   }
 
-  const discoveredZoneIds = await describeZones(input);
-  const fallbackZoneIds = discoveredZoneIds.filter((zoneId) => zoneId !== input.defaultZoneId);
+  const fallbackZoneIds = (await describeZones(input)).filter((zoneId) => zoneId !== input.defaultZoneId);
   const fallbackEvaluations = await runWithBoundedConcurrency(
     fallbackZoneIds,
     readFallbackZoneConcurrency(input.fallbackZoneConcurrency),
-    (zoneId) =>
-      evaluateZone({
-        ...input,
-        zoneId,
-        x86InstanceTypesById,
-        includePrice: true,
-        readPrice,
-      }),
+    (zoneId) => evaluateZone({ ...input, zoneId, x86InstanceTypesById, includePrice: true, readPrice }),
   );
-  const attemptedZones: AttemptedZone[] = [
-    toAttemptedZone(defaultZoneEvaluation),
-    ...fallbackEvaluations.map(toAttemptedZone),
-  ];
-
+  const attemptedZones = [toAttemptedZone(defaultZoneEvaluation), ...fallbackEvaluations.map(toAttemptedZone)];
   const selectedZone = [...fallbackEvaluations].sort(compareZoneEvaluations).find((zone) => zone.canCreateAllHosts);
   if (!selectedZone) {
-    throw new Error(
-      `No feasible ECS zone found in region ${input.regionId}. Attempted zones: ${attemptedZones
-        .map((zone) => `${zone.zoneId}${zone.reason ? ` (${zone.reason})` : ''}`)
-        .join(', ')}`,
-    );
+    const summary = attemptedZones.map((z) => `${z.zoneId}${z.reason ? ` (${z.reason})` : ''}`).join(', ');
+    throw new Error(`No feasible ECS zone found in region ${input.regionId}. Attempted zones: ${summary}`);
   }
-
-  return {
-    selectedZoneId: selectedZone.zoneId,
-    hostInstanceTypes: selectedZone.hostInstanceTypes,
-    attemptedZones,
-  };
+  return { selectedZoneId: selectedZone.zoneId, hostInstanceTypes: selectedZone.hostInstanceTypes, attemptedZones };
 }
 
 async function evaluateZone(input: {
@@ -152,101 +112,61 @@ async function evaluateZone(input: {
   zoneId: string;
   systemDiskCategory?: string;
   hostRequests: HostRequest[];
-  account: { accessKeyId: string; accessKeySecret: string };
+  account: AliyunAccount;
   x86InstanceTypesById: Map<string, InstanceTypeMetadata>;
   includePrice: boolean;
   readPrice: (zoneId: string, instanceTypeId: string) => Promise<number | null>;
   preloadedSaleableInstanceTypeIds?: string[];
 }): Promise<ZoneEvaluation> {
-  const saleableInstanceTypeIds = new Set(
-    input.preloadedSaleableInstanceTypeIds ?? (await describeAvailableInstanceTypeIds(input)),
-  );
-  if (saleableInstanceTypeIds.size === 0) {
-    return {
-      zoneId: input.zoneId,
-      canCreateAllHosts: false,
-      estimatedTotalPrice: null,
-      reason: 'No saleable X86 on-demand instance types',
-      hostInstanceTypes: {},
-    };
-  }
+  const fail = (reason: string): ZoneEvaluation => ({ zoneId: input.zoneId, canCreateAllHosts: false, estimatedTotalPrice: null, reason, hostInstanceTypes: {} });
+  const saleableInstanceTypeIds = new Set(input.preloadedSaleableInstanceTypeIds ?? (await describeAvailableInstanceTypeIds(input)));
+  if (saleableInstanceTypeIds.size === 0) return fail('No saleable X86 on-demand instance types');
 
   const hostInstanceTypes: Record<string, string> = {};
   let estimatedTotalPrice = 0;
   let hasMissingPrice = false;
 
   for (const host of input.hostRequests) {
-    const candidateInstanceTypes = resolveSaleableHostInstanceTypeCandidates({
-      host,
-      saleableInstanceTypeIds,
-      x86InstanceTypesById: input.x86InstanceTypesById,
-    });
-
-    if (candidateInstanceTypes.length === 0) {
-      return {
-        zoneId: input.zoneId,
-        canCreateAllHosts: false,
-        estimatedTotalPrice: null,
-        reason: host.exactResources
+    const candidates = resolveSaleableHostInstanceTypeCandidates({ host, saleableInstanceTypeIds, x86InstanceTypesById: input.x86InstanceTypesById });
+    if (!candidates.length) {
+      return fail(
+        host.exactResources
           ? `Host ${host.hostKey} has no exact saleable X86 on-demand match for ${host.cpu} vCPU / ${host.memoryGiB} GiB and ${requiredNetworkInterfaceCount(host)} network interfaces`
           : requiresMultiNicInstanceType(host)
-          ? `Host ${host.hostKey} has no saleable X86 on-demand candidate with ${requiredNetworkInterfaceCount(host)} network interfaces`
-          : `Host ${host.hostKey} has no saleable X86 on-demand candidate`,
-        hostInstanceTypes: {},
-      };
+            ? `Host ${host.hostKey} has no saleable X86 on-demand candidate with ${requiredNetworkInterfaceCount(host)} network interfaces`
+            : `Host ${host.hostKey} has no saleable X86 on-demand candidate`,
+      );
     }
 
-    const needsFallbackPricing = host.preferredInstanceTypes.length > 0
-      && !candidateInstanceTypes.some(type => host.preferredInstanceTypes.includes(type));
+    const needsFallbackPricing = host.preferredInstanceTypes.length > 0 && !candidates.some((type) => host.preferredInstanceTypes.includes(type));
     if (!input.includePrice && !needsFallbackPricing) {
-      hostInstanceTypes[host.hostKey] = candidateInstanceTypes[0]!;
+      hostInstanceTypes[host.hostKey] = candidates[0]!;
       continue;
+    }
+
+    const prices: Array<number | null> = [];
+    for (let offset = 0; offset < candidates.length; offset += PRICE_READ_CONCURRENCY) {
+      prices.push(...(await Promise.all(candidates.slice(offset, offset + PRICE_READ_CONCURRENCY).map((id) => input.readPrice(input.zoneId, id)))));
     }
 
     let selectedInstanceType: string | null = null;
     let selectedPrice: number | null = null;
-
-    const prices: Array<number | null> = [];
-    for (let offset = 0; offset < candidateInstanceTypes.length; offset += PRICE_READ_CONCURRENCY) {
-      prices.push(...await Promise.all(candidateInstanceTypes.slice(offset, offset + PRICE_READ_CONCURRENCY)
-        .map((instanceTypeId) => input.readPrice(input.zoneId, instanceTypeId))));
-    }
-
-    for (const [index, instanceTypeId] of candidateInstanceTypes.entries()) {
+    for (const [index, instanceTypeId] of candidates.entries()) {
       const price = prices[index]!;
-
-      if (price === null) {
-        continue;
-      }
-
-      if (selectedPrice === null || price < selectedPrice) {
+      if (price !== null && (selectedPrice === null || price < selectedPrice)) {
         selectedInstanceType = instanceTypeId;
         selectedPrice = price;
       }
     }
 
     if (!selectedInstanceType) {
-      if (requiresMultiNicInstanceType(host)) {
-        return {
-          zoneId: input.zoneId,
-          canCreateAllHosts: false,
-          estimatedTotalPrice: null,
-          reason: `Host ${host.hostKey} has no priceable candidate compatible with the selected system disk`,
-          hostInstanceTypes: {},
-        };
-      }
-
-      selectedInstanceType = candidateInstanceTypes[0]!;
+      if (requiresMultiNicInstanceType(host)) return fail(`Host ${host.hostKey} has no priceable candidate compatible with the selected system disk`);
+      selectedInstanceType = candidates[0]!;
       hasMissingPrice = true;
     }
-
     hostInstanceTypes[host.hostKey] = selectedInstanceType;
-    if (selectedPrice === null) {
-      hasMissingPrice = true;
-      continue;
-    }
-
-    estimatedTotalPrice += selectedPrice;
+    if (selectedPrice === null) hasMissingPrice = true;
+    else estimatedTotalPrice += selectedPrice;
   }
 
   return {
@@ -258,301 +178,130 @@ async function evaluateZone(input: {
   };
 }
 
-function requiredNetworkInterfaceCount(host: HostRequest) {
-  return Math.max(1, host.networkInterfaceCount ?? 1);
-}
-
-function requiresMultiNicInstanceType(host: HostRequest) {
-  return requiredNetworkInterfaceCount(host) > 2;
-}
-
 function resolveSaleableHostInstanceTypeCandidates(input: {
   host: HostRequest;
   saleableInstanceTypeIds: Set<string>;
   x86InstanceTypesById: Map<string, InstanceTypeMetadata>;
-}) {
-  const preferredInstanceTypeIds = new Set(
-    input.host.preferredInstanceTypes.map((item) => item.trim()).filter(Boolean),
-  );
+}): string[] {
+  const { host, saleableInstanceTypeIds, x86InstanceTypesById } = input;
+  const preferredIds = new Set(host.preferredInstanceTypes.map((item) => item.trim()).filter(Boolean));
 
-  if (!input.host.exactResources && requiresMultiNicInstanceType(input.host)) {
-    const minimumCpu = input.host.cpu ?? 0;
-    const minimumMemoryGiB = input.host.memoryGiB ?? 0;
-    const minimumEniQuantity = requiredNetworkInterfaceCount(input.host);
-
-    return [...input.x86InstanceTypesById.values()]
-      .filter((instanceType) => input.saleableInstanceTypeIds.has(instanceType.instanceTypeId))
-      .filter(
-        (instanceType) =>
-          !input.host.strictPreferredInstanceTypes || preferredInstanceTypeIds.has(instanceType.instanceTypeId),
+  if (!host.exactResources && requiresMultiNicInstanceType(host)) {
+    const minCpu = host.cpu ?? 0;
+    const minMemoryGiB = host.memoryGiB ?? 0;
+    const minEni = requiredNetworkInterfaceCount(host);
+    return [...x86InstanceTypesById.values()]
+      .filter((t) =>
+        saleableInstanceTypeIds.has(t.instanceTypeId) &&
+        (!host.strictPreferredInstanceTypes || preferredIds.has(t.instanceTypeId)) &&
+        t.eniQuantity >= minEni && t.cpu >= minCpu && t.memoryGiB >= minMemoryGiB,
       )
-      .filter((instanceType) => instanceType.eniQuantity >= minimumEniQuantity)
-      .filter((instanceType) => instanceType.cpu >= minimumCpu && instanceType.memoryGiB >= minimumMemoryGiB)
-      .sort(
-        (left, right) =>
-          left.cpu - right.cpu ||
-          left.memoryGiB - right.memoryGiB ||
-          left.eniQuantity - right.eniQuantity ||
-          left.instanceTypeId.localeCompare(right.instanceTypeId),
-      )
-      .map((instanceType) => instanceType.instanceTypeId);
+      .sort((a, b) => a.cpu - b.cpu || a.memoryGiB - b.memoryGiB || a.eniQuantity - b.eniQuantity || a.instanceTypeId.localeCompare(b.instanceTypeId))
+      .map((t) => t.instanceTypeId);
   }
 
-  if (!input.host.exactResources) {
-    const preferred = [...preferredInstanceTypeIds].filter(
-      instanceTypeId => input.saleableInstanceTypeIds.has(instanceTypeId) && input.x86InstanceTypesById.has(instanceTypeId),
-    );
-    if (preferred.length || input.host.strictPreferredInstanceTypes) return preferred;
+  if (!host.exactResources) {
+    const preferred = [...preferredIds].filter((id) => saleableInstanceTypeIds.has(id) && x86InstanceTypesById.has(id));
+    if (preferred.length || host.strictPreferredInstanceTypes) return preferred;
   }
 
-  const { cpu, memoryGiB } = input.host;
-  if (typeof cpu !== 'number' || !Number.isSafeInteger(cpu) || cpu <= 0 ||
-    typeof memoryGiB !== 'number' || !Number.isSafeInteger(memoryGiB) || memoryGiB <= 0) return [];
-  return [...input.x86InstanceTypesById.values()]
-    .filter(type => input.saleableInstanceTypeIds.has(type.instanceTypeId)
-      && type.cpu === cpu && type.memoryGiB === memoryGiB && type.eniQuantity >= requiredNetworkInterfaceCount(input.host)
-      && (!input.host.strictPreferredInstanceTypes || preferredInstanceTypeIds.has(type.instanceTypeId)))
-    .sort((left, right) => left.instanceTypeId.localeCompare(right.instanceTypeId))
-    .map(type => type.instanceTypeId);
+  const { cpu, memoryGiB } = host;
+  if (typeof cpu !== 'number' || !Number.isSafeInteger(cpu) || cpu <= 0 || typeof memoryGiB !== 'number' || !Number.isSafeInteger(memoryGiB) || memoryGiB <= 0) {
+    return [];
+  }
+  return [...x86InstanceTypesById.values()]
+    .filter((t) =>
+      saleableInstanceTypeIds.has(t.instanceTypeId) &&
+      t.cpu === cpu && t.memoryGiB === memoryGiB && t.eniQuantity >= requiredNetworkInterfaceCount(host) &&
+      (!host.strictPreferredInstanceTypes || preferredIds.has(t.instanceTypeId)),
+    )
+    .sort((a, b) => a.instanceTypeId.localeCompare(b.instanceTypeId))
+    .map((t) => t.instanceTypeId);
 }
 
 async function describeAvailableInstanceTypeIds(input: {
-  regionId: string;
-  zoneId: string;
-  systemDiskCategory?: string;
-  account: { accessKeyId: string; accessKeySecret: string };
-}) {
+  regionId: string; zoneId: string; systemDiskCategory?: string; account: AliyunAccount;
+}): Promise<string[]> {
+  type SupportedResource = { Status?: string; Value?: string };
+  type AvailableResource = { Type?: string; SupportedResources?: { SupportedResource?: MaybeArray<SupportedResource> } };
+  type AvailableZone = { AvailableResources?: { AvailableResource?: MaybeArray<AvailableResource> } };
   const payload = await readAliyunCapacity({
-    accessKeyId: input.account.accessKeyId,
-    accessKeySecret: input.account.accessKeySecret,
-    regionId: input.regionId,
-    action: 'DescribeAvailableResource',
+    accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
+    regionId: input.regionId, action: 'DescribeAvailableResource',
     parameters: {
-      ZoneId: input.zoneId,
-      DestinationResource: 'InstanceType',
-      ResourceType: 'instance',
-      InstanceChargeType: 'PostPaid',
-      IoOptimized: 'optimized',
-      NetworkCategory: 'vpc',
+      ZoneId: input.zoneId, DestinationResource: 'InstanceType', ResourceType: 'instance',
+      InstanceChargeType: 'PostPaid', IoOptimized: 'optimized', NetworkCategory: 'vpc',
       ...(input.systemDiskCategory ? { SystemDiskCategory: input.systemDiskCategory } : {}),
     },
   });
-
-  const availableZones = normalizeArray(
-    (payload as {
-      AvailableZones?: {
-        AvailableZone?:
-          | {
-              AvailableResources?: {
-                AvailableResource?:
-                  | {
-                      Type?: string;
-                      SupportedResources?: {
-                        SupportedResource?:
-                          | {
-                              Status?: string;
-                              Value?: string;
-                            }
-                          | Array<{
-                              Status?: string;
-                              Value?: string;
-                            }>;
-                      };
-                    }
-                  | Array<{
-                      Type?: string;
-                      SupportedResources?: {
-                        SupportedResource?:
-                          | {
-                              Status?: string;
-                              Value?: string;
-                            }
-                          | Array<{
-                              Status?: string;
-                              Value?: string;
-                            }>;
-                      };
-                    }>;
-              };
-            }
-          | Array<{
-              AvailableResources?: {
-                AvailableResource?:
-                  | {
-                      Type?: string;
-                      SupportedResources?: {
-                        SupportedResource?:
-                          | {
-                              Status?: string;
-                              Value?: string;
-                            }
-                          | Array<{
-                              Status?: string;
-                              Value?: string;
-                            }>;
-                      };
-                    }
-                  | Array<{
-                      Type?: string;
-                      SupportedResources?: {
-                        SupportedResource?:
-                          | {
-                              Status?: string;
-                              Value?: string;
-                            }
-                          | Array<{
-                              Status?: string;
-                              Value?: string;
-                            }>;
-                      };
-                    }>;
-              };
-            }>;
-      };
-    })?.AvailableZones?.AvailableZone,
-  );
-
+  const zones = normalizeArray((payload as { AvailableZones?: { AvailableZone?: MaybeArray<AvailableZone> } })?.AvailableZones?.AvailableZone);
   return [
     ...new Set(
-      availableZones.flatMap((zone) =>
+      zones.flatMap((zone) =>
         normalizeArray(zone.AvailableResources?.AvailableResource)
-          .filter((resource) => resource.Type === 'InstanceType')
-          .flatMap((resource) => normalizeArray(resource.SupportedResources?.SupportedResource))
-          .filter((resource) => resource.Status === 'Available' && typeof resource.Value === 'string')
-          .map((resource) => resource.Value!.trim())
+          .filter((r) => r.Type === 'InstanceType')
+          .flatMap((r) => normalizeArray(r.SupportedResources?.SupportedResource))
+          .filter((r) => r.Status === 'Available' && typeof r.Value === 'string')
+          .map((r) => r.Value!.trim())
           .filter(Boolean),
       ),
     ),
   ];
 }
 
-async function describeZones(input: {
-  regionId: string;
-  account: { accessKeyId: string; accessKeySecret: string };
-}) {
+async function describeZones(input: { regionId: string; account: AliyunAccount }): Promise<string[]> {
+  type ZoneItem = { ZoneId?: string; Status?: string; AvailableResourceCreation?: string };
   const payload = await readAliyunCapacity({
-    accessKeyId: input.account.accessKeyId,
-    accessKeySecret: input.account.accessKeySecret,
-    regionId: input.regionId,
-    action: 'DescribeZones',
-    parameters: {
-      Verbose: 'true',
-    },
+    accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
+    regionId: input.regionId, action: 'DescribeZones', parameters: { Verbose: 'true' },
   });
-
-  const zones = normalizeArray(
-    (payload as {
-      Zones?: {
-        Zone?:
-          | {
-              ZoneId?: string;
-              Status?: string;
-              AvailableResourceCreation?: string;
-            }
-          | Array<{
-              ZoneId?: string;
-              Status?: string;
-              AvailableResourceCreation?: string;
-            }>;
-      };
-    })?.Zones?.Zone,
-  );
-
-  return zones
-    .filter(
-      (zone) =>
-        typeof zone.ZoneId === 'string' &&
-        zone.ZoneId.trim().length > 0 &&
-        (zone.Status ?? 'Available') === 'Available' &&
-        (zone.AvailableResourceCreation ?? 'Supported') !== 'Unsupported',
-    )
-    .map((zone) => zone.ZoneId!.trim());
+  return normalizeArray((payload as { Zones?: { Zone?: MaybeArray<ZoneItem> } })?.Zones?.Zone)
+    .filter((z) => typeof z.ZoneId === 'string' && z.ZoneId.trim().length > 0 && (z.Status ?? 'Available') === 'Available' && (z.AvailableResourceCreation ?? 'Supported') !== 'Unsupported')
+    .map((z) => z.ZoneId!.trim());
 }
 
-async function describeInstanceTypes(input: {
-  regionId: string;
-  account: { accessKeyId: string; accessKeySecret: string };
-}) {
-  const instanceTypes = await readAllAliyunInstanceTypes({
-    accessKeyId: input.account.accessKeyId,
-    accessKeySecret: input.account.accessKeySecret,
-    regionId: input.regionId,
-    pageSize: ALICLOUD_PAGE_SIZE,
+async function describeInstanceTypes(input: { regionId: string; account: AliyunAccount }): Promise<InstanceTypeMetadata[]> {
+  const items = await readAllAliyunInstanceTypes({
+    accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
+    regionId: input.regionId, pageSize: ALICLOUD_PAGE_SIZE,
   });
-
-  return instanceTypes
-    .map((item) => {
-      const instanceTypeId = item.InstanceTypeId?.trim();
-      if (!instanceTypeId) {
-        return null;
-      }
-
-      return {
-        instanceTypeId,
-        architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '',
-        cpu: toNumber(item.CpuCoreCount),
-        memoryGiB: toNumber(item.MemorySize),
-        eniQuantity: toNumber(item.EniQuantity),
-      };
-    })
-    .filter((item): item is InstanceTypeMetadata => item !== null);
+  return items.flatMap((item) => {
+    const instanceTypeId = item.InstanceTypeId?.trim();
+    return instanceTypeId
+      ? [{ instanceTypeId, architecture: item.CpuArchitecture?.trim().toUpperCase() ?? '', cpu: toNumber(item.CpuCoreCount), memoryGiB: toNumber(item.MemorySize), eniQuantity: toNumber(item.EniQuantity) }]
+      : [];
+  });
 }
 
 async function describeInstanceTypePrice(input: {
-  regionId: string;
-  zoneId: string;
-  instanceTypeId: string;
-  systemDiskCategory?: string;
-  account: { accessKeyId: string; accessKeySecret: string };
-}) {
+  regionId: string; zoneId: string; instanceTypeId: string; systemDiskCategory?: string; account: AliyunAccount;
+}): Promise<number | null> {
   let payload: unknown;
-
   try {
     payload = await readAliyunCapacity({
-      accessKeyId: input.account.accessKeyId,
-      accessKeySecret: input.account.accessKeySecret,
-      regionId: input.regionId,
-      action: 'DescribePrice',
+      accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret,
+      regionId: input.regionId, action: 'DescribePrice',
       parameters: {
-        ZoneId: input.zoneId,
-        ResourceType: 'instance',
-        InstanceType: input.instanceTypeId,
-        InstanceChargeType: 'PostPaid',
-        PriceUnit: 'Hour',
+        ZoneId: input.zoneId, ResourceType: 'instance', InstanceType: input.instanceTypeId,
+        InstanceChargeType: 'PostPaid', PriceUnit: 'Hour',
         ...(input.systemDiskCategory ? { SystemDiskCategory: input.systemDiskCategory } : {}),
       },
     });
   } catch {
     return null;
   }
-
-  const priceRecord = (payload as {
-    PriceInfo?: {
-      Price?: {
-        TradePrice?: number | string;
-        OriginalPrice?: number | string;
-      };
-    };
-  })?.PriceInfo?.Price;
-
-  const tradePrice = toNumber(priceRecord?.TradePrice);
-  if (tradePrice > 0) {
-    return tradePrice;
-  }
-
-  const originalPrice = toNumber(priceRecord?.OriginalPrice);
-  return originalPrice > 0 ? originalPrice : null;
+  const price = (payload as { PriceInfo?: { Price?: { TradePrice?: number | string; OriginalPrice?: number | string } } })?.PriceInfo?.Price;
+  const trade = toNumber(price?.TradePrice);
+  if (trade > 0) return trade;
+  const original = toNumber(price?.OriginalPrice);
+  return original > 0 ? original : null;
 }
 
 function compareZoneEvaluations(left: ZoneEvaluation, right: ZoneEvaluation) {
-  if (left.canCreateAllHosts !== right.canCreateAllHosts) {
-    return left.canCreateAllHosts ? -1 : 1;
-  }
-
+  if (left.canCreateAllHosts !== right.canCreateAllHosts) return left.canCreateAllHosts ? -1 : 1;
   if (left.canCreateAllHosts && right.canCreateAllHosts) {
     return (left.estimatedTotalPrice ?? Number.POSITIVE_INFINITY) - (right.estimatedTotalPrice ?? Number.POSITIVE_INFINITY);
   }
-
   return left.zoneId.localeCompare(right.zoneId);
 }
 
@@ -563,31 +312,4 @@ function toAttemptedZone(zone: ZoneEvaluation): AttemptedZone {
     estimatedTotalPrice: zone.estimatedTotalPrice,
     ...(zone.reason ? { reason: zone.reason } : {}),
   };
-}
-
-
-
-function isX86Architecture(value: string) {
-  return value.toUpperCase().includes('X86');
-}
-
-function toNumber(value: number | string | undefined) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
-  return 0;
-}
-
-function normalizeArray<T>(value: T | T[] | null | undefined) {
-  if (!value) {
-    return [] as T[];
-  }
-
-  return Array.isArray(value) ? value : [value];
 }

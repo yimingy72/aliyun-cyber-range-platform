@@ -1,253 +1,113 @@
+import { applyDecorators } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { isHostDnsDomain, isHostDnsIpv4 } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   ArrayUnique,
-  IsDefined,
   IsArray,
   IsBoolean,
+  IsDefined,
   IsInt,
   IsNotEmpty,
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
-  Matches,
   Min,
   ValidateBy,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
+const ReqStr = () => applyDecorators(IsString(), IsNotEmpty());
+const ReqObj = () => applyDecorators(IsDefined(), IsObject());
+const OptObj = () => applyDecorators(IsOptional(), IsObject());
+
 class RangeTemplateHostDnsDto {
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(4)
-  @ArrayUnique()
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(4) @ArrayUnique()
   @ValidateBy({ name: 'isHostDnsIpv4', validator: { validate: isHostDnsIpv4, defaultMessage: () => 'each DNS server must be a usable IPv4 address' } }, { each: true })
   servers!: string[];
 
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(16)
-  @ArrayUnique()
-  @IsString({ each: true })
-  @IsNotEmpty({ each: true })
-  @MaxLength(128, { each: true })
-  @Matches(/^[^\x00-\x1f\x7f]+$/, { each: true })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(16) @ArrayUnique()
+  @IsString({ each: true }) @IsNotEmpty({ each: true }) @MaxLength(128, { each: true }) @Matches(/^[^\x00-\x1f\x7f]+$/, { each: true })
   nicIds!: string[];
 
-  @ValidateIf((_object, value) => value !== undefined)
-  @IsDefined()
+  @ValidateIf((_object, value) => value !== undefined) @IsDefined()
   @ValidateBy({ name: 'isHostDnsDomain', validator: { validate: isHostDnsDomain, defaultMessage: () => 'DNS domain must be a valid ASCII domain name' } })
   domain?: string;
 }
 
 class RangeTemplateNetworkZoneDto {
-  @IsString()
-  @IsNotEmpty()
-  key!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  name!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  purpose!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  cidr!: string;
-
-  @IsOptional()
-  @IsBoolean()
-  isPublicEntry?: boolean;
+  @ReqStr() key!: string;
+  @ReqStr() name!: string;
+  @ReqStr() purpose!: string;
+  @ReqStr() cidr!: string;
+  @IsOptional() @IsBoolean() isPublicEntry?: boolean;
 }
 
 class RangeTemplateHostDto {
-  @IsString()
-  @IsNotEmpty()
-  key!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  name!: string;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  hostName?: string;
-
-  @IsString()
-  @IsNotEmpty()
-  zoneKey!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  role!: string;
-
-  @IsString()
-  @IsNotEmpty()
-  privateIp!: string;
-
-  @IsOptional()
-  @IsBoolean()
-  exposePublic?: boolean;
-
-  @ValidateIf((_object, value) => value !== undefined)
-  @IsDefined()
-  @IsObject()
-  @ValidateNested()
-  @Type(() => RangeTemplateHostDnsDto)
+  @ReqStr() key!: string;
+  @ReqStr() name!: string;
+  @IsOptional() @ReqStr() hostName?: string;
+  @ReqStr() zoneKey!: string;
+  @ReqStr() role!: string;
+  @ReqStr() privateIp!: string;
+  @IsOptional() @IsBoolean() exposePublic?: boolean;
+  @ValidateIf((_object, value) => value !== undefined) @IsDefined() @IsObject() @ValidateNested() @Type(() => RangeTemplateHostDnsDto)
   dns?: RangeTemplateHostDnsDto;
 }
 
 class RangeTemplateEntryProtocolDto {
-  @IsString()
-  @IsNotEmpty()
-  protocol!: string;
-
-  @IsInt()
-  @Min(1)
-  @Max(65535)
-  port!: number;
+  @ReqStr() protocol!: string;
+  @IsInt() @Min(1) @Max(65535) port!: number;
 }
 
 class RangeTemplatePublicEntryDto {
-  @IsString()
-  @IsNotEmpty()
-  hostKey!: string;
-
-  @IsArray()
-  @ArrayMinSize(1)
-  @ValidateNested({ each: true })
-  @Type(() => RangeTemplateEntryProtocolDto)
+  @ReqStr() hostKey!: string;
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => RangeTemplateEntryProtocolDto)
   protocols!: RangeTemplateEntryProtocolDto[];
 }
 
 class RangeTemplateTopologySpecDto {
-  @IsString()
-  @IsNotEmpty()
-  vpcCidr!: string;
-
-  @IsDefined()
-  @IsArray()
-  @ArrayMinSize(1)
-  @ValidateNested({ each: true })
-  @Type(() => RangeTemplateNetworkZoneDto)
+  @ReqStr() vpcCidr!: string;
+  @IsDefined() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => RangeTemplateNetworkZoneDto)
   networkZones!: RangeTemplateNetworkZoneDto[];
-
-  @IsDefined()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => RangeTemplateHostDto)
+  @IsDefined() @IsArray() @ValidateNested({ each: true }) @Type(() => RangeTemplateHostDto)
   hosts!: RangeTemplateHostDto[];
-
-  @IsOptional()
-  @IsArray()
-  containers?: Record<string, unknown>[];
-
-  @IsDefined()
-  @ValidateNested()
-  @Type(() => RangeTemplatePublicEntryDto)
-  publicEntry!: RangeTemplatePublicEntryDto;
-
-  @IsOptional()
-  @IsObject()
-  executionPolicies?: Record<string, unknown>;
+  @IsOptional() @IsArray() containers?: Record<string, unknown>[];
+  @IsDefined() @ValidateNested() @Type(() => RangeTemplatePublicEntryDto) publicEntry!: RangeTemplatePublicEntryDto;
+  @OptObj() executionPolicies?: Record<string, unknown>;
 }
 
-export class CreateRangeTemplateDto {
-  @IsString()
-  @IsNotEmpty()
-  name!: string;
+class RangeTemplateTopologyPayloadDto {
+  @IsDefined() @ValidateNested() @Type(() => RangeTemplateTopologySpecDto) topologySpec!: RangeTemplateTopologySpecDto;
+  @ReqObj() topologyGraph!: Record<string, unknown>;
+  @ReqObj() scenarioTemplateSpec!: Record<string, unknown>;
+  @ReqObj() compiledProvisionSpec!: Record<string, unknown>;
+  @ReqObj() compiledSpec!: Record<string, unknown>;
+}
 
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @IsDefined()
-  @ValidateNested()
-  @Type(() => RangeTemplateTopologySpecDto)
-  topologySpec!: RangeTemplateTopologySpecDto;
-
-  @IsDefined()
-  @IsObject()
-  topologyGraph!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  scenarioTemplateSpec!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  compiledProvisionSpec!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  compiledSpec!: Record<string, unknown>;
-
-  @IsOptional()
-  @IsObject()
-  variableSchema?: Record<string, unknown>;
-
-  @IsOptional()
-  @IsObject()
-  outputSchema?: Record<string, unknown>;
-
-  @IsOptional()
-  @IsObject()
-  defaultNetworkPolicy?: Record<string, unknown>;
+export class CreateRangeTemplateDto extends RangeTemplateTopologyPayloadDto {
+  @ReqStr() name!: string;
+  @IsOptional() @IsString() description?: string;
+  @OptObj() variableSchema?: Record<string, unknown>;
+  @OptObj() outputSchema?: Record<string, unknown>;
+  @OptObj() defaultNetworkPolicy?: Record<string, unknown>;
 }
 
 export class UpdateRangeTemplateDto {
-  @IsInt()
-  @Min(1)
-  expectedRevision!: number;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  name?: string;
-
-  @IsOptional()
-  @IsString()
-  description?: string;
-
+  @IsInt() @Min(1) expectedRevision!: number;
+  @IsOptional() @ReqStr() name?: string;
+  @IsOptional() @IsString() description?: string;
 }
 
-export class SaveRangeTemplateTopologyDto {
-  @IsInt()
-  @Min(1)
-  expectedRevision!: number;
-
-  @IsDefined()
-  @ValidateNested()
-  @Type(() => RangeTemplateTopologySpecDto)
-  topologySpec!: RangeTemplateTopologySpecDto;
-
-  @IsDefined()
-  @IsObject()
-  topologyGraph!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  scenarioTemplateSpec!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  compiledProvisionSpec!: Record<string, unknown>;
-
-  @IsDefined()
-  @IsObject()
-  compiledSpec!: Record<string, unknown>;
+export class SaveRangeTemplateTopologyDto extends RangeTemplateTopologyPayloadDto {
+  @IsInt() @Min(1) expectedRevision!: number;
 }
 
 export class RangeTemplateRevisionDto {
-  @IsInt()
-  @Min(1)
-  expectedRevision!: number;
+  @IsInt() @Min(1) expectedRevision!: number;
 }

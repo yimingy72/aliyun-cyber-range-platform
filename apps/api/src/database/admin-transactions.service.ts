@@ -3,252 +3,36 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 
-import { billingAmountFields } from '../admin/billing-amount';
 import { toAccountScopeKey } from '../admin/image-account-scope';
 import type { InstancePowerControl } from '../admin/instance-power-types';
-import { isProvisionLaunchJob } from '../admin/provision-job-intent';
 import type { RangeDnsVerification } from '../admin/range-dns-types';
 import { rangeDraftSourceDigest } from '../admin/range-draft-change-policy';
 import {
-  ApplyRangeInstanceDraftInput, BillingAnomalyRecord, BillingLedgerResourceRecord, BillingLineItemRecord,
-  BillingSourceJob, CloudImageRemovalReservation, CloudImageRemovalSource, CloudProvider,
-  CloudResourceDriftRecord, CompleteRangeInstanceDraftApplyInput, CreateBillingAnomalyInput,
-  CreateBillingLineItemInput, CreateIdempotentOperationInput, CreateProvisionJobInput,
-  CreateRangeInstanceInput, CreateRangeTemplateFromInstanceInput, CreateRangeTemplateInput,
-  IdempotentOperationRecord, ListBillingAnomaliesFilter, ListBillingLineItemsFilter,
-  ListPlatformImageAssetsFilter, OperationAuditEventRecord, OperationConfirmationRecord,
-  PlatformImageAssetRecord, PlatformImageTagRecord, PlatformUserRecord, ProvisionJobRecord,
+  ApplyRangeInstanceDraftInput, BillingLedgerResourceRecord, CloudImageRemovalReservation,
+  CloudImageRemovalSource, CloudProvider, CompleteRangeInstanceDraftApplyInput,
+  CreateBillingAnomalyInput, CreateBillingLineItemInput, CreateIdempotentOperationInput,
+  CreateProvisionJobInput, CreateRangeInstanceInput, CreateRangeTemplateFromInstanceInput,
+  CreateRangeTemplateInput, IdempotentOperationRecord, ProvisionJobRecord,
   ProvisionJobTopologySnapshot, QueueRangeInstanceJobInput, RangeInstanceDraftRevisionConflictError,
-  RangeInstanceRecord, RangeLaunchReceipt, RangeResourceSummary, RangeTemplateRecord,
-  ReconcileImageSnapshotsInput, RepairBillingLedgerOriginInput, SaveRangeInstanceAsTemplateResult,
-  SaveRangeInstanceDraftInput, SaveRangeTemplateTopologyInput, SingleInstanceBatchProvisionLease,
-  SyncRangeInstanceDraftToTemplateInput, TemplateRevisionConflictError, UpdateProvisionJobInput,
-  UpdateRangeInstanceInput, UpdateRangeTemplateMetadataInput, UpsertImageSnapshotsInput,
+  RangeInstanceRecord, RangeResourceSummary, RangeTemplateRecord, ReconcileImageSnapshotsInput,
+  RepairBillingLedgerOriginInput, SaveRangeInstanceAsTemplateResult, SaveRangeInstanceDraftInput,
+  SaveRangeTemplateTopologyInput, SingleInstanceBatchProvisionLease, SyncRangeInstanceDraftToTemplateInput,
+  TemplateRevisionConflictError, UpdateProvisionJobInput, UpdateRangeInstanceInput,
+  UpdateRangeTemplateMetadataInput, UpsertImageSnapshotsInput,
 } from '../admin/admin-record.types';
-import {
-  getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId,
-  runInSystemCloudWorkspaceScope,
-} from '../auth/cloud-workspace-scope';
+import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { expiredSingleDestroyDecision } from '../provisioning/automatic-destroy-policy';
 import { assertTeachingSourceCanBeRemoved } from '../teaching/published-source-retention';
+import {
+  buildRangeInstanceCreateData, rangeInstanceUpdateData, toIdempotentOperationRecord,
+  workspaceProvider, type PrismaDb,
+} from './admin-transactions-queries';
+import {
+  endOssBillingBindingTx, reopenObservedBillingLedgerTx, repairBillingLedgerOriginTx, replaceBillingDayTx,
+} from './admin-transactions-billing';
 import { PrismaService } from './prisma.service';
 
-export type PrismaDb = PrismaService | Prisma.TransactionClient;
-
-export function workspaceProvider(): CloudProvider {
-  const scope = getCurrentCloudWorkspaceScope();
-  return scope && !('system' in scope) ? scope.provider : 'alibaba_cloud';
-}
-
-export const SCHEDULING_INSTANCE_SELECT = {
-  cloudWorkspaceId: true, cloudProvider: true, id: true, instanceMode: true, singleInstanceBatchId: true,
-  status: true, lastJobId: true, ownerUserId: true, expiresAt: true,
-} as const;
-
-export const PLATFORM_IMAGE_ASSET_TAG_INCLUDE = {
-  tags: { include: { tag: true }, orderBy: { tag: { name: 'asc' as const } } },
-} as const;
-
-type PlatformImageAssetWithTags = Omit<PlatformImageAssetRecord, 'tags'> & { tags: Array<{ tag: PlatformImageTagRecord }> };
-
-export function toPlatformImageAssetRecord(record: PlatformImageAssetWithTags): PlatformImageAssetRecord {
-  const { tags, ...asset } = record;
-  return { ...asset, tags: tags.map((entry) => entry.tag) };
-}
-
-export function toBillingLineItemRecord(record: {
-  id: string; cloudProvider: CloudProvider; cloudAccountUid: string | null; syncBatchId: string;
-  sourceFingerprint: string; billCycle: string; billingDate: Date; productCode: string;
-  productDetail: string | null; billItem: string; cloudResourceId: string;
-  cloudResourceType: BillingLineItemRecord['cloudResourceType']; pretaxAmount: Prisma.Decimal;
-  currency: string; billingScope: BillingLineItemRecord['billingScope']; ownerUserId: string | null;
-  matchedLedgerId: string | null; rawPayload: Prisma.JsonValue; createdAt: Date; updatedAt: Date;
-}): BillingLineItemRecord {
-  return { ...record, ...billingAmountFields(record.pretaxAmount), rawPayload: (record.rawPayload ?? {}) as Record<string, unknown> };
-}
-
-export function toBillingAnomalyRecord(record: {
-  id: string; cloudProvider: CloudProvider; cloudAccountUid: string | null; syncBatchId: string;
-  sourceFingerprint: string; billCycle: string; billingDate: Date; cloudResourceId: string;
-  cloudResourceType: BillingAnomalyRecord['cloudResourceType']; pretaxAmount: Prisma.Decimal;
-  currency: string; reason: string; rawPayload: Prisma.JsonValue; createdAt: Date; updatedAt: Date;
-}): BillingAnomalyRecord {
-  return { ...record, ...billingAmountFields(record.pretaxAmount), rawPayload: (record.rawPayload ?? {}) as Record<string, unknown> };
-}
-
-export function toCloudResourceDriftRecord(record: {
-  id: string; cloudProvider: CloudResourceDriftRecord['cloudProvider']; regionId: string;
-  cloudResourceType: string; cloudResourceId: string; rangeInstanceId: string | null;
-  severity: CloudResourceDriftRecord['severity']; reason: string; tagsSnapshot: Prisma.JsonValue;
-  firstSeenAt: Date; lastSeenAt: Date; resolvedAt: Date | null; createdAt: Date; updatedAt: Date;
-}): CloudResourceDriftRecord {
-  return { ...record, tagsSnapshot: (record.tagsSnapshot ?? {}) as Record<string, unknown> };
-}
-
-export function toOperationJson(value: Record<string, unknown> | null) {
-  return value === null ? Prisma.JsonNull : (value as Prisma.InputJsonValue);
-}
-
-export function toOperationConfirmationRecord(record: Record<string, unknown>): OperationConfirmationRecord {
-  return { ...(record as OperationConfirmationRecord), targetSnapshot: (record.targetSnapshot ?? null) as Record<string, unknown> | null };
-}
-
-export function toIdempotentOperationRecord(record: Record<string, unknown>): IdempotentOperationRecord {
-  return { ...(record as IdempotentOperationRecord), result: (record.result ?? null) as Record<string, unknown> | null };
-}
-
-export function toOperationAuditEventRecord(record: Record<string, unknown>): OperationAuditEventRecord {
-  return { ...(record as OperationAuditEventRecord), sanitizedInput: (record.sanitizedInput ?? null) as Record<string, unknown> | null };
-}
-
-export function withUserVisibility<T>(read: (where: Prisma.PlatformUserWhereInput) => Promise<T>): Promise<T> {
-  const cloudWorkspaceId = getCurrentCloudWorkspaceId();
-  if (!cloudWorkspaceId) return read({});
-  return runInSystemCloudWorkspaceScope(() => read({ OR: [{ cloudWorkspaceId }, { isPlatformManager: true, cloudWorkspaceId: null }] }));
-}
-
-export function findVisiblePlatformUserById(prisma: PrismaDb, id: string): Promise<PlatformUserRecord | null> {
-  return withUserVisibility((where) => prisma.platformUser.findFirst({ where: { ...where, id } })) as Promise<PlatformUserRecord | null>;
-}
-
-export function listVisibleCreatorUsernames(prisma: PrismaDb, ids: string[]): Promise<Pick<PlatformUserRecord, 'id' | 'username'>[]> {
-  if (!ids.length) return Promise.resolve([]);
-  return withUserVisibility((where) => prisma.platformUser.findMany({ where: { ...where, id: { in: ids } }, select: { id: true, username: true } }));
-}
-
-export function buildBillingDateRangeWhere(startAt?: string | Date, endAt?: string | Date) {
-  const start = startAt ? (startAt instanceof Date ? startAt : new Date(startAt)) : null;
-  const end = endAt ? (endAt instanceof Date ? endAt : new Date(endAt)) : null;
-  if (!start && !end) return undefined;
-  return {
-    ...(start ? { gte: start } : {}),
-    ...(end ? { lt: new Date(new Date(end).setUTCDate(new Date(end).getUTCDate() + 1)) } : {}),
-  };
-}
-
-export async function listBillingLineItemsQuery(prisma: PrismaDb, filter: ListBillingLineItemsFilter = {}): Promise<BillingLineItemRecord[]> {
-  const billingDate = buildBillingDateRangeWhere(filter.startAt, filter.endAt);
-  const records = await prisma.billingLineItem.findMany({
-    where: {
-      ...(filter.cloudProvider !== undefined ? { cloudProvider: filter.cloudProvider } : {}),
-      ...(filter.cloudAccountUid !== undefined ? { cloudAccountUid: filter.cloudAccountUid } : {}),
-      ...(billingDate ? { billingDate } : {}),
-      ...(filter.ownerUserId !== undefined ? { ownerUserId: filter.ownerUserId } : {}),
-      ...(filter.billingScope !== undefined ? { billingScope: filter.billingScope } : {}),
-      ...(filter.matchedLedgerId !== undefined ? { matchedLedgerId: filter.matchedLedgerId } : {}),
-      ...(filter.matchedLedgerIds !== undefined
-        ? { matchedLedgerId: { in: filter.matchedLedgerIds.filter((id) => filter.matchedLedgerId === undefined || id === filter.matchedLedgerId) } }
-        : {}),
-    },
-    orderBy: { billingDate: 'desc' },
-  });
-  return records.map(toBillingLineItemRecord);
-}
-
-export async function listBillingAnomaliesQuery(prisma: PrismaDb, filter: ListBillingAnomaliesFilter = {}): Promise<BillingAnomalyRecord[]> {
-  const billingDate = buildBillingDateRangeWhere(filter.startAt, filter.endAt);
-  const records = await prisma.billingAnomaly.findMany({
-    where: {
-      ...(filter.cloudProvider !== undefined ? { cloudProvider: filter.cloudProvider } : {}),
-      ...(filter.cloudAccountUid !== undefined ? { cloudAccountUid: filter.cloudAccountUid } : {}),
-      ...(billingDate ? { billingDate } : {}),
-    },
-    orderBy: { billingDate: 'desc' },
-  });
-  return records.map(toBillingAnomalyRecord);
-}
-
-export async function listBillingSourceJobsQuery(prisma: PrismaService): Promise<BillingSourceJob[]> {
-  const workspace = requireCurrentCloudWorkspaceId();
-  return prisma.$queryRaw<BillingSourceJob[]>`
-    SELECT id, "cloudWorkspaceId", "rangeInstanceId", "jobType"::text AS "jobType", status::text AS status,
-           "createdAt", "startedAt", "finishedAt", "retryCount",
-           CASE WHEN "topologySnapshot" IS NOT NULL THEN jsonb_build_object('operation', "topologySnapshot"->'operation',
-               'expiryPlan', "topologySnapshot"->'expiryPlan') END AS "topologySnapshot"
-    FROM "ProvisionJob" WHERE "cloudWorkspaceId" = ${workspace} ORDER BY "createdAt" DESC`;
-}
-
-export async function listRangeLaunchReceiptsQuery(prisma: PrismaService, instanceIds: string[]): Promise<RangeLaunchReceipt[]> {
-  if (!instanceIds.length) return [];
-  const workspaceId = requireCurrentCloudWorkspaceId();
-  return prisma.$queryRaw<RangeLaunchReceipt[]>(Prisma.sql`
-    SELECT "cloudWorkspaceId", "actorUserId", "idempotencyKey", "result"->>'id' AS "rangeInstanceId"
-    FROM "IdempotentOperation"
-    WHERE "cloudWorkspaceId" = ${workspaceId} AND "toolName" = 'web_range_instance_launch'
-      AND "status" = 'succeeded' AND "result"->>'id' IN (${Prisma.join([...new Set(instanceIds)])})`);
-}
-
-export async function listPlatformImageAssetsQuery(prisma: PrismaDb, filter: ListPlatformImageAssetsFilter = {}): Promise<PlatformImageAssetRecord[]> {
-  const assets = await prisma.platformImageAsset.findMany({
-    where: {
-      id: filter.id,
-      ...(filter.creatorUserId !== undefined ? { OR: [{ creatorUserId: filter.creatorUserId }, { creatorUserId: null, ownerUserId: filter.creatorUserId }] } : {}),
-      ...(filter.provider !== undefined ? { provider: filter.provider } : {}),
-      ...(filter.accountUid !== undefined ? { accountUid: filter.accountUid } : {}),
-      ...(filter.accountScopeKey !== undefined ? { accountScopeKey: filter.accountScopeKey } : {}),
-      ...(filter.regionId !== undefined ? { regionId: filter.regionId } : {}),
-      ...(filter.enabled !== undefined ? { enabled: filter.enabled } : {}),
-      ...(filter.imageId !== undefined ? { imageId: filter.imageId } : {}),
-      ...(filter.sourceSnapshotId !== undefined ? { sourceSnapshotId: filter.sourceSnapshotId } : {}),
-      ...(filter.ownerUserId !== undefined ? { ownerUserId: filter.ownerUserId } : {}),
-      ...(filter.visibility !== undefined ? { visibility: filter.visibility } : {}),
-      ...(filter.onlyAvailableSourceSnapshots ? { sourceSnapshot: { is: { isAvailable: true } } } : {}),
-    },
-    orderBy: { createdAt: 'desc' },
-    include: PLATFORM_IMAGE_ASSET_TAG_INCLUDE,
-  });
-  return assets.map((asset) => toPlatformImageAssetRecord(asset as unknown as PlatformImageAssetWithTags));
-}
-
-export function buildRangeInstanceCreateData(input: CreateRangeInstanceInput) {
-  const nullableJson = (v: unknown) => (v ?? null) as Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput;
-  return {
-    ...(input.id ? { id: input.id } : {}),
-    ...(input.teachingAttemptId ? { teachingAttemptId: input.teachingAttemptId, teachingPaperItemId: input.teachingPaperItemId } : {}),
-    cloudProvider: input.cloudProvider ?? workspaceProvider(),
-    name: input.name,
-    createdBy: input.createdBy ?? 'admin',
-    creatorUserId: input.creatorUserId ?? null,
-    ownerUserId: input.ownerUserId ?? null,
-    templateId: input.templateId ?? null,
-    sourceTemplateVersionId: input.sourceTemplateVersionId ?? null,
-    templateNameSnapshot: input.templateNameSnapshot ?? null,
-    templateSlugSnapshot: input.templateSlugSnapshot ?? null,
-    templateVersionSnapshot: input.templateVersionSnapshot ?? null,
-    templateModulePathSnapshot: input.templateModulePathSnapshot ?? null,
-    runtimeTopologyGraph: nullableJson(input.runtimeTopologyGraph),
-    runtimeScenarioTemplateSpec: nullableJson(input.runtimeScenarioTemplateSpec),
-    runtimeCompiledProvisionSpec: nullableJson(input.runtimeCompiledProvisionSpec),
-    runtimeCredentials: nullableJson(input.runtimeCredentials),
-    draftTopologyGraph: nullableJson(input.draftTopologyGraph),
-    draftTopologySpec: nullableJson(input.draftTopologySpec),
-    draftScenarioTemplateSpec: nullableJson(input.draftScenarioTemplateSpec),
-    draftCompiledProvisionSpec: nullableJson(input.draftCompiledProvisionSpec),
-    draftRevision: input.draftRevision ?? 0,
-    draftUpdatedBy: input.draftUpdatedBy ?? null,
-    draftUpdatedAt: input.draftUpdatedAt ?? null,
-    status: input.status ?? 'draft',
-    instanceMode: input.instanceMode ?? 'range',
-    singleInstanceBatchId: input.singleInstanceBatchId ?? null,
-    singleInstanceConfig: nullableJson(input.singleInstanceConfig),
-    allocatedCidr: input.allocatedCidr ?? null,
-    accessEntry: nullableJson(input.accessEntry),
-    resourceSummary: nullableJson(input.resourceSummary),
-    errorSummary: input.errorSummary ?? null,
-    expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
-    lastJobId: input.lastJobId ?? null,
-  };
-}
-
-export function rangeInstanceUpdateData(input: UpdateRangeInstanceInput) {
-  const data: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (value === undefined) continue;
-    if (key === 'status' && !value) continue;
-    data[key] = key === 'powerControl' && value === null ? Prisma.DbNull : value;
-  }
-  return data as Prisma.RangeInstanceUncheckedUpdateInput;
-}
+export * from './admin-transactions-queries';
 
 function isSerializableTransactionConflict(error: unknown) {
   return (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
@@ -1232,127 +1016,22 @@ export class AdminTransactionsService {
 
   // --- Billing Atomic Transactions ---
 
-  async reopenObservedBillingLedger(expected: BillingLedgerResourceRecord, observedAt: Date): Promise<boolean> {
-    const workspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
-    if (!expected.releasedAt || expected.releasedAt > observedAt || expected.updatedAt > observedAt
-      || !expected.sourceProvisionJobId || !expected.rangeInstanceId || !expected.cloudAccountUid
-      || (expected.cloudWorkspaceId ?? 'legacy-unbound') !== workspaceId) return false;
-    const { count } = await this.prisma.billingLedgerResource.updateMany({
-      where: {
-        id: expected.id, cloudWorkspaceId: workspaceId, cloudProvider: expected.cloudProvider, cloudAccountUid: expected.cloudAccountUid,
-        regionId: expected.regionId, cloudResourceType: expected.cloudResourceType, cloudResourceId: expected.cloudResourceId,
-        rangeInstanceId: expected.rangeInstanceId, singleInstanceBatchId: expected.singleInstanceBatchId, sourceProvisionJobId: expected.sourceProvisionJobId,
-        ownerUserId: expected.ownerUserId, billingScope: expected.billingScope, updatedAt: expected.updatedAt, releasedAt: expected.releasedAt,
-      },
-      data: { releasedAt: null },
-    });
-    return count === 1;
+  reopenObservedBillingLedger(expected: BillingLedgerResourceRecord, observedAt: Date): Promise<boolean> {
+    return reopenObservedBillingLedgerTx(this.prisma, expected, observedAt);
   }
 
-  async endOssBillingBinding(expected: BillingLedgerResourceRecord, endedAt: Date): Promise<boolean> {
-    const proof = expected.tagsSnapshot.aliyunOssDedicatedBilling as Record<string, unknown> | undefined;
-    const cloudWorkspaceId = getCurrentCloudWorkspaceId();
-    if (!cloudWorkspaceId || expected.cloudWorkspaceId !== cloudWorkspaceId || expected.cloudProvider !== 'alibaba_cloud'
-      || expected.cloudResourceType !== 'oss_bucket' || expected.billingScope !== 'platform' || !proof || proof.effectiveEndAt !== null
-      || !Number.isFinite(endedAt.getTime()) || endedAt < expected.billingStartAt) return false;
-    const updated = await this.prisma.billingLedgerResource.updateMany({
-      where: {
-        id: expected.id, cloudWorkspaceId, cloudProvider: expected.cloudProvider, cloudAccountUid: expected.cloudAccountUid,
-        regionId: expected.regionId, cloudResourceId: expected.cloudResourceId, cloudResourceType: 'oss_bucket',
-        billingScope: 'platform', billingStartAt: expected.billingStartAt, releasedAt: null, ownerUserId: null,
-        rangeInstanceId: null, singleInstanceBatchId: null, platformImageAssetId: null, sourceProvisionJobId: null,
-        tagsSnapshot: { equals: expected.tagsSnapshot as Prisma.InputJsonValue },
-      },
-      data: { tagsSnapshot: { ...expected.tagsSnapshot, aliyunOssDedicatedBilling: { ...proof, effectiveEndAt: endedAt.toISOString() } } as Prisma.InputJsonValue },
-    });
-    return updated.count === 1;
+  endOssBillingBinding(expected: BillingLedgerResourceRecord, endedAt: Date): Promise<boolean> {
+    return endOssBillingBindingTx(this.prisma, expected, endedAt);
   }
 
-  async repairBillingLedgerOrigin(input: RepairBillingLedgerOriginInput): Promise<boolean> {
-    const ledger = input.expected;
-    const cloudWorkspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
-    const rangeInstanceId = ledger.rangeInstanceId;
-    if (!rangeInstanceId || (ledger.cloudWorkspaceId ?? 'legacy-unbound') !== cloudWorkspaceId
-      || (ledger.sourceProvisionJobId !== null && (!input.cloudAccountUid || ledger.sourceProvisionJobId !== input.sourceProvisionJobId))) return false;
-    const scope = getCurrentCloudWorkspaceScope();
-    if (input.cloudAccountUid && (!scope || 'system' in scope || scope.provider !== ledger.cloudProvider || scope.accountUid !== input.cloudAccountUid
-      || (ledger.cloudAccountUid && ledger.cloudAccountUid !== input.cloudAccountUid))) return false;
-    return this.prisma.$transaction(async (tx) => {
-      const source = await tx.provisionJob.findFirst({
-        where: { id: input.sourceProvisionJobId, cloudWorkspaceId, rangeInstanceId, jobType: { in: ['create', 'retry', ...(input.cloudAccountUid ? ['update' as const] : [])] } },
-      });
-      if (!source) return false;
-      const operation = (source.topologySnapshot as { operation?: string } | null)?.operation;
-      if (source.jobType === 'update' ? operation !== 'update' : !isProvisionLaunchJob(source)) return false;
-      const updated = await tx.billingLedgerResource.updateMany({
-        where: {
-          id: ledger.id, cloudWorkspaceId, cloudProvider: ledger.cloudProvider, cloudAccountUid: ledger.cloudAccountUid,
-          regionId: ledger.regionId, cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType,
-          rangeInstanceId: ledger.rangeInstanceId, ownerUserId: ledger.ownerUserId, singleInstanceBatchId: ledger.singleInstanceBatchId,
-          billingScope: ledger.billingScope, billingStartAt: ledger.billingStartAt, releasedAt: ledger.releasedAt,
-          sourceProvisionJobId: ledger.sourceProvisionJobId, updatedAt: ledger.updatedAt,
-        },
-        data: {
-          sourceProvisionJobId: input.sourceProvisionJobId,
-          ...(input.cloudAccountUid ? { cloudAccountUid: input.cloudAccountUid } : {}),
-          ...(input.cloudAccountContextId ? { tagsSnapshot: { ...ledger.tagsSnapshot, CloudAccountContextId: input.cloudAccountContextId } as Prisma.InputJsonValue } : {}),
-        },
-      });
-      if (updated.count !== 1) return false;
-      const now = new Date();
-      await tx.provisionJobStepLog.create({ data: { cloudWorkspaceId, jobId: input.sourceProvisionJobId, stepName: 'platform_billing_origin_repair', status: 'succeeded', message: input.auditMessage, startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
-      return true;
-    });
+  repairBillingLedgerOrigin(input: RepairBillingLedgerOriginInput): Promise<boolean> {
+    return repairBillingLedgerOriginTx(this.prisma, input);
   }
 
-  async replaceBillingDay(input: {
+  replaceBillingDay(input: {
     replacementSyncBatchId?: string; cloudProvider?: CloudProvider; cloudAccountUid: string;
     billingDate: string; lineItems: CreateBillingLineItemInput[]; anomalies: CreateBillingAnomalyInput[];
   }): Promise<void> {
-    const cloudProvider = input.cloudProvider ?? 'alibaba_cloud';
-    const cloudWorkspaceId = getCurrentCloudWorkspaceId() ?? 'legacy-unbound';
-    const scope = getCurrentCloudWorkspaceScope();
-    const billingDate = new Date(`${input.billingDate}T00:00:00.000Z`);
-    const records = [...input.lineItems, ...input.anomalies];
-    if (input.replacementSyncBatchId !== undefined && (!input.replacementSyncBatchId.startsWith('billing-current:')
-      || records.some((item) => item.syncBatchId !== input.replacementSyncBatchId))) throw new Error('Billing replacement scope mismatch');
-    if (!input.cloudAccountUid || !Number.isFinite(billingDate.getTime())
-      || (scope && !('system' in scope) && (scope.provider !== cloudProvider || scope.accountUid !== input.cloudAccountUid))
-      || records.some((item) => (item.cloudProvider ?? 'alibaba_cloud') !== cloudProvider
-        || item.cloudAccountUid !== input.cloudAccountUid || new Date(item.billingDate).getTime() !== billingDate.getTime()
-        || (item.cloudWorkspaceId !== undefined && item.cloudWorkspaceId !== cloudWorkspaceId))) {
-      throw new Error('Billing replacement workspace, provider, account or date mismatch');
-    }
-    await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`billing:${cloudWorkspaceId}:${cloudProvider}:${input.cloudAccountUid}:${input.billingDate}`}, 0))`;
-      if (typeof tx.cloudWorkspace?.findUnique === 'function') {
-        await tx.$executeRaw`SELECT id FROM "CloudWorkspace" WHERE id = ${cloudWorkspaceId} FOR NO KEY UPDATE`;
-        const space = await tx.cloudWorkspace.findUnique({ where: { id: cloudWorkspaceId } });
-        if (space?.billingReconciliationMode === 'resource') throw new Error('BILLING_LEGACY_WRITER_FENCED');
-      }
-      if (!input.replacementSyncBatchId) {
-        await tx.$executeRaw`UPDATE "BillingLineItem" b SET "cloudAccountUid" = ${input.cloudAccountUid}
-          FROM "BillingLedgerResource" l WHERE b."cloudAccountUid" IS NULL
-          AND b."matchedLedgerId" = l."id" AND l."cloudAccountUid" = ${input.cloudAccountUid}
-          AND b."cloudProvider" = ${cloudProvider}::"CloudProvider" AND l."cloudProvider" = b."cloudProvider"
-          AND l."cloudResourceId" = b."cloudResourceId" AND l."cloudResourceType" = b."cloudResourceType"
-          AND b."billingDate" = ${billingDate} AND b."cloudWorkspaceId" = ${cloudWorkspaceId}
-          AND l."cloudWorkspaceId" = b."cloudWorkspaceId"`;
-      }
-      const offset = input.replacementSyncBatchId?.indexOf(':billing-sync:') ?? -1;
-      const prefix = offset >= 0 ? input.replacementSyncBatchId!.slice(0, offset) : null;
-      const where = {
-        cloudWorkspaceId, cloudProvider, cloudAccountUid: input.cloudAccountUid, billingDate,
-        ...(input.replacementSyncBatchId ? { OR: [{ syncBatchId: input.replacementSyncBatchId }, ...(prefix ? [{ financialGroupKey: { not: null }, syncBatchId: { startsWith: `${prefix}:` } }] : [])] } : {}),
-      };
-      await tx.billingLineItem.deleteMany({ where });
-      await tx.billingAnomaly.deleteMany({ where });
-      if (input.lineItems.length) {
-        await tx.billingLineItem.createMany({ data: input.lineItems.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
-      }
-      if (input.anomalies.length) {
-        await tx.billingAnomaly.createMany({ data: input.anomalies.map(({ pretaxAmountExact, ...item }) => ({ ...item, cloudWorkspaceId, cloudProvider, billingDate, pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount), rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue })) });
-      }
-    }, { timeout: 30_000 });
+    return replaceBillingDayTx(this.prisma, input);
   }
 }

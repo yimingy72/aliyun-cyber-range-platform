@@ -2,11 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { resolveOpenStackNoVncPublicBaseUrlFromEnv } from '../config/platform-public-url';
 import type { RangeInstanceRecord } from './admin-record.types';
 import { OpenStackClient } from './openstack-client';
-import {
-  buildOpenStackAccountUid,
-  isOpenStackIdentifier,
-  type OpenStackServer,
-} from './openstack-types';
+import { buildOpenStackAccountUid, isOpenStackIdentifier, type OpenStackServer } from './openstack-types';
 import type { SystemCloudAccountContext } from './system-config.service';
 
 export function resolveOpenStackNoVncPublicBaseUrl(
@@ -18,16 +14,10 @@ export function resolveOpenStackNoVncPublicBaseUrl(
   const fromEnv = resolveOpenStackNoVncPublicBaseUrlFromEnv(env);
   if (fromEnv) return fromEnv;
   const caddyHost = env.CADDY_PUBLIC_HOST?.trim();
-  if (caddyHost && !caddyHost.includes('://')) {
-    return `https://${caddyHost}/vnc-proxy`;
-  }
-  return undefined;
+  return caddyHost && !caddyHost.includes('://') ? `https://${caddyHost}/vnc-proxy` : undefined;
 }
 
-export type OpenStackClientOverrides = {
-  timeoutMs?: number;
-  maxRetries?: number;
-};
+export type OpenStackClientOverrides = { timeoutMs?: number; maxRetries?: number };
 
 export function createOpenStackClient(
   account: SystemCloudAccountContext,
@@ -60,8 +50,7 @@ export async function verifyOpenStackAccountIdentity(
 ) {
   const client = createOpenStackClient(account, regionId, overrides);
   const session = await client.authenticate();
-  const actualUid = buildOpenStackAccountUid(account.providerConfig!.authUrl, session.projectId);
-  if (!account.accountUid || actualUid !== account.accountUid) {
+  if (!account.accountUid || buildOpenStackAccountUid(account.providerConfig!.authUrl, session.projectId) !== account.accountUid) {
     throw new Error(errorMessage);
   }
   return { client, session };
@@ -77,8 +66,7 @@ export function parseOpenStackNeutronTags(tags: readonly string[] | undefined): 
     const sep = trimmed.indexOf('=');
     if (sep > 0) {
       const key = trimmed.slice(0, sep).trim();
-      const value = trimmed.slice(sep + 1).trim();
-      if (key) result[key] = value;
+      if (key) result[key] = trimmed.slice(sep + 1).trim();
     } else {
       result[trimmed] = 'true';
     }
@@ -86,10 +74,7 @@ export function parseOpenStackNeutronTags(tags: readonly string[] | undefined): 
   return result;
 }
 
-export function extractOpenStackServerIps(server: OpenStackServer): {
-  floatingIps: string[];
-  fixedIps: string[];
-} {
+export function extractOpenStackServerIps(server: OpenStackServer): { floatingIps: string[]; fixedIps: string[] } {
   const floatingIps: string[] = [];
   const fixedIps: string[] = [];
   for (const entries of Object.values(server.addresses ?? {})) {
@@ -97,15 +82,16 @@ export function extractOpenStackServerIps(server: OpenStackServer): {
     for (const entry of entries) {
       const addr = entry?.addr?.trim();
       if (!addr) continue;
-      if (entry.type === 'floating') {
-        if (!floatingIps.includes(addr)) floatingIps.push(addr);
-      } else {
-        if (!fixedIps.includes(addr)) fixedIps.push(addr);
-      }
+      const target = entry.type === 'floating' ? floatingIps : fixedIps;
+      if (!target.includes(addr)) target.push(addr);
     }
   }
   return { floatingIps, fixedIps };
 }
+
+const STOPPING_TASK_STATES = new Set(['powering-off', 'shelving', 'shelving_image_uploading', 'shelving_offloading']);
+const STARTING_TASK_STATES = new Set(['powering-on', 'unshelving', 'spawning', 'rebuilding']);
+const STARTING_RAW_STATES = new Set(['BUILD', 'REBUILD', 'REBOOT', 'HARD_REBOOT']);
 
 export function mapOpenStackServerPowerState(server: Pick<OpenStackServer, 'status' | 'taskState'>): {
   status: 'Running' | 'Stopped' | 'Starting' | 'Stopping' | string;
@@ -113,38 +99,11 @@ export function mapOpenStackServerPowerState(server: Pick<OpenStackServer, 'stat
 } {
   const rawStatus = String(server.status ?? '').toUpperCase();
   const taskState = String(server.taskState ?? '').toLowerCase();
-
-  if (
-    taskState === 'powering-off' ||
-    taskState === 'shelving' ||
-    taskState === 'shelving_image_uploading' ||
-    taskState === 'shelving_offloading' ||
-    rawStatus === 'STOPPING' ||
-    rawStatus === 'SHELVING'
-  ) {
-    return { status: 'Stopping', stoppedMode: null };
-  }
-  if (
-    taskState === 'powering-on' ||
-    taskState === 'unshelving' ||
-    taskState === 'spawning' ||
-    taskState === 'rebuilding' ||
-    rawStatus === 'BUILD' ||
-    rawStatus === 'REBUILD' ||
-    rawStatus === 'REBOOT' ||
-    rawStatus === 'HARD_REBOOT'
-  ) {
-    return { status: 'Starting', stoppedMode: null };
-  }
-  if (rawStatus === 'ACTIVE') {
-    return { status: 'Running', stoppedMode: null };
-  }
-  if (rawStatus === 'SHELVED_OFFLOADED' || rawStatus === 'SHELVED') {
-    return { status: 'Stopped', stoppedMode: 'StopCharging' };
-  }
-  if (rawStatus === 'SHUTOFF') {
-    return { status: 'Stopped', stoppedMode: 'KeepCharging' };
-  }
+  if (STOPPING_TASK_STATES.has(taskState) || rawStatus === 'STOPPING' || rawStatus === 'SHELVING') return { status: 'Stopping', stoppedMode: null };
+  if (STARTING_TASK_STATES.has(taskState) || STARTING_RAW_STATES.has(rawStatus)) return { status: 'Starting', stoppedMode: null };
+  if (rawStatus === 'ACTIVE') return { status: 'Running', stoppedMode: null };
+  if (rawStatus === 'SHELVED_OFFLOADED' || rawStatus === 'SHELVED') return { status: 'Stopped', stoppedMode: 'StopCharging' };
+  if (rawStatus === 'SHUTOFF') return { status: 'Stopped', stoppedMode: 'KeepCharging' };
   return { status: rawStatus || 'UNKNOWN', stoppedMode: null };
 }
 
@@ -155,29 +114,15 @@ export function assertOpenStackOwnedServer(
   nodeId?: string,
 ): void {
   const metadata = server.metadata ?? {};
-  if (metadata.RangeInstanceId !== instance.id) {
-    throw new ConflictException('OpenStack 云主机归属与当前实例不符。');
-  }
-  if (metadata.CreatedBy !== undefined && metadata.CreatedBy !== 'cyber-range-platform') {
-    throw new ConflictException('OpenStack 云主机创建标记与平台不符。');
-  }
-  if (metadata.CloudAccountUid !== undefined && metadata.CloudAccountUid !== account.accountUid) {
-    throw new ConflictException('OpenStack 云主机所属项目与冻结账号不符。');
-  }
-  if (
-    metadata.CloudAccountContextId !== undefined &&
-    account.cloudAccountContextId &&
-    metadata.CloudAccountContextId !== account.cloudAccountContextId
-  ) {
+  if (metadata.RangeInstanceId !== instance.id) throw new ConflictException('OpenStack 云主机归属与当前实例不符。');
+  if (metadata.CreatedBy !== undefined && metadata.CreatedBy !== 'cyber-range-platform') throw new ConflictException('OpenStack 云主机创建标记与平台不符。');
+  if (metadata.CloudAccountUid !== undefined && metadata.CloudAccountUid !== account.accountUid) throw new ConflictException('OpenStack 云主机所属项目与冻结账号不符。');
+  if (metadata.CloudAccountContextId !== undefined && account.cloudAccountContextId && metadata.CloudAccountContextId !== account.cloudAccountContextId) {
     throw new ConflictException('OpenStack 云主机所属云账号上下文与冻结账号不符。');
   }
-  if (nodeId && metadata.PlatformHostKey !== undefined && metadata.PlatformHostKey !== nodeId) {
-    throw new ConflictException('OpenStack 云主机节点标识与目标节点不符。');
-  }
+  if (nodeId && metadata.PlatformHostKey !== undefined && metadata.PlatformHostKey !== nodeId) throw new ConflictException('OpenStack 云主机节点标识与目标节点不符。');
   if (instance.ownerUserId) {
-    if (metadata.PlatformUserId !== undefined && metadata.PlatformUserId !== instance.ownerUserId) {
-      throw new ConflictException('OpenStack 云主机归属用户与当前实例不符。');
-    }
+    if (metadata.PlatformUserId !== undefined && metadata.PlatformUserId !== instance.ownerUserId) throw new ConflictException('OpenStack 云主机归属用户与当前实例不符。');
   } else if (metadata.PlatformUserId) {
     throw new ConflictException('OpenStack 平台级云主机存在冲突的用户归属标记。');
   }
@@ -185,7 +130,7 @@ export function assertOpenStackOwnedServer(
 
 export function isOpenStackCompositeOrUuid(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
+  const trimmed: string = value.trim();
   if (!trimmed) return false;
   if (isOpenStackIdentifier(trimmed as unknown)) return true;
   const parts = trimmed.split(':');
@@ -194,124 +139,57 @@ export function isOpenStackCompositeOrUuid(value: unknown): value is string {
 
 export type OpenStackPowerStopMode = 'os-stop' | 'shelve';
 
-/**
- * OpenStack economical stop defaults to `os-stop` to avoid uploading ephemeral root disks to Glance.
- * `shelve` is opt-in via explicit option, providerConfig.powerStopMode, or OPENSTACK_ECONOMICAL_STOP_MODE=shelve.
- */
 export function resolveOpenStackPowerStopMode(
   account: Pick<SystemCloudAccountContext, 'providerConfig'>,
   explicitMode?: OpenStackPowerStopMode,
 ): OpenStackPowerStopMode {
-  if (explicitMode === 'shelve' || explicitMode === 'os-stop') {
-    return explicitMode;
-  }
+  if (explicitMode === 'shelve' || explicitMode === 'os-stop') return explicitMode;
   const fromConfig = account.providerConfig?.powerStopMode;
-  if (fromConfig === 'shelve' || fromConfig === 'os-stop') {
-    return fromConfig;
-  }
-  if (process.env.OPENSTACK_ECONOMICAL_STOP_MODE?.trim().toLowerCase() === 'shelve') {
-    return 'shelve';
-  }
-  return 'os-stop';
+  if (fromConfig === 'shelve' || fromConfig === 'os-stop') return fromConfig;
+  return process.env.OPENSTACK_ECONOMICAL_STOP_MODE?.trim().toLowerCase() === 'shelve' ? 'shelve' : 'os-stop';
 }
 
 /** Protects Nova auto-generated `*-shelved` images from orphan detection or deletion. */
-export function isOpenStackShelvedImage(image: {
-  name?: string | null;
-  properties?: Record<string, unknown> | null;
-}): boolean {
-  if (typeof image.name === 'string' && /-shelved$/i.test(image.name.trim())) {
-    return true;
-  }
+export function isOpenStackShelvedImage(image: { name?: string | null; properties?: Record<string, unknown> | null }): boolean {
+  if (typeof image.name === 'string' && /-shelved$/i.test(image.name.trim())) return true;
   const props = image.properties;
-  if (props && typeof props === 'object' && !Array.isArray(props)) {
-    if (typeof props.shelved_at === 'string' && props.shelved_at.trim()) {
-      return true;
-    }
-    if (typeof props.shelved_host === 'string' && props.shelved_host.trim()) {
-      return true;
-    }
-  }
-  return false;
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return false;
+  return Boolean((typeof props.shelved_at === 'string' && props.shelved_at.trim()) || (typeof props.shelved_host === 'string' && props.shelved_host.trim()));
 }
 
-const PROTECTED_CONTAINER_POOL_STATES = new Set([
-  'idle',
-  'warm',
-  'standby',
-  'available',
-  'ready',
-  'active',
-  'active_lease',
-  'leased',
-  'pooled',
-]);
+const PROTECTED_CONTAINER_POOL_STATES = new Set(['idle', 'warm', 'standby', 'available', 'ready', 'active', 'active_lease', 'leased', 'pooled']);
 
-/**
- * Fail-closed protection for container host pool VMs (carrying `ContainerHostPoolId`).
- * Any server with `ContainerHostPoolId` is protected by default and MUST NEVER be treated
- * as an ordinary range orphan or deleted unless it explicitly carries the platform
- * decommission marker (`ContainerHostDecommissioned=true`), is bound to a `RangeInstanceId`,
- * and is verified not to be in an active/idle pool or active lease state.
- */
-export function isProtectedOpenStackContainerHost(
-  metadata: Record<string, string> | null | undefined,
-): boolean {
-  if (!metadata || !metadata.ContainerHostPoolId?.trim()) {
-    return false;
-  }
-  const decommissioned =
-    (metadata.ContainerHostDecommissioned ?? '').trim().toLowerCase() === 'true';
-  if (!decommissioned || !metadata.RangeInstanceId?.trim()) {
-    return true;
-  }
-  if (metadata.ContainerHostPoolIdle === 'true' || metadata.ContainerHostActiveLease === 'true') {
-    return true;
-  }
+/** Fail-closed protection for container host pool VMs carrying `ContainerHostPoolId`. */
+export function isProtectedOpenStackContainerHost(metadata: Record<string, string> | null | undefined): boolean {
+  if (!metadata || !metadata.ContainerHostPoolId?.trim()) return false;
+  if ((metadata.ContainerHostDecommissioned ?? '').trim().toLowerCase() !== 'true' || !metadata.RangeInstanceId?.trim()) return true;
+  if (metadata.ContainerHostPoolIdle === 'true' || metadata.ContainerHostActiveLease === 'true') return true;
   const poolState = (metadata.ContainerHostPoolState ?? '').trim().toLowerCase();
   const leaseState = (metadata.ContainerHostLeaseState ?? '').trim().toLowerCase();
-  if (PROTECTED_CONTAINER_POOL_STATES.has(poolState) || PROTECTED_CONTAINER_POOL_STATES.has(leaseState)) {
-    return true;
-  }
-  return false;
+  return PROTECTED_CONTAINER_POOL_STATES.has(poolState) || PROTECTED_CONTAINER_POOL_STATES.has(leaseState);
 }
 
 export type OpenStackContainerPortKind = 'reserved' | 'hotplug' | null;
 
 export function classifyOpenStackContainerPort(input: {
-  tags: Record<string, string>;
-  deviceId?: string | null;
-  deviceOwner?: string | null;
-  containerHostServerIds?: ReadonlySet<string>;
+  tags: Record<string, string>; deviceId?: string | null; deviceOwner?: string | null; containerHostServerIds?: ReadonlySet<string>;
 }): OpenStackContainerPortKind {
   const { tags, deviceId, deviceOwner, containerHostServerIds } = input;
   const role = (tags.ContainerPortRole ?? tags.ContainerPort ?? '').trim().toLowerCase();
   const resourceType = (tags.PlatformResourceType ?? '').trim().toLowerCase();
   const hasDevice = Boolean(deviceId && deviceId.trim());
-  const isComputeAttached = Boolean(
-    hasDevice && (!deviceOwner || deviceOwner.startsWith('compute:')),
-  );
+  const isComputeAttached = Boolean(hasDevice && (!deviceOwner || deviceOwner.startsWith('compute:')));
 
   if (
     isComputeAttached &&
-    (tags.ContainerHotplugPort === 'true' ||
-      role === 'hotplug' ||
-      resourceType === 'container_hotplug_port' ||
-      Boolean(tags.ContainerHostServerId && tags.ContainerHostServerId === deviceId) ||
-      Boolean(deviceId && containerHostServerIds?.has(deviceId)))
-  ) {
-    return 'hotplug';
-  }
+    (tags.ContainerHotplugPort === 'true' || role === 'hotplug' || resourceType === 'container_hotplug_port' ||
+      Boolean(tags.ContainerHostServerId && tags.ContainerHostServerId === deviceId) || Boolean(deviceId && containerHostServerIds?.has(deviceId)))
+  ) return 'hotplug';
 
   if (
     !hasDevice &&
-    (tags.ContainerReserved === 'true' ||
-      role === 'reserved' ||
-      resourceType === 'container_reserved_port' ||
-      Boolean(tags.ContainerReservationId?.trim()))
-  ) {
-    return 'reserved';
-  }
+    (tags.ContainerReserved === 'true' || role === 'reserved' || resourceType === 'container_reserved_port' || Boolean(tags.ContainerReservationId?.trim()))
+  ) return 'reserved';
 
   return null;
 }
