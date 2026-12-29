@@ -1,21 +1,22 @@
 import * as z from 'zod/v4';
 
+import {
+  identifier,
+  isoDateTime,
+  operationSchema,
+  pageSizeSchema,
+  sha256Hex,
+} from './output-schemas';
 import { topologyGraphSchema } from './template-schemas';
 
-export const identifier = z.string().trim().min(1).describe('由对应查询工具返回的平台唯一标识。');
-export const isoDateTime = z.iso.datetime({ offset: true }).describe('带时区的 ISO-8601 时间，例如 2026-07-23T08:00:00.000Z。');
-const isoDate = z.iso.date().describe('ISO-8601 日期，格式为 YYYY-MM-DD。');
-export const operationSchema = z.strictObject({
-  idempotencyKey: identifier.optional().describe('仅在服务端要求时传入；相同写请求需复用同一幂等键。'),
-  confirmationId: identifier.optional().describe('仅当平台返回 CONFIRMATION_REQUIRED 后传入对应确认 ID。'),
-});
+export { identifier, isoDateTime, operationSchema };
 
+const isoDate = z.iso.date().describe('ISO-8601 日期，格式为 YYYY-MM-DD。');
 const viewSchema = z.enum(['active', 'history']).optional();
-const singleInstanceActionFields = {
-  singleInstanceId: identifier,
+const packImageFields = {
   displayName: z.string().trim().min(1).optional(),
   defaultHostName: z.string().trim().min(1).optional(),
-  defaultPassword: z.string().min(1).optional().describe('Sensitive. Only provide when explicitly requested.'),
+  defaultPassword: z.string().min(1).optional().describe('敏感字段，仅在用户明确指定打包镜像默认密码时提供。'),
   description: z.string().optional(),
 };
 
@@ -71,27 +72,32 @@ function billingWindowValid(input: { startAt?: string; endAt?: string }) {
 }
 const billingWindowSchema = z.strictObject(billingWindowFields);
 const billingWindowError = 'startAt 和 endAt 必须同时提供或同时省略，且起始日期不得晚于结束日期';
-
-const billingPageFields = {
+const billingListWindowSchema = billingWindowSchema.extend({
   page: z.number().int().min(1).optional().describe('页码，省略时为第 1 页。'),
-  pageSize: z.union([z.literal(20), z.literal(50), z.literal(100)]).optional().describe('每页条数，默认 20。'),
-};
-const billingListWindowSchema = billingWindowSchema.extend(billingPageFields);
-export const billingSummaryInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingUsersInputSchema = billingListWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingEntriesInputSchema = billingListWindowSchema.extend({ view: z.enum(['user','platform']).optional(), userId: identifier.optional(),
-  groupBy: z.literal('batch').optional(), billStatus: z.enum(['issued','partial','unissued','not_applicable','pending']).optional() }).refine(billingWindowValid, billingWindowError);
-export const billingEntryDetailInputSchema = billingWindowSchema.extend({ entryId: identifier }).refine(billingWindowValid, billingWindowError);
-export const billingUserSummaryInputSchema = billingWindowSchema.extend({ userId: identifier.describe('要查看费用汇总的平台用户 ID。') }).refine(billingWindowValid, billingWindowError);
-export const billingUserGroupsInputSchema = billingListWindowSchema.extend({ userId: identifier.optional().describe('仅查看指定平台用户的启动费用分组。') }).refine(billingWindowValid, billingWindowError);
-export const billingPlatformGroupsInputSchema = billingListWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingUserItemsInputSchema = billingWindowSchema.extend({ userId: identifier.describe('要查看明细的平台用户 ID。') }).refine(billingWindowValid, billingWindowError);
-export const billingPlatformItemsInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingAnomaliesInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingSyncInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingExportPlatformCsvInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingExportUsersCsvInputSchema = billingWindowSchema.refine(billingWindowValid, billingWindowError);
-export const billingExportUserCsvInputSchema = billingWindowSchema.extend({ userId: identifier.describe('要导出费用明细的平台用户 ID。') }).refine(billingWindowValid, billingWindowError);
+  pageSize: pageSizeSchema.optional().describe('每页条数，默认 20。'),
+});
+const withBillingWindow = <T extends z.ZodRawShape>(base: typeof billingWindowSchema, extra?: T) =>
+  (extra ? base.extend(extra) : base).refine(billingWindowValid, billingWindowError);
+
+export const billingSummaryInputSchema = withBillingWindow(billingWindowSchema);
+export const billingUsersInputSchema = withBillingWindow(billingListWindowSchema);
+export const billingEntriesInputSchema = withBillingWindow(billingListWindowSchema, {
+  view: z.enum(['user', 'platform']).optional(),
+  userId: identifier.optional(),
+  groupBy: z.literal('batch').optional(),
+  billStatus: z.enum(['issued', 'partial', 'unissued', 'not_applicable', 'pending']).optional(),
+});
+export const billingEntryDetailInputSchema = withBillingWindow(billingWindowSchema, { entryId: identifier });
+export const billingUserSummaryInputSchema = withBillingWindow(billingWindowSchema, { userId: identifier.describe('要查看费用汇总的平台用户 ID。') });
+export const billingUserGroupsInputSchema = withBillingWindow(billingListWindowSchema, { userId: identifier.optional().describe('仅查看指定平台用户的启动费用分组。') });
+export const billingPlatformGroupsInputSchema = withBillingWindow(billingListWindowSchema);
+export const billingUserItemsInputSchema = withBillingWindow(billingWindowSchema, { userId: identifier.describe('要查看明细的平台用户 ID。') });
+export const billingPlatformItemsInputSchema = billingSummaryInputSchema;
+export const billingAnomaliesInputSchema = billingSummaryInputSchema;
+export const billingSyncInputSchema = billingSummaryInputSchema;
+export const billingExportPlatformCsvInputSchema = billingSummaryInputSchema;
+export const billingExportUsersCsvInputSchema = billingSummaryInputSchema;
+export const billingExportUserCsvInputSchema = withBillingWindow(billingWindowSchema, { userId: identifier.describe('要导出费用明细的平台用户 ID。') });
 
 export const rangeListInputSchema = z.strictObject({
   view: viewSchema,
@@ -108,7 +114,7 @@ export const rangeLaunchInputSchema = operationSchema.extend({
   expiresAt: isoDateTime,
 });
 export const rangeDestroyInputSchema = operationSchema.extend({ rangeInstanceId: identifier });
-export const rangeRetryInputSchema = operationSchema.extend({ rangeInstanceId: identifier });
+export const rangeRetryInputSchema = rangeDestroyInputSchema;
 export const rangeTopologyPreviewInputSchema = z.strictObject({ rangeInstanceId: identifier, expectedDraftRevision: z.number().int().min(1) }).strict();
 export const rangeTopologyApplyInputSchema = operationSchema.extend({ rangeInstanceId: identifier, expectedDraftRevision: z.number().int().min(1), previewToken: identifier.max(192) }).strict();
 export const rangeSaveAsTemplateInputSchema = z.strictObject({
@@ -130,20 +136,19 @@ export const rangeSyncTemplateInputSchema = operationSchema.extend({
   expectedDraftRevision: z.number().int().min(1),
   expectedTemplateRevision: z.number().int().min(1).describe('来源模板详情或实例 sourceTemplateRevision 的准确版本。'),
 });
-const rangeNodeActionFields = {
+export const rangeNodeActionInputSchema = operationSchema.extend({ rangeInstanceId: identifier, nodeId: identifier });
+export const rangeNodeResetPreviewInputSchema = z.strictObject({ rangeInstanceId: identifier, nodeId: identifier });
+export const rangeNodeResetInputSchema = operationSchema.extend({
+  rangeInstanceId: identifier,
+  nodeId: identifier,
+  planDigest: sha256Hex.describe('刚读取的系统盘重置预览摘要。'),
+  confirmedNodeName: z.string().min(1).max(256).describe('用户明确确认的准确节点名称；重置会清除该节点系统盘内容。'),
+}).strict();
+export const rangeNodePackImageInputSchema = operationSchema.extend({
   rangeInstanceId: identifier,
   nodeId: identifier.describe('编排实例详情中 ECS 节点的 ID。'),
-  displayName: z.string().trim().min(1).optional(),
-  defaultHostName: z.string().trim().min(1).optional(),
-  defaultPassword: z.string().min(1).optional().describe('敏感字段，仅在用户明确指定打包镜像默认密码时提供。'),
-  description: z.string().optional(),
-};
-export const rangeNodeActionInputSchema = operationSchema.extend({ rangeInstanceId: identifier, nodeId: identifier });
-export const rangeNodeResetPreviewInputSchema = z.strictObject({rangeInstanceId:identifier,nodeId:identifier});
-export const rangeNodeResetInputSchema = operationSchema.extend({rangeInstanceId:identifier,nodeId:identifier,
-  planDigest:z.string().regex(/^[a-f0-9]{64}$/).describe('刚读取的系统盘重置预览摘要。'),
-  confirmedNodeName:z.string().min(1).max(256).describe('用户明确确认的准确节点名称；重置会清除该节点系统盘内容。')}).strict();
-export const rangeNodePackImageInputSchema = operationSchema.extend(rangeNodeActionFields);
+  ...packImageFields,
+});
 export const rangeNodeVerifyDnsInputSchema = operationSchema.extend({
   rangeInstanceId: identifier,
   nodeId: identifier.describe('编排实例详情中配置了自定义 DNS 的 ECS 节点 ID。'),
@@ -169,10 +174,13 @@ export const singleInstanceLaunchInputSchema = operationSchema.extend({
 });
 export const singleInstanceDestroyInputSchema = operationSchema.extend({ singleInstanceId: identifier });
 export const singleInstanceBatchDestroyInputSchema = operationSchema.extend({ batchId: identifier });
-export const singleInstanceRetryInputSchema = operationSchema.extend({ singleInstanceId: identifier });
-export const singleInstanceRebootInputSchema = operationSchema.extend({ singleInstanceId: identifier });
-export const singleInstanceOpenVncInputSchema = z.strictObject({ singleInstanceId: identifier });
-export const singleInstancePackImageInputSchema = operationSchema.extend(singleInstanceActionFields);
+export const singleInstanceRetryInputSchema = singleInstanceDestroyInputSchema;
+export const singleInstanceRebootInputSchema = singleInstanceDestroyInputSchema;
+export const singleInstanceOpenVncInputSchema = singleInstanceIdInputSchema;
+export const singleInstancePackImageInputSchema = operationSchema.extend({
+  singleInstanceId: identifier,
+  ...packImageFields,
+});
 export const singleInstanceBatchExportCsvInputSchema = z.strictObject({ batchId: identifier, view: viewSchema, owner: z.enum(['mine', 'all']).optional() });
 
 export const cloudConfigGetInputSchema = z.strictObject({});

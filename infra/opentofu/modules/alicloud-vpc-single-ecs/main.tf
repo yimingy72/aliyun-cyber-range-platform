@@ -13,6 +13,9 @@ locals {
   reuse_existing_security_group = trimspace(var.existing_security_group_id) != ""
   effective_instance_name       = trimspace(var.instance_name) != "" ? trimspace(var.instance_name) : "${var.resource_name_prefix}-ecs"
   effective_host_name           = trimspace(var.host_name) != "" ? trimspace(var.host_name) : local.effective_instance_name
+  effective_vpc_id              = local.reuse_existing_vpc ? var.existing_vpc_id : alicloud_vpc.range[0].id
+  effective_vswitch_id          = local.reuse_existing_vswitch ? var.existing_vswitch_id : alicloud_vswitch.range[0].id
+  effective_security_group_id   = local.reuse_existing_security_group ? var.existing_security_group_id : alicloud_security_group.range[0].id
 }
 
 resource "alicloud_vpc" "range" {
@@ -26,7 +29,7 @@ resource "alicloud_vpc" "range" {
 
 resource "alicloud_vswitch" "range" {
   count        = local.reuse_existing_vswitch ? 0 : 1
-  vpc_id       = local.reuse_existing_vpc ? var.existing_vpc_id : alicloud_vpc.range[0].id
+  vpc_id       = local.effective_vpc_id
   zone_id      = var.zone_id
   cidr_block   = var.vswitch_cidr
   vswitch_name = "${var.resource_name_prefix}-vsw"
@@ -39,7 +42,7 @@ resource "alicloud_security_group" "range" {
   count               = local.reuse_existing_security_group ? 0 : 1
   security_group_name = "${var.resource_name_prefix}-sg"
   description         = "Security group for the first single-host cyber range."
-  vpc_id              = local.reuse_existing_vpc ? var.existing_vpc_id : alicloud_vpc.range[0].id
+  vpc_id              = local.effective_vpc_id
   tags = merge(local.common_tags, {
     PlatformResourceType = "security_group"
   })
@@ -67,12 +70,6 @@ resource "alicloud_security_group_rule" "web_ingress" {
   priority          = 1
   security_group_id = alicloud_security_group.range[0].id
   cidr_ip           = var.allowed_ingress_cidr
-}
-
-locals {
-  effective_vpc_id            = local.reuse_existing_vpc ? var.existing_vpc_id : alicloud_vpc.range[0].id
-  effective_vswitch_id        = local.reuse_existing_vswitch ? var.existing_vswitch_id : alicloud_vswitch.range[0].id
-  effective_security_group_id = local.reuse_existing_security_group ? var.existing_security_group_id : alicloud_security_group.range[0].id
 }
 
 resource "alicloud_instance" "range" {

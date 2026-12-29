@@ -1,28 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==============================================================================
-# install-offline-bundle.sh
-#
-# One-click air-gapped installer for the Cyber Range Platform on an OpenStack
-# intranet host.
-#
-# Responsibilities:
-#   1. Safely validate archive entries (no absolute paths, '..', symlinks,
-#      hardlinks, or device nodes) and strictly verify SHA256SUMS exact file-set
-#      equality + mandatory bundle members (anti-tamper).
-#   2. Load all platform service Docker images offline (`docker load`), verify
-#      all required runtime images (including billing-worker via
-#      docker-compose.openstack.yml), and keep KEYCLOAK_IMAGE offline-safe.
-#   3. Deploy OpenTofu OpenStack Provider Mirror to ${CYBER_RANGE_DATA_DIR}/provider-mirror.
-#   4. Atomically generate high-entropy .env (mode 0600, no weak passwords).
-#   5. Configure internal-ca / custom-ca / http-lab TLS, Caddyfile (/vnc-proxy/*),
-#      and Keycloak hostname.
-#   6. Start pure control-plane platform containers (`docker-compose.yml` +
-#      `docker-compose.images.yml` + `docker-compose.openstack.yml`), verify health
-#      checks, and optionally push seed challenge images to an OpenStack-side Harbor/OCI
-#      registry when --private-registry is explicitly supplied.
-# ==============================================================================
+# One-click air-gapped installer for the Cyber Range Platform on an OpenStack intranet host.
+# Verifies tar safety + SHA256SUMS exact file-set equality, loads offline Docker images, deploys
+# OpenTofu OpenStack provider mirror, generates 0600 .env + TLS + Caddyfile, and starts Compose.
 
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -33,29 +14,14 @@ for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
 done
 declare -F log_info >/dev/null || { printf '[install] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
-BUNDLE_DIR=""
-BUNDLE_ARCHIVE=""
-PUBLIC_HOST=""
-KEYCLOAK_HOSTNAME_ARG=""
-DATA_DIR="${CYBER_RANGE_DATA_DIR:-/data/cyber-range}"
-DEPLOY_DIR=""
-TLS_MODE="internal-ca"
-TLS_SAN=""
-CUSTOM_CA_CERT=""
-CUSTOM_CA_KEY=""
-CUSTOM_SERVER_CERT=""
-CUSTOM_SERVER_KEY=""
-OPENSTACK_NOVNC_UPSTREAM=""
-SWIFT_ENABLED="false"
-PRIVATE_REGISTRY=""
+BUNDLE_DIR="" BUNDLE_ARCHIVE="" PUBLIC_HOST="" KEYCLOAK_HOSTNAME_ARG=""
+DATA_DIR="${CYBER_RANGE_DATA_DIR:-/data/cyber-range}" DEPLOY_DIR=""
+TLS_MODE="internal-ca" TLS_SAN=""
+CUSTOM_CA_CERT="" CUSTOM_CA_KEY="" CUSTOM_SERVER_CERT="" CUSTOM_SERVER_KEY=""
+OPENSTACK_NOVNC_UPSTREAM="" SWIFT_ENABLED="false" PRIVATE_REGISTRY=""
 DOCKER_CERTS_BASE_DIR="${DOCKER_CERTS_BASE_DIR:-/etc/docker/certs.d}"
-NON_INTERACTIVE=0
-SKIP_DOCKER_LOAD=0
-SKIP_SEED_PUSH=0
-SKIP_START=0
-FORCE_ENV=0
-VERIFY_ONLY=0
-DRY_RUN=0
+NON_INTERACTIVE=0 SKIP_DOCKER_LOAD=0 SKIP_SEED_PUSH=0 SKIP_START=0
+FORCE_ENV=0 VERIFY_ONLY=0 DRY_RUN=0
 
 usage() {
   cat <<EOF
@@ -65,15 +31,13 @@ Install the Cyber Range Platform from an offline OpenStack delivery bundle.
 
 Bundle Source:
   --bundle-dir <dir>                  Path to extracted offline bundle directory
-                                      (auto-detected if run from <bundle>/scripts/)
   --bundle-archive <tar.gz>           Path to offline bundle .tar.gz (pre-checked & extracted)
 
-Configuration (interactive if omitted unless --non-interactive is set):
+Configuration:
   --public-host <host[:port]>         Platform access hostname or IP (e.g. range.internal or 10.37.129.105)
   --keycloak-hostname <url-or-host>   Keycloak external URL/hostname (default: <scheme>://<public-host>)
   --data-dir <dir>                    Persistent host data directory (default: ${DATA_DIR})
-  --deploy-dir <dir>                  Directory containing docker-compose.yml, docker-compose.images.yml,
-                                      and docker-compose.openstack.yml (default: <repo>/deploy/current-system)
+  --deploy-dir <dir>                  Compose deployment directory (default: <repo>/deploy/current-system)
   --tls-mode <mode>                   TLS mode: internal-ca | custom-ca | http-lab (default: ${TLS_MODE})
   --tls-san <san-list>                Extra TLS SANs (e.g. "DNS:range.internal,IP:10.37.129.105")
   --custom-ca-cert <path>             Customer internal CA cert (for --tls-mode custom-ca)
@@ -82,8 +46,7 @@ Configuration (interactive if omitted unless --non-interactive is set):
   --custom-server-key <path>          Pre-issued server key (for --tls-mode custom-ca import)
   --openstack-novnc-upstream <url>    OpenStack noVNC proxy upstream URL (e.g. http://10.37.129.20:6080)
   --swift-enabled <true|false>        Enable OpenStack Swift storage mode (default: ${SWIFT_ENABLED})
-  --private-registry <host:port>      Optional OpenStack-side Harbor/OCI registry endpoint for pushing
-                                      bundled seed challenge images (e.g. harbor.openstack.internal)
+  --private-registry <host:port>      Optional OpenStack-side Harbor/OCI registry for seed images
   --docker-certs-dir <dir>            Docker CA trust base directory (default: ${DOCKER_CERTS_BASE_DIR})
 
 Execution Controls:
@@ -91,7 +54,7 @@ Execution Controls:
   --skip-docker-load                  Skip 'docker load' (useful on idempotent re-runs)
   --skip-seed-push                    Skip pushing seed challenge images to private registry
   --skip-start                        Prepare mirror, TLS, Caddyfile, and .env without starting Compose
-  --force-env                         Regenerate .env and Caddyfile even if they already exist (backs up .env)
+  --force-env                         Regenerate .env and Caddyfile even if they already exist
   --verify-only                       Only verify archive/SHA256SUMS integrity and exit
   --dry-run                           Verify SHA256SUMS and print planned steps without mutating system
   -h, --help                          Show this help message
@@ -106,141 +69,42 @@ validate_no_config_injection() {
   fi
   case "$val" in
     *'{'*|*'}'*|*';'*|*'#'*|*'$'*|*'['*|*']'*)
-      # Allow brackets ONLY when val is an IPv6 literal like [fd00::1] or [fd00::1]:8443 or http://[fd00::1]:6080
       if [[ "$val" =~ ^(https?://)?\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?(/.*)?$ ]]; then
-        case "$val" in
-          *'{'*|*'}'*|*';'*|*'#'*|*'$'*)
-            log_err "${label} contains forbidden configuration character: ${val}"
-            exit 2
-            ;;
-        esac
+        case "$val" in *'{'*|*'}'*|*';'*|*'#'*|*'$'*) log_err "${label} contains forbidden configuration character: ${val}"; exit 2 ;; esac
       else
         log_err "${label} contains forbidden configuration character ({, }, ;, #, \$, [, ]): ${val}"
         exit 2
-      fi
-      ;;
+      fi ;;
   esac
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bundle-dir)
-      require_opt_arg "$1" $#
-      BUNDLE_DIR="$2"
-      shift 2
-      ;;
-    --bundle-archive)
-      require_opt_arg "$1" $#
-      BUNDLE_ARCHIVE="$2"
-      shift 2
-      ;;
-    --public-host)
-      require_opt_arg "$1" $#
-      PUBLIC_HOST="$2"
-      shift 2
-      ;;
-    --keycloak-hostname)
-      require_opt_arg "$1" $#
-      KEYCLOAK_HOSTNAME_ARG="$2"
-      shift 2
-      ;;
-    --data-dir)
-      require_opt_arg "$1" $#
-      DATA_DIR="$2"
-      shift 2
-      ;;
-    --deploy-dir)
-      require_opt_arg "$1" $#
-      DEPLOY_DIR="$2"
-      shift 2
-      ;;
-    --tls-mode)
-      require_opt_arg "$1" $#
-      TLS_MODE="$2"
-      shift 2
-      ;;
-    --tls-san)
-      require_opt_arg "$1" $#
-      TLS_SAN="$2"
-      shift 2
-      ;;
-    --custom-ca-cert)
-      require_opt_arg "$1" $#
-      CUSTOM_CA_CERT="$2"
-      shift 2
-      ;;
-    --custom-ca-key)
-      require_opt_arg "$1" $#
-      CUSTOM_CA_KEY="$2"
-      shift 2
-      ;;
-    --custom-server-cert)
-      require_opt_arg "$1" $#
-      CUSTOM_SERVER_CERT="$2"
-      shift 2
-      ;;
-    --custom-server-key)
-      require_opt_arg "$1" $#
-      CUSTOM_SERVER_KEY="$2"
-      shift 2
-      ;;
-    --openstack-novnc-upstream)
-      require_opt_arg "$1" $#
-      OPENSTACK_NOVNC_UPSTREAM="$2"
-      shift 2
-      ;;
-    --swift-enabled)
-      require_opt_arg "$1" $#
-      SWIFT_ENABLED="$2"
-      shift 2
-      ;;
-    --private-registry)
-      require_opt_arg "$1" $#
-      PRIVATE_REGISTRY="$2"
-      shift 2
-      ;;
-    --docker-certs-dir)
-      require_opt_arg "$1" $#
-      DOCKER_CERTS_BASE_DIR="$2"
-      shift 2
-      ;;
-    --non-interactive)
-      NON_INTERACTIVE=1
-      shift
-      ;;
-    --skip-docker-load)
-      SKIP_DOCKER_LOAD=1
-      shift
-      ;;
-    --skip-seed-push)
-      SKIP_SEED_PUSH=1
-      shift
-      ;;
-    --skip-start)
-      SKIP_START=1
-      shift
-      ;;
-    --force-env)
-      FORCE_ENV=1
-      shift
-      ;;
-    --verify-only)
-      VERIFY_ONLY=1
-      shift
-      ;;
-    --dry-run)
-      DRY_RUN=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      log_err "Unknown argument: $1"
-      usage >&2
-      exit 2
-      ;;
+    --bundle-dir)               require_opt_arg "$1" $#; BUNDLE_DIR="$2"; shift 2 ;;
+    --bundle-archive)           require_opt_arg "$1" $#; BUNDLE_ARCHIVE="$2"; shift 2 ;;
+    --public-host)              require_opt_arg "$1" $#; PUBLIC_HOST="$2"; shift 2 ;;
+    --keycloak-hostname)        require_opt_arg "$1" $#; KEYCLOAK_HOSTNAME_ARG="$2"; shift 2 ;;
+    --data-dir)                 require_opt_arg "$1" $#; DATA_DIR="$2"; shift 2 ;;
+    --deploy-dir)               require_opt_arg "$1" $#; DEPLOY_DIR="$2"; shift 2 ;;
+    --tls-mode)                 require_opt_arg "$1" $#; TLS_MODE="$2"; shift 2 ;;
+    --tls-san)                  require_opt_arg "$1" $#; TLS_SAN="$2"; shift 2 ;;
+    --custom-ca-cert)           require_opt_arg "$1" $#; CUSTOM_CA_CERT="$2"; shift 2 ;;
+    --custom-ca-key)            require_opt_arg "$1" $#; CUSTOM_CA_KEY="$2"; shift 2 ;;
+    --custom-server-cert)       require_opt_arg "$1" $#; CUSTOM_SERVER_CERT="$2"; shift 2 ;;
+    --custom-server-key)        require_opt_arg "$1" $#; CUSTOM_SERVER_KEY="$2"; shift 2 ;;
+    --openstack-novnc-upstream) require_opt_arg "$1" $#; OPENSTACK_NOVNC_UPSTREAM="$2"; shift 2 ;;
+    --swift-enabled)            require_opt_arg "$1" $#; SWIFT_ENABLED="$2"; shift 2 ;;
+    --private-registry)         require_opt_arg "$1" $#; PRIVATE_REGISTRY="$2"; shift 2 ;;
+    --docker-certs-dir)         require_opt_arg "$1" $#; DOCKER_CERTS_BASE_DIR="$2"; shift 2 ;;
+    --non-interactive)          NON_INTERACTIVE=1; shift ;;
+    --skip-docker-load)         SKIP_DOCKER_LOAD=1; shift ;;
+    --skip-seed-push)           SKIP_SEED_PUSH=1; shift ;;
+    --skip-start)               SKIP_START=1; shift ;;
+    --force-env)                FORCE_ENV=1; shift ;;
+    --verify-only)              VERIFY_ONLY=1; shift ;;
+    --dry-run)                  DRY_RUN=1; shift ;;
+    -h|--help)                  usage; exit 0 ;;
+    *)                          log_err "Unknown argument: $1"; usage >&2; exit 2 ;;
   esac
 done
 
@@ -252,86 +116,49 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-# Safe pre-extraction validation of .tar.gz archive (P0-1)
+# Safe pre-extraction validation of .tar.gz archive (no symlinks, hardlinks, devices, or '..' traversal)
 validate_tar_archive_safety() {
-  local archive="$1"
+  local archive="$1" listing="${TMP_WORK_DIR}/tar-verbose.txt" paths="${TMP_WORK_DIR}/tar-paths.txt"
   log_info "Inspecting bundle archive entries before extraction: ${archive}"
-  local listing="${TMP_WORK_DIR}/tar-verbose.txt"
-  local paths="${TMP_WORK_DIR}/tar-paths.txt"
-  if ! tar -tvzf "$archive" > "$listing" 2>"${TMP_WORK_DIR}/tar.err"; then
-    log_err "Failed to list tar archive ${archive}:"
-    cat "${TMP_WORK_DIR}/tar.err" >&2
-    exit 1
-  fi
-  if ! tar -tzf "$archive" > "$paths" 2>"${TMP_WORK_DIR}/tar.err"; then
-    log_err "Failed to read paths from tar archive ${archive}:"
-    cat "${TMP_WORK_DIR}/tar.err" >&2
-    exit 1
-  fi
+  tar -tvzf "$archive" > "$listing" 2>"${TMP_WORK_DIR}/tar.err" || { log_err "Failed to list tar archive ${archive}:"; cat "${TMP_WORK_DIR}/tar.err" >&2; exit 1; }
+  tar -tzf "$archive" > "$paths" 2>"${TMP_WORK_DIR}/tar.err" || { log_err "Failed to read paths from tar archive ${archive}:"; cat "${TMP_WORK_DIR}/tar.err" >&2; exit 1; }
 
-  # 1. Check member types: only regular files ('-') and directories ('d') allowed
+  local vline ftype
   while IFS= read -r vline || [[ -n "$vline" ]]; do
     [[ -n "$vline" ]] || continue
-    local ftype="${vline:0:1}"
+    ftype="${vline:0:1}"
     case "$ftype" in
       -|d) ;;
-      *)
-        log_err "Unsafe tar archive member type '${ftype}' (symlinks, hardlinks, and device nodes are forbidden): ${vline}"
-        exit 1
-        ;;
+      *) die "Unsafe tar archive member type '${ftype}' (symlinks, hardlinks, and device nodes are forbidden): ${vline}" ;;
     esac
   done < "$listing"
 
-  # 2. Check paths: no absolute paths, no '..' traversal, single top-level root
-  local top_root=""
-  local entry_count=0
+  local top_root="" entry_count=0 mpath clean_path first_seg
   while IFS= read -r mpath || [[ -n "$mpath" ]]; do
     [[ -n "$mpath" ]] || continue
     entry_count=$((entry_count + 1))
     case "$mpath" in
-      /*|*\\*)
-        log_err "Unsafe tar archive path (absolute or backslash): ${mpath}"
-        exit 1
-        ;;
-      ..|../*|*/..|*/../*)
-        log_err "Unsafe tar archive path traversal ('..'): ${mpath}"
-        exit 1
-        ;;
+      /*|*\\*)            die "Unsafe tar archive path (absolute or backslash): ${mpath}" ;;
+      ..|../*|*/..|*/../*) die "Unsafe tar archive path traversal ('..'): ${mpath}" ;;
     esac
-    local clean_path="${mpath#./}"
+    clean_path="${mpath#./}"
     [[ -n "$clean_path" ]] || continue
-    local first_seg="${clean_path%%/*}"
-    if [[ -z "$top_root" ]]; then
-      top_root="$first_seg"
+    first_seg="${clean_path%%/*}"
+    if [[ -z "$top_root" ]]; then top_root="$first_seg"
     elif [[ "$first_seg" != "$top_root" ]]; then
-      log_err "Tar archive must contain a single top-level bundle directory (found '${top_root}' and '${first_seg}')."
-      exit 1
+      die "Tar archive must contain a single top-level bundle directory (found '${top_root}' and '${first_seg}')."
     fi
   done < "$paths"
-
-  if [[ "$entry_count" -eq 0 || -z "$top_root" ]]; then
-    log_err "Tar archive is empty: ${archive}"
-    exit 1
-  fi
+  [[ "$entry_count" -gt 0 && -n "$top_root" ]] || die "Tar archive is empty: ${archive}"
 }
 
-# Resolve bundle directory (from archive, explicit flag, or parent of script)
 if [[ -n "$BUNDLE_ARCHIVE" ]]; then
-  if [[ ! -r "$BUNDLE_ARCHIVE" || -L "$BUNDLE_ARCHIVE" ]]; then
-    log_err "Bundle archive must be a readable regular file (not a symlink): ${BUNDLE_ARCHIVE}"
-    exit 1
-  fi
+  [[ -r "$BUNDLE_ARCHIVE" && ! -L "$BUNDLE_ARCHIVE" ]] || die "Bundle archive must be a readable regular file (not a symlink): ${BUNDLE_ARCHIVE}"
   if [[ -r "${BUNDLE_ARCHIVE}.sha256" ]]; then
     expected_arc_sha=$(awk '{print tolower($1)}' "${BUNDLE_ARCHIVE}.sha256")
-    if ! [[ "$expected_arc_sha" =~ ^[0-9a-f]{64}$ ]]; then
-      log_err "Malformed archive checksum file: ${BUNDLE_ARCHIVE}.sha256"
-      exit 1
-    fi
+    [[ "$expected_arc_sha" =~ ^[0-9a-f]{64}$ ]] || die "Malformed archive checksum file: ${BUNDLE_ARCHIVE}.sha256"
     actual_arc_sha=$(sha256_file "$BUNDLE_ARCHIVE")
-    if [[ "$expected_arc_sha" != "$actual_arc_sha" ]]; then
-      log_err "Archive SHA-256 mismatch! Expected ${expected_arc_sha}, got ${actual_arc_sha}."
-      exit 1
-    fi
+    [[ "$expected_arc_sha" == "$actual_arc_sha" ]] || die "Archive SHA-256 mismatch! Expected ${expected_arc_sha}, got ${actual_arc_sha}."
     log_info "Verified archive checksum: ${BUNDLE_ARCHIVE}"
   fi
   validate_tar_archive_safety "$BUNDLE_ARCHIVE"
@@ -339,36 +166,20 @@ if [[ -n "$BUNDLE_ARCHIVE" ]]; then
   mkdir -p "$EXTRACT_DIR"
   tar -xzf "$BUNDLE_ARCHIVE" -C "$EXTRACT_DIR"
   BUNDLE_DIR=$(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-  if [[ -z "$BUNDLE_DIR" ]]; then
-    log_err "Could not find extracted bundle root inside ${BUNDLE_ARCHIVE}"
-    exit 1
-  fi
+  [[ -n "$BUNDLE_DIR" ]] || die "Could not find extracted bundle root inside ${BUNDLE_ARCHIVE}"
 elif [[ -z "$BUNDLE_DIR" ]]; then
   candidate_parent=$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)
-  if [[ -f "${candidate_parent}/SHA256SUMS" ]]; then
-    BUNDLE_DIR="$candidate_parent"
-  else
-    log_err "Specify --bundle-dir <dir> or --bundle-archive <tar.gz>."
-    exit 2
-  fi
+  if [[ -f "${candidate_parent}/SHA256SUMS" ]]; then BUNDLE_DIR="$candidate_parent"
+  else log_err "Specify --bundle-dir <dir> or --bundle-archive <tar.gz>."; exit 2; fi
 fi
+[[ -d "$BUNDLE_DIR" && ! -L "$BUNDLE_DIR" ]] || die "Bundle directory does not exist or is a symlink: ${BUNDLE_DIR}"
 
-if [[ ! -d "$BUNDLE_DIR" || -L "$BUNDLE_DIR" ]]; then
-  log_err "Bundle directory does not exist or is a symlink: ${BUNDLE_DIR}"
-  exit 1
-fi
-
-# 1. Strict SHA256SUMS integrity & set-equality verification (P0-1)
+# 1. Strict SHA256SUMS integrity & set-equality verification
 verify_bundle_checksums() {
-  local dir="$1"
-  local sums_file="${dir}/SHA256SUMS"
-  if [[ ! -r "$sums_file" || -L "$sums_file" ]]; then
-    log_err "Missing or unsafe SHA256SUMS integrity manifest in bundle: ${sums_file}"
-    exit 1
-  fi
+  local dir="$1" sums_file="${1}/SHA256SUMS"
+  [[ -r "$sums_file" && ! -L "$sums_file" ]] || die "Missing or unsafe SHA256SUMS integrity manifest in bundle: ${sums_file}"
   log_info "Verifying bundle integrity via ${sums_file}..."
 
-  # Reject ANY symlink anywhere inside the bundle directory
   local symlinks_found
   symlinks_found=$(find "$dir" -type l 2>/dev/null || true)
   if [[ -n "$symlinks_found" ]]; then
@@ -377,82 +188,53 @@ verify_bundle_checksums() {
     exit 1
   fi
 
-  local manifest_paths_raw="${TMP_WORK_DIR}/manifest-paths.raw"
-  local manifest_paths_sorted="${TMP_WORK_DIR}/manifest-paths.sorted"
-  local disk_paths_sorted="${TMP_WORK_DIR}/disk-paths.sorted"
-  : > "$manifest_paths_raw"
+  local manifest_raw="${TMP_WORK_DIR}/manifest-paths.raw"
+  local manifest_sorted="${TMP_WORK_DIR}/manifest-paths.sorted"
+  local disk_sorted="${TMP_WORK_DIR}/disk-paths.sorted"
+  : > "$manifest_raw"
 
-  local checked=0
-  local failed=0
+  local checked=0 failed=0 line raw_hash expected rel actual fullpath
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -n "$line" ]] || continue
-    local raw_hash expected rel actual fullpath
     if ! [[ "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?(.+)$ ]]; then
       log_err "Malformed SHA256SUMS entry (must be 64-hex SHA-256 + path): ${line}"
-      failed=$((failed + 1))
-      continue
+      failed=$((failed + 1)); continue
     fi
-    raw_hash="${BASH_REMATCH[1]}"
-    rel="${BASH_REMATCH[2]}"
+    raw_hash="${BASH_REMATCH[1]}" rel="${BASH_REMATCH[2]}"
     expected=$(printf '%s' "$raw_hash" | tr '[:upper:]' '[:lower:]')
-
     case "$rel" in
       ""|/*|./*|*\\*|..|../*|*/..|*/../*|SHA256SUMS)
-        log_err "Unsafe or invalid relative path in SHA256SUMS: ${rel}"
-        failed=$((failed + 1))
-        continue
-        ;;
+        log_err "Unsafe or invalid relative path in SHA256SUMS: ${rel}"; failed=$((failed + 1)); continue ;;
     esac
-
-    printf '%s\n' "$rel" >> "$manifest_paths_raw"
+    printf '%s\n' "$rel" >> "$manifest_raw"
     fullpath="${dir}/${rel}"
-    if [[ -L "$fullpath" ]]; then
-      log_err "Symlink rejected in SHA256SUMS: ${rel}"
-      failed=$((failed + 1))
-      continue
-    fi
-    if [[ ! -f "$fullpath" ]]; then
-      log_err "Missing file listed in SHA256SUMS: ${rel}"
-      failed=$((failed + 1))
-      continue
-    fi
+    if [[ -L "$fullpath" ]]; then log_err "Symlink rejected in SHA256SUMS: ${rel}"; failed=$((failed + 1)); continue; fi
+    if [[ ! -f "$fullpath" ]]; then log_err "Missing file listed in SHA256SUMS: ${rel}"; failed=$((failed + 1)); continue; fi
     actual=$(sha256_file "$fullpath")
     if [[ "$actual" != "$expected" ]]; then
       log_err "Checksum mismatch (file tampered or corrupted): ${rel} (expected ${expected}, got ${actual})"
-      failed=$((failed + 1))
-      continue
+      failed=$((failed + 1)); continue
     fi
     checked=$((checked + 1))
   done < "$sums_file"
 
   if [[ "$failed" -gt 0 || "$checked" -eq 0 ]]; then
-    log_err "Bundle integrity verification FAILED (${failed} error(s), ${checked} valid file(s)). Refusing to install."
-    exit 1
+    die "Bundle integrity verification FAILED (${failed} error(s), ${checked} valid file(s)). Refusing to install."
   fi
 
-  # Check for duplicate paths in SHA256SUMS
-  LC_ALL=C sort "$manifest_paths_raw" > "$manifest_paths_sorted"
+  LC_ALL=C sort "$manifest_raw" > "$manifest_sorted"
   local dupes
-  dupes=$(LC_ALL=C uniq -d "$manifest_paths_sorted" || true)
+  dupes=$(LC_ALL=C uniq -d "$manifest_sorted" || true)
   if [[ -n "$dupes" ]]; then
-    log_err "Duplicate path entries detected in SHA256SUMS:"
-    printf '%s\n' "$dupes" >&2
-    exit 1
+    log_err "Duplicate path entries detected in SHA256SUMS:"; printf '%s\n' "$dupes" >&2; exit 1
   fi
 
-  # Exact set equality: every file on disk (excluding SHA256SUMS) MUST be in SHA256SUMS
-  (
-    cd "$dir"
-    LC_ALL=C find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort
-  ) > "$disk_paths_sorted"
-
-  if ! diff -u "$manifest_paths_sorted" "$disk_paths_sorted" > "${TMP_WORK_DIR}/set-diff.txt"; then
+  ( cd "$dir" && LC_ALL=C find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort ) > "$disk_sorted"
+  if ! diff -u "$manifest_sorted" "$disk_sorted" > "${TMP_WORK_DIR}/set-diff.txt"; then
     log_err "Bundle file set mismatch between SHA256SUMS and files on disk (unregistered extra files or deleted entries detected):"
-    cat "${TMP_WORK_DIR}/set-diff.txt" >&2
-    exit 1
+    cat "${TMP_WORK_DIR}/set-diff.txt" >&2; exit 1
   fi
 
-  # Verify mandatory core bundle entries are present (prevents stripping entries from both disk & SHA256SUMS)
   local req_exact
   for req_exact in \
     "bundle-manifest.json" \
@@ -460,281 +242,142 @@ verify_bundle_checksums() {
     "scripts/lib/common.sh" \
     "templates/.env.openstack.example" \
     "templates/Caddyfile.routes.inc"; do
-    if ! grep -Fxq "$req_exact" "$manifest_paths_sorted"; then
-      log_err "Mandatory bundle entry missing from verified SHA256SUMS: ${req_exact}"
-      exit 1
-    fi
+    grep -Fxq "$req_exact" "$manifest_sorted" || die "Mandatory bundle entry missing from verified SHA256SUMS: ${req_exact}"
   done
-
-  if ! grep -Eq '^images/[^/]+\.tar(\.gz)?$' "$manifest_paths_sorted"; then
-    log_err "Mandatory platform container image archive (images/*.tar) missing from verified SHA256SUMS."
-    exit 1
-  fi
-
-  if ! grep -Eq '^provider-mirror/registry\.opentofu\.org/terraform-provider-openstack/openstack/terraform-provider-openstack_[^/]+_linux_amd64\.zip$' "$manifest_paths_sorted"; then
-    log_err "Mandatory OpenStack OpenTofu provider archive missing from verified SHA256SUMS."
-    exit 1
-  fi
+  grep -Eq '^images/[^/]+\.tar(\.gz)?$' "$manifest_sorted" || die "Mandatory platform container image archive (images/*.tar) missing from verified SHA256SUMS."
+  grep -Eq '^provider-mirror/registry\.opentofu\.org/terraform-provider-openstack/openstack/terraform-provider-openstack_[^/]+_linux_amd64\.zip$' "$manifest_sorted" \
+    || die "Mandatory OpenStack OpenTofu provider archive missing from verified SHA256SUMS."
 
   log_info "Bundle integrity verified: ${checked} file(s) matched SHA256SUMS (exact set equality + mandatory entries OK)."
 }
 
 verify_bundle_checksums "$BUNDLE_DIR"
+[[ "$VERIFY_ONLY" -eq 1 ]] && exit 0
 
-if [[ "$VERIFY_ONLY" -eq 1 ]]; then
-  exit 0
-fi
-
-# Validate TLS mode & boolean options
 case "$TLS_MODE" in
   internal-ca|custom-ca|http-lab) ;;
-  *)
-    log_err "Invalid --tls-mode '${TLS_MODE}'. Allowed values: internal-ca | custom-ca | http-lab"
-    exit 2
-    ;;
+  *) log_err "Invalid --tls-mode '${TLS_MODE}'. Allowed values: internal-ca | custom-ca | http-lab"; exit 2 ;;
 esac
-
 SWIFT_ENABLED=$(printf '%s' "$SWIFT_ENABLED" | tr '[:upper:]' '[:lower:]')
 case "$SWIFT_ENABLED" in
   true|false) ;;
-  *)
-    log_err "Invalid --swift-enabled '${SWIFT_ENABLED}'. Allowed values: true | false"
-    exit 2
-    ;;
+  *) log_err "Invalid --swift-enabled '${SWIFT_ENABLED}'. Allowed values: true | false"; exit 2 ;;
 esac
 
 if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
   validate_no_config_injection "--openstack-novnc-upstream" "$OPENSTACK_NOVNC_UPSTREAM"
   case "$OPENSTACK_NOVNC_UPSTREAM" in
     http://*|https://*) ;;
-    *)
-      log_err "--openstack-novnc-upstream must start with http:// or https://, got: ${OPENSTACK_NOVNC_UPSTREAM}"
-      exit 2
-      ;;
+    *) log_err "--openstack-novnc-upstream must start with http:// or https://, got: ${OPENSTACK_NOVNC_UPSTREAM}"; exit 2 ;;
   esac
 fi
-
-if [[ -n "$KEYCLOAK_HOSTNAME_ARG" ]]; then
-  validate_no_config_injection "--keycloak-hostname" "$KEYCLOAK_HOSTNAME_ARG"
+[[ -n "$KEYCLOAK_HOSTNAME_ARG" ]] && validate_no_config_injection "--keycloak-hostname" "$KEYCLOAK_HOSTNAME_ARG"
+[[ -n "$TLS_SAN" ]] && validate_no_config_injection "--tls-san" "$TLS_SAN"
+[[ -n "$PRIVATE_REGISTRY" ]] && validate_no_config_injection "--private-registry" "$PRIVATE_REGISTRY"
+if [[ "$TLS_MODE" == "custom-ca" && -z "$CUSTOM_SERVER_CERT" && -z "$CUSTOM_CA_CERT" ]]; then
+  log_err "--tls-mode custom-ca requires either (--custom-ca-cert + --custom-ca-key) or (--custom-server-cert + --custom-server-key)."
+  exit 2
 fi
 
-if [[ -n "$TLS_SAN" ]]; then
-  validate_no_config_injection "--tls-san" "$TLS_SAN"
-fi
-
-if [[ -n "$PRIVATE_REGISTRY" ]]; then
-  validate_no_config_injection "--private-registry" "$PRIVATE_REGISTRY"
-fi
-
-if [[ "$TLS_MODE" == "custom-ca" ]]; then
-  if [[ -z "$CUSTOM_SERVER_CERT" && -z "$CUSTOM_CA_CERT" ]]; then
-    log_err "--tls-mode custom-ca requires either (--custom-ca-cert + --custom-ca-key) or (--custom-server-cert + --custom-server-key)."
-    exit 2
-  fi
-fi
-
-# Resolve deploy directory (defaults to repo's deploy/current-system if run from repo checkout)
 if [[ -z "$DEPLOY_DIR" ]]; then
-  if [[ -d "${SCRIPT_DIR}/../../deploy/current-system" ]]; then
-    DEPLOY_DIR=$(CDPATH='' cd -- "${SCRIPT_DIR}/../../deploy/current-system" && pwd)
-  elif [[ -d "./deploy/current-system" ]]; then
-    DEPLOY_DIR=$(CDPATH='' cd -- "./deploy/current-system" && pwd)
-  else
-    DEPLOY_DIR="${DATA_DIR}/deploy"
-  fi
+  if [[ -d "${SCRIPT_DIR}/../../deploy/current-system" ]]; then DEPLOY_DIR=$(CDPATH='' cd -- "${SCRIPT_DIR}/../../deploy/current-system" && pwd)
+  elif [[ -d "./deploy/current-system" ]]; then DEPLOY_DIR=$(CDPATH='' cd -- "./deploy/current-system" && pwd)
+  else DEPLOY_DIR="${DATA_DIR}/deploy"; fi
 fi
 
-# Interactive prompts when values missing
 if [[ -z "$PUBLIC_HOST" ]]; then
   if [[ "$NON_INTERACTIVE" -eq 1 || ! -t 0 ]]; then
     log_err "--public-host is required in non-interactive mode (e.g. --public-host range.internal or --public-host 10.37.129.105)."
     exit 2
   fi
   read -r -p "Platform public hostname or IP (e.g. range.internal or 10.37.129.105): " PUBLIC_HOST
-  if [[ -z "$PUBLIC_HOST" ]]; then
-    log_err "Public host cannot be empty."
-    exit 2
-  fi
+  [[ -n "$PUBLIC_HOST" ]] || { log_err "Public host cannot be empty."; exit 2; }
 fi
 
-# Strip accidental scheme or trailing slash and validate strictly (P1-1)
 PUBLIC_HOST="${PUBLIC_HOST#https://}"
 PUBLIC_HOST="${PUBLIC_HOST#http://}"
 PUBLIC_HOST="${PUBLIC_HOST%/}"
 validate_no_config_injection "--public-host" "$PUBLIC_HOST"
-if [[ "$PUBLIC_HOST" == *"/"* ]]; then
-  log_err "--public-host must be host or host:port without path: ${PUBLIC_HOST}"
-  exit 2
-fi
+[[ "$PUBLIC_HOST" != *"/"* ]] || { log_err "--public-host must be host or host:port without path: ${PUBLIC_HOST}"; exit 2; }
 
-# Separate host and optional port so default_sni and PRIVATE_REGISTRY never carry double ports
-PUBLIC_HOST_ONLY=""
-PUBLIC_PORT=""
-if [[ "$PUBLIC_HOST" =~ ^\[([0-9A-Fa-f:]+)\](:([0-9]{1,5}))?$ ]]; then
-  PUBLIC_HOST_ONLY="${BASH_REMATCH[1]}"
-  PUBLIC_PORT="${BASH_REMATCH[3]:-}"
-elif [[ "$PUBLIC_HOST" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
-  PUBLIC_HOST_ONLY="${BASH_REMATCH[1]}"
-  PUBLIC_PORT="${BASH_REMATCH[2]}"
-else
-  PUBLIC_HOST_ONLY="$PUBLIC_HOST"
-fi
-
-if [[ -n "$PUBLIC_PORT" ]]; then
-  if (( 10#$PUBLIC_PORT < 1 || 10#$PUBLIC_PORT > 65535 )); then
-    log_err "Port in --public-host out of range (1-65535): ${PUBLIC_PORT}"
-    exit 2
-  fi
-fi
+PUBLIC_HOST_ONLY=$(extract_url_host "https://${PUBLIC_HOST}")
+PUBLIC_PORT=$(extract_url_port "https://${PUBLIC_HOST}")
+[[ -n "$PUBLIC_PORT" ]] && validate_port "--public-host port" "$PUBLIC_PORT"
 
 if [[ "$TLS_MODE" == "http-lab" ]]; then
-  PUBLIC_SCHEME="http"
-  PRIVATE_REGISTRY_SCHEME="http"
-  PRIVATE_REGISTRY_BIND_ADDR="127.0.0.1"
+  PUBLIC_SCHEME="http" PRIVATE_REGISTRY_SCHEME="http"
 else
-  PUBLIC_SCHEME="https"
-  PRIVATE_REGISTRY_SCHEME="https"
-  PRIVATE_REGISTRY_BIND_ADDR="0.0.0.0"
+  PUBLIC_SCHEME="https" PRIVATE_REGISTRY_SCHEME="https"
 fi
-
 PUBLIC_ORIGIN="${PUBLIC_SCHEME}://${PUBLIC_HOST}"
-if [[ -n "$KEYCLOAK_HOSTNAME_ARG" ]]; then
-  KEYCLOAK_HOSTNAME_VAL="$KEYCLOAK_HOSTNAME_ARG"
-else
-  KEYCLOAK_HOSTNAME_VAL="$PUBLIC_ORIGIN"
-fi
-
+KEYCLOAK_HOSTNAME_VAL="${KEYCLOAK_HOSTNAME_ARG:-$PUBLIC_ORIGIN}"
 case "$KEYCLOAK_HOSTNAME_VAL" in
-  http://*|https://*)
-    KEYCLOAK_ORIGIN="${KEYCLOAK_HOSTNAME_VAL%/}"
-    ;;
-  *)
-    KEYCLOAK_ORIGIN="${PUBLIC_SCHEME}://${KEYCLOAK_HOSTNAME_VAL%/}"
-    ;;
+  http://*|https://*) KEYCLOAK_ORIGIN="${KEYCLOAK_HOSTNAME_VAL%/}" ;;
+  *)                  KEYCLOAK_ORIGIN="${PUBLIC_SCHEME}://${KEYCLOAK_HOSTNAME_VAL%/}" ;;
 esac
+COMBINED_TLS_SAN="${PUBLIC_HOST_ONLY}${TLS_SAN:+,${TLS_SAN}}"
 
-# Optional external/OpenStack-side Harbor/OCI registry target for seed pushes (no built-in platform registry)
-PRIVATE_REGISTRY_HOST=""
-if [[ -n "$PRIVATE_REGISTRY" ]]; then
-  if [[ "$PRIVATE_REGISTRY" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]{1,5})$ ]]; then
-    PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
-  elif [[ "$PRIVATE_REGISTRY" =~ ^([^:]+):([0-9]{1,5})$ ]]; then
-    PRIVATE_REGISTRY_HOST="${BASH_REMATCH[1]}"
-  else
-    PRIVATE_REGISTRY_HOST="$PRIVATE_REGISTRY"
-  fi
-fi
-
-# Build combined TLS SAN list (include PUBLIC_HOST_ONLY + optional --tls-san)
-COMBINED_TLS_SAN="$PUBLIC_HOST_ONLY"
-if [[ -n "$TLS_SAN" ]]; then
-  COMBINED_TLS_SAN="${COMBINED_TLS_SAN},${TLS_SAN}"
-fi
-
-# Read metadata from bundle-manifest.json if present (no jq required)
+# Read top-level or nested section field from bundle-manifest.json (no jq required)
 read_manifest_field() {
-  local key="$1"
-  local default_val="$2"
-  local manifest="${BUNDLE_DIR}/bundle-manifest.json"
+  local key="$1" default_val="$2" section="${3:-}" manifest="${BUNDLE_DIR}/bundle-manifest.json" val=""
   if [[ -r "$manifest" ]]; then
-    local val
-    val=$(awk -F'"' -v k="$key" '$2 == k { print $4; exit }' "$manifest" 2>/dev/null || true)
-    if [[ -n "$val" ]]; then
-      printf '%s' "$val"
-      return 0
+    if [[ -n "$section" ]]; then
+      val=$(awk -F'"' -v sec="$section" -v k="$key" '
+        $2 == sec && $0 ~ /\{/ { in_sec = 1; next }
+        in_sec && $0 ~ /\}/ { in_sec = 0; next }
+        in_sec && $2 == k { print $4; exit }
+      ' "$manifest" 2>/dev/null || true)
+    else
+      val=$(awk -F'"' -v k="$key" '$2 == k { print $4; exit }' "$manifest" 2>/dev/null || true)
     fi
   fi
-  printf '%s' "$default_val"
-}
-
-read_manifest_section_field() {
-  local section="$1"
-  local key="$2"
-  local default_val="$3"
-  local manifest="${BUNDLE_DIR}/bundle-manifest.json"
-  if [[ -r "$manifest" ]]; then
-    local val
-    val=$(awk -F'"' -v sec="$section" -v k="$key" '
-      $2 == sec && $0 ~ /\{/ { in_sec = 1; next }
-      in_sec && $0 ~ /\}/ { in_sec = 0; next }
-      in_sec && $2 == k { print $4; exit }
-    ' "$manifest" 2>/dev/null || true)
-    if [[ -n "$val" ]]; then
-      printf '%s' "$val"
-      return 0
-    fi
-  fi
-  printf '%s' "$default_val"
+  printf '%s' "${val:-$default_val}"
 }
 
 IMAGE_TAG=$(read_manifest_field "imageTag" "openstack-release")
 KEYCLOAK_TAG=$(read_manifest_field "keycloakTag" "26.8.2")
-OPENSTACK_PROVIDER_VERSION=$(read_manifest_section_field "openstackProvider" "version" "3.5.1")
-OPENSTACK_PROVIDER_SHA256=$(read_manifest_section_field "openstackProvider" "sha256" "")
+OPENSTACK_PROVIDER_VERSION=$(read_manifest_field "version" "3.5.1" "openstackProvider")
+OPENSTACK_PROVIDER_SHA256=$(read_manifest_field "sha256" "" "openstackProvider")
 
-# Offline-safe KEYCLOAK_IMAGE selection (P0-2):
-# cyber-range-keycloak:<tag> extends quay.io/keycloak/keycloak:<tag> and includes kcadm.sh,
-# so keycloak-bootstrap works 100% offline without pulling from quay.io.
 KEYCLOAK_IMAGE_REF="cyber-range-keycloak:${KEYCLOAK_TAG}"
 if [[ -f "${BUNDLE_DIR}/images/keycloak-upstream.tar" || -f "${BUNDLE_DIR}/images/keycloak-upstream.tar.gz" ]]; then
   KEYCLOAK_IMAGE_REF="quay.io/keycloak/keycloak:${KEYCLOAK_TAG}"
 fi
 
-# Locate TLS script (prefer bundle's verified copy)
 TLS_SCRIPT="${BUNDLE_DIR}/scripts/generate-internal-tls.sh"
-if [[ ! -x "$TLS_SCRIPT" ]]; then
-  TLS_SCRIPT="${SCRIPT_DIR}/generate-internal-tls.sh"
-fi
+[[ -x "$TLS_SCRIPT" ]] || TLS_SCRIPT="${SCRIPT_DIR}/generate-internal-tls.sh"
 
 BUNDLE_PROVIDER_MIRROR="${BUNDLE_DIR}/provider-mirror"
 TARGET_PROVIDER_MIRROR="${DATA_DIR%/}/provider-mirror"
 TARGET_TLS_DIR="${DATA_DIR%/}/tls"
 TARGET_CADDY_DIR="${DATA_DIR%/}/caddy"
-if [[ "$TLS_MODE" == "http-lab" ]]; then
-  TARGET_CADDYFILE="${TARGET_CADDY_DIR}/Caddyfile.http-lab"
-else
-  TARGET_CADDYFILE="${TARGET_CADDY_DIR}/Caddyfile.internal-tls"
-fi
+TARGET_CADDYFILE="${TARGET_CADDY_DIR}/$( [[ "$TLS_MODE" == "http-lab" ]] && printf 'Caddyfile.http-lab' || printf 'Caddyfile.internal-tls' )"
 TARGET_ENV_FILE="${DEPLOY_DIR%/}/.env"
-
 COMPOSE_FILES=(
   "${DEPLOY_DIR%/}/docker-compose.yml"
   "${DEPLOY_DIR%/}/docker-compose.images.yml"
   "${DEPLOY_DIR%/}/docker-compose.openstack.yml"
 )
 
-# Sync canonical Caddyfile.routes.inc unconditionally so upgrades always pick up
-# route/security fixes and refuse pre-existing directory mount collisions.
 sync_caddy_routes_inc() {
   local routes_src="" cand target
   for cand in \
     "${BUNDLE_DIR}/templates/Caddyfile.routes.inc" \
     "${DEPLOY_DIR%/}/Caddyfile.routes.inc" \
     "${SCRIPT_DIR}/../../deploy/current-system/Caddyfile.routes.inc"; do
-    if [[ -f "$cand" && -r "$cand" ]]; then
-      routes_src="$cand"
-      break
-    fi
+    [[ -f "$cand" && -r "$cand" ]] && { routes_src="$cand"; break; }
   done
   [[ -n "$routes_src" ]] || die "Canonical Caddyfile.routes.inc not found in bundle or deploy directory."
-
   for target in "${TARGET_CADDY_DIR}/Caddyfile.routes.inc" "${DEPLOY_DIR%/}/Caddyfile.routes.inc"; do
-    if [[ -d "$target" ]]; then
-      die "Cannot write ${target}: path is an existing directory (likely auto-created by an earlier Docker bind mount). Remove that directory and re-run."
-    fi
+    [[ ! -d "$target" ]] || die "Cannot write ${target}: path is an existing directory (likely auto-created by an earlier Docker bind mount). Remove that directory and re-run."
     install -m 0644 "$routes_src" "$target"
   done
   log_info "Synced shared Caddy routes snippet: ${TARGET_CADDY_DIR}/Caddyfile.routes.inc"
 }
 
-# Render thin Caddyfile importing the canonical shared Caddyfile.routes.inc snippet.
-# Keeps 100% route & security parity with canonical Caddyfile.openstack / Caddyfile.openstack.http.
 render_caddyfile() {
   local out_file="$1"
-  if [[ -d "$out_file" ]]; then
-    die "Cannot write ${out_file}: path is an existing directory. Remove it and re-run."
-  fi
-
+  [[ ! -d "$out_file" ]] || die "Cannot write ${out_file}: path is an existing directory. Remove it and re-run."
   if [[ "$TLS_MODE" == "http-lab" ]]; then
     cat > "$out_file" <<EOF
 # Generated by ${SCRIPT_NAME} (tls-mode=http-lab — ISOLATED LAB ONLY)
@@ -751,9 +394,7 @@ import Caddyfile.routes.inc
 EOF
   else
     local https_redir_target="https://{host}{uri}"
-    if [[ -n "$PUBLIC_PORT" && "$PUBLIC_PORT" != "443" ]]; then
-      https_redir_target="https://${PUBLIC_HOST_ONLY}:${PUBLIC_PORT}{uri}"
-    fi
+    [[ -n "$PUBLIC_PORT" && "$PUBLIC_PORT" != "443" ]] && https_redir_target="https://${PUBLIC_HOST_ONLY}:${PUBLIC_PORT}{uri}"
     cat > "$out_file" <<EOF
 # Generated by ${SCRIPT_NAME} (tls-mode=${TLS_MODE})
 {
@@ -775,84 +416,55 @@ EOF
   fi
 }
 
-# Print dry-run plan and exit cleanly
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  log_info "[dry-run] All SHA256SUMS checks passed."
-  log_info "[dry-run] Installation plan:"
-  log_info "  - Bundle dir:               ${BUNDLE_DIR}"
-  log_info "  - Image tag / Keycloak:     ${IMAGE_TAG} / ${KEYCLOAK_IMAGE_REF}"
-  log_info "  - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN}, SNI=${PUBLIC_HOST_ONLY})"
-  log_info "  - Auth / RBAC default:      PLATFORM_AUTH_MODE=keycloak (cyber-range + platform-browser-login + keycloak-provisioner + first-admin bootstrap), PLATFORM_RBAC_MODE=enforce"
-  log_info "  - Keycloak hostname:        ${KEYCLOAK_ORIGIN} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)"
-  log_info "  - Data directory:           ${DATA_DIR}"
-  log_info "  - Deploy directory:         ${DEPLOY_DIR}"
-  log_info "  - Compose profile:          direct-tls (never activates quick-tunnel/cloudflared)"
-  log_info "  - TLS mode:                 ${TLS_MODE}"
-  log_info "  - TLS SANs:                 ${COMBINED_TLS_SAN}"
-  log_info "  - TLS cert directory:       ${TARGET_TLS_DIR}"
-  log_info "  - Caddyfile target:         ${TARGET_CADDYFILE}"
-  log_info "  - OpenStack noVNC upstream: ${OPENSTACK_NOVNC_UPSTREAM:-<disabled>} (route: /vnc-proxy/*)"
-  log_info "  - Swift storage enabled:    ${SWIFT_ENABLED} (teaching attachments: TEACHING_ATTACHMENT_STORAGE=local, container path=/var/lib/cyber-range/teaching-attachments)"
-  log_info "  - Container registry:       ${PRIVATE_REGISTRY:-<configured per OpenStack cloud account (Harbor on OpenStack side)>}"
-  log_info "  - Provider mirror target:   ${TARGET_PROVIDER_MIRROR}"
-  log_info "  - Platform image tarballs:"
+  cat <<EOF
+[install] [dry-run] All SHA256SUMS checks passed.
+[install] [dry-run] Installation plan:
+[install]   - Bundle dir:               ${BUNDLE_DIR}
+[install]   - Image tag / Keycloak:     ${IMAGE_TAG} / ${KEYCLOAK_IMAGE_REF}
+[install]   - Public host / Origin:     ${PUBLIC_HOST} (${PUBLIC_ORIGIN}, SNI=${PUBLIC_HOST_ONLY})
+[install]   - Auth / RBAC default:      PLATFORM_AUTH_MODE=keycloak (cyber-range + platform-browser-login + keycloak-provisioner + first-admin bootstrap), PLATFORM_RBAC_MODE=enforce
+[install]   - Keycloak hostname:        ${KEYCLOAK_ORIGIN} (OIDC_ISSUER=${KEYCLOAK_ORIGIN}/realms/cyber-range)
+[install]   - Data / Deploy dir:        ${DATA_DIR} / ${DEPLOY_DIR}
+[install]   - Compose profile:          direct-tls (never activates quick-tunnel/cloudflared)
+[install]   - TLS mode / SANs / Dir:    ${TLS_MODE} / ${COMBINED_TLS_SAN} / ${TARGET_TLS_DIR}
+[install]   - Caddyfile target:         ${TARGET_CADDYFILE}
+[install]   - OpenStack noVNC upstream: ${OPENSTACK_NOVNC_UPSTREAM:-<disabled>} (route: /vnc-proxy/*)
+[install]   - Swift storage enabled:    ${SWIFT_ENABLED} (TEACHING_ATTACHMENT_STORAGE=local)
+[install]   - Container registry:       ${PRIVATE_REGISTRY:-<configured per OpenStack cloud account (Harbor on OpenStack side)>}
+[install]   - Provider mirror target:   ${TARGET_PROVIDER_MIRROR}
+EOF
   if [[ -d "${BUNDLE_DIR}/images" ]]; then
+    log_info "  - Platform image tarballs:"
     find "${BUNDLE_DIR}/images" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.gz' \) | sort | while IFS= read -r img_tar; do
       log_info "      * $(basename "$img_tar")"
     done
   fi
-  log_info "  - High-entropy secrets to generate in ${TARGET_ENV_FILE} (mode 0600, atomic write):"
-  log_info "      POSTGRES_PASSWORD, KEYCLOAK_DB_PASSWORD, KEYCLOAK_ADMIN_PASSWORD, ADMIN_PASSWORD,"
-  log_info "      ADMIN_TOKEN, PLATFORM_IMAGE_SECRET_KEY, CLOUD_CREDENTIALS_ENCRYPTION_KEY,"
-  log_info "      IDENTITY_CREDENTIAL_ENCRYPTION_KEY, KEYCLOAK_ADMIN_CLIENT_SECRET, MCP_OIDC_CLIENT_SECRET,"
-  log_info "      MCP_SMOKE_CLIENT_SECRET, MCP_SMOKE_OIDC_CLIENT_SECRET, OIDC_UNIFIED_CLIENT_SECRET,"
-  log_info "      KEYCLOAK_PROVISIONER_CLIENT_SECRET, OIDC_MCP_DELEGATION_KEY, OIDC_MCP_BROKER_KEY"
-  log_info "  - Compose stack files (docker-compose.openstack.yml pins offline billing-worker; pure control-plane without built-in registry):"
+  log_info "  - Compose stack files:"
   for cf in "${COMPOSE_FILES[@]}"; do
-    if [[ -f "$cf" ]]; then
-      log_info "      * ${cf} [present]"
-    else
-      log_info "      * ${cf} [missing - ensure OpenStack overlay branch is merged in deploy-dir]"
-    fi
+    log_info "      * ${cf} [$( [[ -f "$cf" ]] && printf 'present' || printf 'missing' )]"
   done
   if [[ "$SKIP_SEED_PUSH" -eq 0 && -n "$PRIVATE_REGISTRY" && -d "${BUNDLE_DIR}/seed-images" ]]; then
     log_info "  - Seed challenge images would be loaded and pushed to ${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}"
   else
-    log_info "  - Seed challenge images push: skipped (deploy Harbor on OpenStack side or pass --private-registry)"
+    log_info "  - Seed challenge images push: skipped"
   fi
   exit 0
 fi
 
-# Real execution checks
-if ! command -v openssl >/dev/null 2>&1; then
-  log_err "openssl is required to generate high-entropy secrets and TLS certificates."
-  exit 1
-fi
-
+command -v openssl >/dev/null 2>&1 || die "openssl is required to generate high-entropy secrets and TLS certificates."
 if [[ "$SKIP_DOCKER_LOAD" -eq 0 || "$SKIP_START" -eq 0 || "$SKIP_SEED_PUSH" -eq 0 ]]; then
-  if ! command -v docker >/dev/null 2>&1; then
-    log_err "docker is required for image load / container startup / registry push."
-    exit 1
-  fi
+  command -v docker >/dev/null 2>&1 || die "docker is required for image load / container startup / registry push."
 fi
 
 # 2. Prepare host data directories
 log_info "Preparing persistent data directories under ${DATA_DIR}..."
-mkdir -p \
-  "$TARGET_PROVIDER_MIRROR" \
-  "$TARGET_TLS_DIR" \
-  "$TARGET_CADDY_DIR" \
-  "${DATA_DIR%/}/teaching-attachments" \
-  "${DATA_DIR%/}/backups" \
-  "${DATA_DIR%/}/opentofu-workspaces" \
-  "${DATA_DIR%/}/postgres" \
-  "${DATA_DIR%/}/keycloak-postgres" \
-  "${DATA_DIR%/}/caddy-data" \
-  "${DATA_DIR%/}/caddy-config" \
-  "${DATA_DIR%/}/golden-images" \
-  "$DEPLOY_DIR"
+mkdir -p "$TARGET_PROVIDER_MIRROR" "$TARGET_TLS_DIR" "$TARGET_CADDY_DIR" "$DEPLOY_DIR" \
+  "${DATA_DIR%/}/teaching-attachments" "${DATA_DIR%/}/backups" "${DATA_DIR%/}/opentofu-workspaces" \
+  "${DATA_DIR%/}/postgres" "${DATA_DIR%/}/keycloak-postgres" "${DATA_DIR%/}/caddy-data" \
+  "${DATA_DIR%/}/caddy-config" "${DATA_DIR%/}/golden-images"
 
-# 3. Deploy OpenTofu OpenStack Provider Mirror
+# 3. Deploy OpenTofu OpenStack Provider Mirror & optional golden image
 if [[ -d "$BUNDLE_PROVIDER_MIRROR" ]]; then
   log_info "Deploying OpenTofu OpenStack Provider Mirror to ${TARGET_PROVIDER_MIRROR}..."
   cp -R "${BUNDLE_PROVIDER_MIRROR}/." "${TARGET_PROVIDER_MIRROR}/"
@@ -861,8 +473,6 @@ if [[ -d "$BUNDLE_PROVIDER_MIRROR" ]]; then
 else
   log_warn "No provider-mirror directory found inside bundle."
 fi
-
-# Copy golden image if embedded
 if [[ -d "${BUNDLE_DIR}/golden-image" ]]; then
   log_info "Copying golden image artifacts to ${DATA_DIR%/}/golden-images..."
   cp -R "${BUNDLE_DIR}/golden-image/." "${DATA_DIR%/}/golden-images/"
@@ -880,14 +490,11 @@ if [[ "$SKIP_DOCKER_LOAD" -eq 0 ]]; then
   done < <(find "${BUNDLE_DIR}/images" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.gz' \) | sort)
   log_info "Loaded ${loaded_count} platform image archive(s)."
 
-  # Ensure cyber-range-provisioner-worker:<tag> exists for docker-compose.images.yml compatibility
   if docker image inspect "cyber-range-api:${IMAGE_TAG}" >/dev/null 2>&1 \
      && ! docker image inspect "cyber-range-provisioner-worker:${IMAGE_TAG}" >/dev/null 2>&1; then
     docker tag "cyber-range-api:${IMAGE_TAG}" "cyber-range-provisioner-worker:${IMAGE_TAG}"
     log_info "Tagged cyber-range-provisioner-worker:${IMAGE_TAG} from cyber-range-api:${IMAGE_TAG}."
   fi
-
-  # Fallback KEYCLOAK_IMAGE_REF to cyber-range-keycloak:<tag> if upstream image is not loaded (P0-2)
   if [[ "$KEYCLOAK_IMAGE_REF" != "cyber-range-keycloak:${KEYCLOAK_TAG}" ]] \
      && ! docker image inspect "$KEYCLOAK_IMAGE_REF" >/dev/null 2>&1; then
     KEYCLOAK_IMAGE_REF="cyber-range-keycloak:${KEYCLOAK_TAG}"
@@ -902,18 +509,13 @@ if [[ "$TLS_MODE" == "internal-ca" ]]; then
   if [[ -f "${TARGET_TLS_DIR}/server.crt" && -f "${TARGET_TLS_DIR}/server.key" ]]; then
     log_info "Reusing existing TLS certificates in ${TARGET_TLS_DIR} (idempotent)."
   else
-    "$TLS_SCRIPT" \
-      --output-dir "$TARGET_TLS_DIR" \
-      --host "$PUBLIC_HOST_ONLY" \
-      --san "$COMBINED_TLS_SAN"
+    "$TLS_SCRIPT" --output-dir "$TARGET_TLS_DIR" --host "$PUBLIC_HOST_ONLY" --san "$COMBINED_TLS_SAN"
   fi
 elif [[ "$TLS_MODE" == "custom-ca" ]]; then
   tls_args=(--output-dir "$TARGET_TLS_DIR" --force)
   if [[ -n "$CUSTOM_SERVER_CERT" && -n "$CUSTOM_SERVER_KEY" ]]; then
     tls_args+=(--import-server-cert "$CUSTOM_SERVER_CERT" --import-server-key "$CUSTOM_SERVER_KEY")
-    if [[ -n "$CUSTOM_CA_CERT" ]]; then
-      tls_args+=(--import-ca-cert "$CUSTOM_CA_CERT")
-    fi
+    [[ -n "$CUSTOM_CA_CERT" ]] && tls_args+=(--import-ca-cert "$CUSTOM_CA_CERT")
   else
     tls_args+=(--host "$PUBLIC_HOST_ONLY" --san "$COMBINED_TLS_SAN" --import-ca-cert "$CUSTOM_CA_CERT" --import-ca-key "$CUSTOM_CA_KEY")
   fi
@@ -922,7 +524,6 @@ else
   log_warn "TLS mode is 'http-lab'. Plain HTTP is intended ONLY for isolated lab testing."
 fi
 
-# Install ca.crt into host Docker trust store only when an external registry endpoint is explicitly targeted
 if [[ -n "$PRIVATE_REGISTRY" && "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DIR}/ca.crt" ]]; then
   HOST_DOCKER_CERT_DIR="${DOCKER_CERTS_BASE_DIR%/}/${PRIVATE_REGISTRY}"
   if mkdir -p "$HOST_DOCKER_CERT_DIR" 2>/dev/null && install -m 0644 "${TARGET_TLS_DIR}/ca.crt" "${HOST_DOCKER_CERT_DIR}/ca.crt" 2>/dev/null; then
@@ -933,10 +534,7 @@ if [[ -n "$PRIVATE_REGISTRY" && "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DI
   fi
 fi
 
-# Always sync shared Caddyfile.routes.inc before checking preserved .env/Caddyfile (upgrade safe).
 sync_caddy_routes_inc
-
-# Preserve existing customized Caddyfile when preserving existing .env (P1-1)
 if [[ -f "$TARGET_ENV_FILE" && -f "$TARGET_CADDYFILE" && "$FORCE_ENV" -ne 1 ]]; then
   log_info "Existing ${TARGET_CADDYFILE} found alongside preserved .env; keeping existing Caddyfile (pass --force-env to regenerate)."
 else
@@ -973,25 +571,12 @@ else
   MCP_DELEGATION_KEY=$(rand_hex_32)
   MCP_BROKER_KEY=$(rand_hex_32)
 
-  # practical-attachment-store.ts only supports local / local-preview / oss (never swift);
-  # keep TEACHING_ATTACHMENT_STORAGE=local even when OPENSTACK_SWIFT_ENABLED=true.
-  ATTACHMENT_STORAGE="local"
-
   if [[ "$TLS_MODE" == "http-lab" ]]; then
-    CADDY_HTTP_PORT_VAL="${PUBLIC_PORT:-80}"
-    CADDY_HTTPS_PORT_VAL="443"
+    CADDY_HTTP_PORT_VAL="${PUBLIC_PORT:-80}" CADDY_HTTPS_PORT_VAL="443"
   else
-    CADDY_HTTP_PORT_VAL="80"
-    CADDY_HTTPS_PORT_VAL="${PUBLIC_PORT:-443}"
+    CADDY_HTTP_PORT_VAL="80" CADDY_HTTPS_PORT_VAL="${PUBLIC_PORT:-443}"
   fi
-
-  NOVNC_PUBLIC_BASE_URL=""
-  if [[ -n "$OPENSTACK_NOVNC_UPSTREAM" ]]; then
-    NOVNC_PUBLIC_BASE_URL="${PUBLIC_ORIGIN}/vnc-proxy"
-  fi
-
-  # Never activate quick-tunnel (cloudflared) in offline deployments (P0-3)
-  COMPOSE_PROFILES_VAL="direct-tls"
+  NOVNC_PUBLIC_BASE_URL="${OPENSTACK_NOVNC_UPSTREAM:+${PUBLIC_ORIGIN}/vnc-proxy}"
 
   ENV_TMP="${DEPLOY_DIR%/}/.env.tmp.$$"
   (
@@ -1002,7 +587,7 @@ else
 
 NODE_ENV=production
 COMPOSE_PROJECT_NAME=cyber_range_openstack
-COMPOSE_PROFILES=${COMPOSE_PROFILES_VAL}
+COMPOSE_PROFILES=direct-tls
 
 CYBER_RANGE_IMAGE_TAG=${IMAGE_TAG}
 KEYCLOAK_IMAGE=${KEYCLOAK_IMAGE_REF}
@@ -1119,7 +704,7 @@ OPENSTACK_REGISTRY_USERNAME=
 OPENSTACK_REGISTRY_PASSWORD=
 
 OPENSTACK_SWIFT_ENABLED=${SWIFT_ENABLED}
-TEACHING_ATTACHMENT_STORAGE=${ATTACHMENT_STORAGE}
+TEACHING_ATTACHMENT_STORAGE=local
 TEACHING_ATTACHMENT_ENVIRONMENT=production
 TEACHING_ATTACHMENT_LOCAL_ROOT=/var/lib/cyber-range/teaching-attachments
 PLATFORM_BACKUP_LOCAL_DIR=/var/lib/cyber-range/backups
@@ -1130,30 +715,21 @@ EOF
   log_info "Atomically generated ${TARGET_ENV_FILE} with high-entropy secrets (mode 0600)."
 fi
 
-# 7. Verify loaded offline images, start platform stack & verify health checks (P1-2)
+# 7. Verify loaded offline images, start platform stack & verify health checks
 verify_required_docker_images() {
   local required_images=(
-    "postgres:16-alpine"
-    "${KEYCLOAK_IMAGE_REF}"
-    "cyber-range-keycloak:${KEYCLOAK_TAG}"
-    "cyber-range-api:${IMAGE_TAG}"
-    "cyber-range-provisioner-worker:${IMAGE_TAG}"
-    "cyber-range-web:${IMAGE_TAG}"
-    "cyber-range-mcp:${IMAGE_TAG}"
-    "caddy:2.10-alpine"
+    "postgres:16-alpine" "${KEYCLOAK_IMAGE_REF}" "cyber-range-keycloak:${KEYCLOAK_TAG}"
+    "cyber-range-api:${IMAGE_TAG}" "cyber-range-provisioner-worker:${IMAGE_TAG}"
+    "cyber-range-web:${IMAGE_TAG}" "cyber-range-mcp:${IMAGE_TAG}" "caddy:2.10-alpine"
   )
-  local missing=0
-  local img
+  local missing=0 img
   for img in "${required_images[@]}"; do
     if ! docker image inspect "$img" >/dev/null 2>&1; then
       log_err "Required offline Docker image is not loaded locally: ${img}"
       missing=$((missing + 1))
     fi
   done
-  if [[ "$missing" -gt 0 ]]; then
-    log_err "${missing} required offline image(s) missing. Run without --skip-docker-load or load them before startup."
-    exit 1
-  fi
+  [[ "$missing" -eq 0 ]] || die "${missing} required offline image(s) missing. Run without --skip-docker-load or load them before startup."
   log_info "All required offline runtime Docker images verified (including API image used by billing-worker via docker-compose.openstack.yml)."
 }
 
@@ -1161,20 +737,15 @@ if [[ "$SKIP_START" -eq 0 ]]; then
   for cf in "${COMPOSE_FILES[@]}"; do
     if [[ ! -f "$cf" ]]; then
       log_err "Required compose file missing: ${cf}"
-      log_err "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml (which pins billing-worker offline)."
-      exit 1
+      die "Ensure --deploy-dir points to deploy/current-system with docker-compose.openstack.yml (which pins billing-worker offline)."
     fi
   done
 
   verify_required_docker_images
+  compose_cmd "$DEPLOY_DIR" "$TARGET_ENV_FILE" "" "${COMPOSE_FILES[@]}"
 
   log_info "Starting Cyber Range platform stack with Docker Compose..."
-  docker compose \
-    --env-file "$TARGET_ENV_FILE" \
-    -f "${COMPOSE_FILES[0]}" \
-    -f "${COMPOSE_FILES[1]}" \
-    -f "${COMPOSE_FILES[2]}" \
-    up -d --no-build
+  "${COMPOSE_CMD[@]}" up -d --no-build
 
   log_info "Waiting for service health checks..."
   wait_http_ok "API" "http://127.0.0.1:3001/health" 45 2
@@ -1182,36 +753,19 @@ if [[ "$SKIP_START" -eq 0 ]]; then
   wait_http_ok "Web UI" "http://127.0.0.1:3000/runtime-config.json" 30 2
 
   log_info "Verifying idempotent Prisma database migrations (prisma migrate deploy)..."
-  docker compose \
-    --env-file "$TARGET_ENV_FILE" \
-    -f "${COMPOSE_FILES[0]}" \
-    -f "${COMPOSE_FILES[1]}" \
-    -f "${COMPOSE_FILES[2]}" \
-    exec -T api pnpm --filter @aliyun-cyber-range/database prisma:migrate:deploy
+  "${COMPOSE_CMD[@]}" exec -T api pnpm --filter @aliyun-cyber-range/database prisma:migrate:deploy
 
   SYNC_KC_SCRIPT="${BUNDLE_DIR}/scripts/sync-keycloak-realm.sh"
-  if [[ ! -x "$SYNC_KC_SCRIPT" && -x "${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh" ]]; then
-    SYNC_KC_SCRIPT="${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh"
-  fi
+  [[ ! -x "$SYNC_KC_SCRIPT" && -x "${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh" ]] && SYNC_KC_SCRIPT="${SCRIPT_DIR}/../deploy/sync-keycloak-realm.sh"
   if [[ -x "$SYNC_KC_SCRIPT" ]]; then
     log_info "Reconciling live Keycloak realm & OIDC client settings (fresh install & upgrade safe)..."
-    "$SYNC_KC_SCRIPT" \
-      --public-url "$PUBLIC_ORIGIN" \
-      --env-file "$TARGET_ENV_FILE" \
-      --compose-dir "$DEPLOY_DIR" \
-      --compose-file "${COMPOSE_FILES[0]}" \
-      --compose-file "${COMPOSE_FILES[1]}" \
-      --compose-file "${COMPOSE_FILES[2]}"
+    "$SYNC_KC_SCRIPT" --public-url "$PUBLIC_ORIGIN" --env-file "$TARGET_ENV_FILE" --compose-dir "$DEPLOY_DIR" \
+      --compose-file "${COMPOSE_FILES[0]}" --compose-file "${COMPOSE_FILES[1]}" --compose-file "${COMPOSE_FILES[2]}"
   else
     log_warn "sync-keycloak-realm.sh not found; skipping live Keycloak realm reconciliation."
   fi
 
-  # Idempotent unified-mode first-boot bootstrap:
-  #   1) Ensures dedicated keycloak-provisioner service-account client (for creating class learners)
-  #   2) On a brand-new installation (single unbound/pending admin seed in Postgres + 0 human users
-  #      in Keycloak), creates ADMIN_USERNAME with ADMIN_PASSWORD + cyber-range admin role, binds
-  #      PlatformUser(id='admin') to (oidcIssuer, oidcSubject), and activates legacy-admin-admin.
-  #   All secrets are streamed via stdin (.env file) to the api container — never passed in argv.
+  # Idempotent unified-mode first-boot bootstrap (zero argv secrets — .env streamed over stdin)
   EFFECTIVE_AUTH_MODE=$(read_env_value "$TARGET_ENV_FILE" "PLATFORM_AUTH_MODE" || true)
   if [[ "$EFFECTIVE_AUTH_MODE" == "keycloak" ]]; then
     PG_USER_BOOT=$(read_env_value "$TARGET_ENV_FILE" "POSTGRES_USER" || true); PG_USER_BOOT="${PG_USER_BOOT:-postgres}"
@@ -1220,27 +774,16 @@ if [[ "$SKIP_START" -eq 0 ]]; then
     BOOT_OIDC_ISSUER="${BOOT_OIDC_ISSUER:-${KEYCLOAK_ORIGIN}/realms/cyber-range}"
     BOOT_ADMIN_USER=$(read_env_value "$TARGET_ENV_FILE" "ADMIN_USERNAME" || true); BOOT_ADMIN_USER="${BOOT_ADMIN_USER:-admin}"
 
-    NEED_FIRST_ADMIN=$(docker compose \
-      --env-file "$TARGET_ENV_FILE" \
-      -f "${COMPOSE_FILES[0]}" \
-      -f "${COMPOSE_FILES[1]}" \
-      -f "${COMPOSE_FILES[2]}" \
-      exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" -tA -v issuer="$BOOT_OIDC_ISSUER" <<'SQL'
+    NEED_FIRST_ADMIN=$("${COMPOSE_CMD[@]}" exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" -tA -v issuer="$BOOT_OIDC_ISSUER" <<'SQL'
 SELECT CASE
   WHEN (SELECT COUNT(*) FROM "PlatformUser") = 1
    AND EXISTS (
      SELECT 1 FROM "PlatformUser" u
      JOIN "UserRoleAssignment" g
-       ON g."userId" = u.id
-      AND g.id = 'legacy-admin-admin'
-      AND g."roleId" = 'role-platform-admin'
-      AND g."scopeType" = 'platform'
-      AND g."scopeId" = ''
-      AND g."grantedByUserId" IS NULL
-      AND g."revokedAt" IS NULL
-     WHERE u.id = 'admin'
-       AND u."isPlatformManager" = true
-       AND u.status = 'active'
+       ON g."userId" = u.id AND g.id = 'legacy-admin-admin' AND g."roleId" = 'role-platform-admin'
+      AND g."scopeType" = 'platform' AND g."scopeId" = ''
+      AND g."grantedByUserId" IS NULL AND g."revokedAt" IS NULL
+     WHERE u.id = 'admin' AND u."isPlatformManager" = true AND u.status = 'active'
        AND g.status IN ('pending', 'active')
        AND (u."oidcSubject" IS NULL OR (g.status = 'pending' AND u."oidcIssuer" = :'issuer'))
    )
@@ -1251,14 +794,10 @@ SQL
     NEED_FIRST_ADMIN=$(printf '%s' "$NEED_FIRST_ADMIN" | tr -d '[:space:]')
 
     log_info "Ensuring unified Keycloak provisioner client & initial admin identity (idempotent, zero argv secrets)..."
-    BOOT_SUBJECT=$(docker compose \
-      --env-file "$TARGET_ENV_FILE" \
-      -f "${COMPOSE_FILES[0]}" \
-      -f "${COMPOSE_FILES[1]}" \
-      -f "${COMPOSE_FILES[2]}" \
-      exec -T api node -e '
+    BOOT_SUBJECT=$("${COMPOSE_CMD[@]}" exec -T api node -e '
 const fs = require("node:fs");
 const needFirstAdmin = process.argv[1] === "1";
+const enc = (s) => encodeURIComponent(s);
 
 function parseEnv(raw) {
   const out = {};
@@ -1268,12 +807,9 @@ function parseEnv(raw) {
     const cleaned = trimmed.replace(/^export\s+/, "");
     const idx = cleaned.indexOf("=");
     if (idx <= 0) continue;
-    const k = cleaned.slice(0, idx).trim();
     let v = cleaned.slice(idx + 1).trim();
-    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
-      v = v.slice(1, -1);
-    }
-    out[k] = v;
+    if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) v = v.slice(1, -1);
+    out[cleaned.slice(0, idx).trim()] = v;
   }
   return out;
 }
@@ -1290,22 +826,26 @@ async function main() {
   const env = parseEnv(fs.readFileSync(0, "utf8"));
   const base = (env.KEYCLOAK_ADMIN_BASE_URL || "http://keycloak:8080").replace(/\/+$/, "");
   const realm = env.KEYCLOAK_REALM || "cyber-range";
-  const kcUser = env.KEYCLOAK_ADMIN_USERNAME || "admin";
   const kcPass = env.KEYCLOAK_ADMIN_PASSWORD || "";
   if (!kcPass) throw new Error("KEYCLOAK_ADMIN_PASSWORD missing in .env");
 
   const tokenRes = await fetchJson(`${base}/realms/master/protocol/openid-connect/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: kcUser, password: kcPass }),
+    body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: env.KEYCLOAK_ADMIN_USERNAME || "admin", password: kcPass }),
   });
-  if (!tokenRes.ok || !tokenRes.json?.access_token) {
-    throw new Error(`Keycloak admin auth failed (HTTP ${tokenRes.status}).`);
-  }
+  if (!tokenRes.ok || !tokenRes.json?.access_token) throw new Error(`Keycloak admin auth failed (HTTP ${tokenRes.status}).`);
   const token = tokenRes.json.access_token;
   const authGet = { Authorization: `Bearer ${token}` };
   const authJson = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  const realmUrl = `${base}/admin/realms/${encodeURIComponent(realm)}`;
+  const realmUrl = `${base}/admin/realms/${enc(realm)}`;
+
+  const kcGet = async (path, err, expect) => {
+    const res = await fetchJson(`${realmUrl}${path}`, { method: "GET", headers: authGet });
+    const ok = res.ok && (!expect || (expect === "array" ? Array.isArray(res.json) : Boolean(res.json?.id)));
+    if (!ok) throw new Error(`${err} (HTTP ${res.status}).`);
+    return res.json;
+  };
 
   // 1. Ensure dedicated keycloak-provisioner service-account client (never overwrites existing secret)
   const unifiedClientId = env.OIDC_UNIFIED_CLIENT_ID || "cyber-range";
@@ -1316,208 +856,126 @@ async function main() {
       name: "identity-subject",
       protocol: "openid-connect",
       protocolMapper: "oidc-usermodel-property-mapper",
-      config: {
-        "access.token.claim": "true",
-        "user.attribute": "id",
-        "claim.name": "sub",
-        "jsonType.label": "String",
-        "id.token.claim": "true",
-        "introspection.token.claim": "true",
-      },
+      config: { "access.token.claim": "true", "user.attribute": "id", "claim.name": "sub", "jsonType.label": "String", "id.token.claim": "true", "introspection.token.claim": "true" },
     },
     {
       name: "realm-management-roles",
       protocol: "openid-connect",
       protocolMapper: "oidc-usermodel-client-role-mapper",
-      config: {
-        "access.token.claim": "true",
-        "usermodel.clientRoleMapping.clientId": "realm-management",
-        "claim.name": "resource_access.realm-management.roles",
-        "jsonType.label": "String",
-        "multivalued": "true",
-      },
+      config: { "access.token.claim": "true", "usermodel.clientRoleMapping.clientId": "realm-management", "claim.name": "resource_access.realm-management.roles", "jsonType.label": "String", "multivalued": "true" },
     },
   ];
+
   if (provClientId && provSecret && provClientId !== unifiedClientId) {
-    const provList = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
-    if (!provList.ok || !Array.isArray(provList.json)) {
-      throw new Error(`Failed to query provisioner client "${provClientId}" (HTTP ${provList.status}).`);
-    }
-    let prov = provList.json.find((c) => c && c.clientId === provClientId) || null;
+    const findProv = async (verb) => (await kcGet(`/clients?clientId=${enc(provClientId)}`, `Failed to ${verb} provisioner client "${provClientId}"`, "array")).find((c) => c?.clientId === provClientId) || null;
+    let prov = await findProv("query");
     if (!prov) {
       const createProv = await fetchJson(`${realmUrl}/clients`, {
-        method: "POST",
-        headers: authJson,
+        method: "POST", headers: authJson,
         body: JSON.stringify({
-          clientId: provClientId,
-          name: "Platform Identity Provisioner",
-          enabled: true,
-          protocol: "openid-connect",
-          publicClient: false,
-          secret: provSecret,
-          standardFlowEnabled: false,
-          directAccessGrantsEnabled: false,
-          serviceAccountsEnabled: true,
-          redirectUris: [],
-          webOrigins: [],
-          protocolMappers: provMappers,
+          clientId: provClientId, name: "Platform Identity Provisioner", enabled: true, protocol: "openid-connect",
+          publicClient: false, secret: provSecret, standardFlowEnabled: false, directAccessGrantsEnabled: false,
+          serviceAccountsEnabled: true, redirectUris: [], webOrigins: [], protocolMappers: provMappers,
         }),
       });
       if (!createProv.ok) throw new Error(`Failed to create provisioner client (HTTP ${createProv.status}).`);
-      const reloadProv = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(provClientId)}`, { method: "GET", headers: authGet });
-      if (!reloadProv.ok || !Array.isArray(reloadProv.json)) {
-        throw new Error(`Failed to reload provisioner client "${provClientId}" (HTTP ${reloadProv.status}).`);
-      }
-      prov = reloadProv.json.find((c) => c && c.clientId === provClientId) || null;
+      prov = await findProv("reload");
       console.error(`[install] Provisioned Keycloak client "${provClientId}".`);
     }
     if (!prov?.id) throw new Error(`Provisioner client "${provClientId}" ID could not be resolved.`);
 
-    const scopesRes = await fetchJson(`${realmUrl}/client-scopes`, { method: "GET", headers: authGet });
-    if (!scopesRes.ok || !Array.isArray(scopesRes.json)) {
-      throw new Error(`Failed to list client scopes (HTTP ${scopesRes.status}).`);
-    }
-    const kcAdminScope = scopesRes.json.find((s) => s && s.name === "kc-admin-api");
+    const scopes = await kcGet("/client-scopes", "Failed to list client scopes", "array");
+    const kcAdminScope = scopes.find((s) => s?.name === "kc-admin-api");
     if (!kcAdminScope?.id) throw new Error("Required client scope kc-admin-api not found in realm.");
-    const curOpt = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes`, { method: "GET", headers: authGet });
-    if (!curOpt.ok || !Array.isArray(curOpt.json)) {
-      throw new Error(`Failed to read provisioner optional client scopes (HTTP ${curOpt.status}).`);
-    }
-    if (!curOpt.json.some((s) => s && s.name === "kc-admin-api")) {
-      const putScope = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/optional-client-scopes/${encodeURIComponent(kcAdminScope.id)}`, { method: "PUT", headers: authGet });
+    const curOpt = await kcGet(`/clients/${enc(prov.id)}/optional-client-scopes`, "Failed to read provisioner optional client scopes", "array");
+    if (!curOpt.some((s) => s?.name === "kc-admin-api")) {
+      const putScope = await fetchJson(`${realmUrl}/clients/${enc(prov.id)}/optional-client-scopes/${enc(kcAdminScope.id)}`, { method: "PUT", headers: authGet });
       if (!putScope.ok) throw new Error(`Failed to attach kc-admin-api optional scope to provisioner client (HTTP ${putScope.status}).`);
     }
 
-    const mappersUrl = `${realmUrl}/clients/${encodeURIComponent(prov.id)}/protocol-mappers/models`;
-    const curMappers = await fetchJson(mappersUrl, { method: "GET", headers: authGet });
-    if (!curMappers.ok || !Array.isArray(curMappers.json)) {
-      throw new Error(`Failed to list provisioner protocol mappers (HTTP ${curMappers.status}).`);
-    }
+    const mappersUrl = `${realmUrl}/clients/${enc(prov.id)}/protocol-mappers/models`;
+    const curMappers = await kcGet(`/clients/${enc(prov.id)}/protocol-mappers/models`, "Failed to list provisioner protocol mappers", "array");
     for (const mapper of provMappers) {
-      if (!curMappers.json.some((m) => m && m.name === mapper.name)) {
+      if (!curMappers.some((m) => m?.name === mapper.name)) {
         const addMapper = await fetchJson(mappersUrl, { method: "POST", headers: authJson, body: JSON.stringify(mapper) });
         if (!addMapper.ok) throw new Error(`Failed to add provisioner protocol mapper "${mapper.name}" (HTTP ${addMapper.status}).`);
       }
     }
 
-    const saRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(prov.id)}/service-account-user`, { method: "GET", headers: authGet });
-    if (!saRes.ok || !saRes.json?.id) throw new Error(`Failed to resolve provisioner service account user (HTTP ${saRes.status}).`);
-    const rmList = await fetchJson(`${realmUrl}/clients?clientId=realm-management`, { method: "GET", headers: authGet });
-    const rmClient = rmList.ok && Array.isArray(rmList.json) ? rmList.json.find((c) => c && c.clientId === "realm-management") : null;
-    if (!rmClient?.id) throw new Error(`Failed to resolve realm-management client (HTTP ${rmList.status}).`);
-    const rmRolesRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(rmClient.id)}/roles`, { method: "GET", headers: authGet });
-    if (!rmRolesRes.ok || !Array.isArray(rmRolesRes.json)) {
-      throw new Error(`Failed to list realm-management roles (HTTP ${rmRolesRes.status}).`);
-    }
+    const saUser = await kcGet(`/clients/${enc(prov.id)}/service-account-user`, "Failed to resolve provisioner service account user", "id");
+    const rmClients = await kcGet("/clients?clientId=realm-management", "Failed to resolve realm-management client", "array");
+    const rmClient = rmClients.find((c) => c?.clientId === "realm-management");
+    if (!rmClient?.id) throw new Error("Failed to resolve realm-management client.");
+    const rmRoles = await kcGet(`/clients/${enc(rmClient.id)}/roles`, "Failed to list realm-management roles", "array");
     const desired = new Set(["view-users", "query-users", "manage-users", "query-clients", "view-clients", "view-realm"]);
-    const toGrant = rmRolesRes.json.filter((r) => r && desired.has(r.name));
+    const toGrant = rmRoles.filter((r) => r && desired.has(r.name));
     if (toGrant.length !== desired.size) throw new Error("Missing expected realm-management roles for provisioner service account.");
-    const grantProvRoles = await fetchJson(`${realmUrl}/users/${encodeURIComponent(saRes.json.id)}/role-mappings/clients/${encodeURIComponent(rmClient.id)}`, {
-      method: "POST",
-      headers: authJson,
-      body: JSON.stringify(toGrant),
+    const grantProvRoles = await fetchJson(`${realmUrl}/users/${enc(saUser.id)}/role-mappings/clients/${enc(rmClient.id)}`, {
+      method: "POST", headers: authJson, body: JSON.stringify(toGrant),
     });
     if (!grantProvRoles.ok) throw new Error(`Failed to grant realm-management roles to provisioner service account (HTTP ${grantProvRoles.status}).`);
   }
 
   // 2. Bootstrap initial admin user ONLY on a fresh installation with unbound/pending admin seed
-  if (!needFirstAdmin) {
-    return;
-  }
+  if (!needFirstAdmin) return;
   const adminUsername = (env.ADMIN_USERNAME || "admin").trim();
   const adminPassword = env.ADMIN_PASSWORD || "";
-  const usersRes = await fetchJson(`${realmUrl}/users?max=100`, { method: "GET", headers: authGet });
-  if (!usersRes.ok || !Array.isArray(usersRes.json)) {
-    throw new Error(`Failed to query Keycloak users (HTTP ${usersRes.status}).`);
-  }
-  const humans = usersRes.json.filter((u) => u && !u.serviceAccountClientId && !String(u.username || "").startsWith("service-account-"));
+  const users = await kcGet("/users?max=100", "Failed to query Keycloak users", "array");
+  const humans = users.filter((u) => u && !u.serviceAccountClientId && !String(u.username || "").startsWith("service-account-"));
   if (humans.length > 1 || (humans.length === 1 && humans[0].username !== adminUsername)) {
     console.error("[install] Existing human Keycloak users detected; skipping automatic first-admin bootstrap.");
     return;
   }
-  const unifiedList = await fetchJson(`${realmUrl}/clients?clientId=${encodeURIComponent(unifiedClientId)}`, { method: "GET", headers: authGet });
-  const unifiedClient = Array.isArray(unifiedList.json) ? unifiedList.json.find((c) => c && c.clientId === unifiedClientId) : null;
+  const unifiedClient = (await kcGet(`/clients?clientId=${enc(unifiedClientId)}`, `Failed to query unified client "${unifiedClientId}"`, "array")).find((c) => c?.clientId === unifiedClientId);
   if (!unifiedClient?.id) throw new Error(`Unified client "${unifiedClientId}" not found in realm "${realm}".`);
-  const adminRoleRes = await fetchJson(`${realmUrl}/clients/${encodeURIComponent(unifiedClient.id)}/roles/admin`, { method: "GET", headers: authGet });
-  if (!adminRoleRes.ok || !adminRoleRes.json?.id) throw new Error("Unified client admin role not found.");
+  const adminRole = await kcGet(`/clients/${enc(unifiedClient.id)}/roles/admin`, "Unified client admin role not found", "id");
 
   let subjectId = "";
   if (humans.length === 0) {
-    if (!adminPassword || adminPassword === "change-me") {
-      throw new Error("ADMIN_PASSWORD must be set to a strong password for initial admin bootstrap.");
-    }
+    if (!adminPassword || adminPassword === "change-me") throw new Error("ADMIN_PASSWORD must be set to a strong password for initial admin bootstrap.");
     const createRes = await fetchJson(`${realmUrl}/users`, {
-      method: "POST",
-      headers: authJson,
+      method: "POST", headers: authJson,
       body: JSON.stringify({
-        username: adminUsername,
-        enabled: true,
-        email: `${adminUsername}@bootstrap.invalid`,
-        emailVerified: true,
-        firstName: "Platform",
-        lastName: "Admin",
-        requiredActions: [],
+        username: adminUsername, enabled: true, email: `${adminUsername}@bootstrap.invalid`, emailVerified: true,
+        firstName: "Platform", lastName: "Admin", requiredActions: [],
         credentials: [{ type: "password", value: adminPassword, temporary: false }],
       }),
     });
     if (!createRes.ok) throw new Error(`Failed to create initial admin user (HTTP ${createRes.status}).`);
-    const loc = createRes.headers.get("location") || "";
-    subjectId = loc.replace(/\/+$/, "").split("/").pop() || "";
+    subjectId = (createRes.headers.get("location") || "").replace(/\/+$/, "").split("/").pop() || "";
     console.error(`[install] Created initial Keycloak admin user "${adminUsername}".`);
   } else {
     subjectId = humans[0].id || "";
   }
   if (!subjectId) {
-    const matchRes = await fetchJson(`${realmUrl}/users?username=${encodeURIComponent(adminUsername)}&exact=true`, { method: "GET", headers: authGet });
-    const match = Array.isArray(matchRes.json) ? matchRes.json.find((u) => u && u.username === adminUsername && u.enabled) : null;
-    subjectId = match?.id || "";
+    const matchRes = await fetchJson(`${realmUrl}/users?username=${enc(adminUsername)}&exact=true`, { method: "GET", headers: authGet });
+    subjectId = (Array.isArray(matchRes.json) ? matchRes.json.find((u) => u?.username === adminUsername && u.enabled) : null)?.id || "";
   }
   if (!subjectId) throw new Error("Could not resolve initial admin subject in Keycloak.");
 
-  const rolePath = `${realmUrl}/users/${encodeURIComponent(subjectId)}/role-mappings/clients/${encodeURIComponent(unifiedClient.id)}`;
+  const rolePath = `${realmUrl}/users/${enc(subjectId)}/role-mappings/clients/${enc(unifiedClient.id)}`;
   const compRes = await fetchJson(`${rolePath}/composite`, { method: "GET", headers: authGet });
-  const hasAdminRole = Array.isArray(compRes.json) && compRes.json.some((r) => r && r.id === adminRoleRes.json.id);
-  if (!hasAdminRole) {
-    const grantRes = await fetchJson(rolePath, { method: "POST", headers: authJson, body: JSON.stringify([adminRoleRes.json]) });
+  if (!(Array.isArray(compRes.json) && compRes.json.some((r) => r?.id === adminRole.id))) {
+    const grantRes = await fetchJson(rolePath, { method: "POST", headers: authJson, body: JSON.stringify([adminRole]) });
     if (!grantRes.ok) throw new Error(`Failed to grant admin role to initial admin (HTTP ${grantRes.status}).`);
   }
   process.stdout.write(subjectId);
 }
 
-main().catch((err) => {
-  console.error(`[install] ERROR: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+main().catch((err) => { console.error(`[install] ERROR: ${err instanceof Error ? err.message : String(err)}`); process.exit(1); });
 ' "$NEED_FIRST_ADMIN" < "$TARGET_ENV_FILE")
 
     BOOT_SUBJECT=$(printf '%s' "$BOOT_SUBJECT" | tr -d '[:space:]')
     if [[ "$NEED_FIRST_ADMIN" == "1" && -n "$BOOT_SUBJECT" ]]; then
       log_info "Binding initial PlatformUser(id='admin') to Keycloak subject and activating platform_admin grant..."
-      docker compose \
-        --env-file "$TARGET_ENV_FILE" \
-        -f "${COMPOSE_FILES[0]}" \
-        -f "${COMPOSE_FILES[1]}" \
-        -f "${COMPOSE_FILES[2]}" \
-        exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" \
-        -v ON_ERROR_STOP=1 \
-        -v admin_user="$BOOT_ADMIN_USER" \
-        -v oidc_issuer="$BOOT_OIDC_ISSUER" \
-        -v admin_subject="$BOOT_SUBJECT" <<'SQL'
+      "${COMPOSE_CMD[@]}" exec -T postgres psql -U "$PG_USER_BOOT" -d "$PG_DB_BOOT" -v ON_ERROR_STOP=1 \
+        -v admin_user="$BOOT_ADMIN_USER" -v oidc_issuer="$BOOT_OIDC_ISSUER" -v admin_subject="$BOOT_SUBJECT" <<'SQL'
 BEGIN;
 LOCK TABLE "PlatformUser" IN SHARE ROW EXCLUSIVE MODE;
 UPDATE "PlatformUser"
-SET username = :'admin_user',
-    "loginUsername" = :'admin_user',
-    "oidcIssuer" = :'oidc_issuer',
-    "oidcSubject" = :'admin_subject'
-WHERE id = 'admin'
-  AND "oidcSubject" IS NULL
-  AND "oidcIssuer" IS NULL;
-UPDATE "UserRoleAssignment"
-SET status = 'active'
-WHERE id = 'legacy-admin-admin'
-  AND "userId" = 'admin'
-  AND status = 'pending';
+SET username = :'admin_user', "loginUsername" = :'admin_user', "oidcIssuer" = :'oidc_issuer', "oidcSubject" = :'admin_subject'
+WHERE id = 'admin' AND "oidcSubject" IS NULL AND "oidcIssuer" IS NULL;
+UPDATE "UserRoleAssignment" SET status = 'active' WHERE id = 'legacy-admin-admin' AND "userId" = 'admin' AND status = 'pending';
 COMMIT;
 SQL
       log_info "Initial unified admin identity bound and activated."
@@ -1530,16 +988,13 @@ fi
 # 8. Optional seed challenge image push when --private-registry targets an OpenStack-side Harbor/OCI registry
 if [[ "$SKIP_SEED_PUSH" -eq 0 && -n "$PRIVATE_REGISTRY" && -d "${BUNDLE_DIR}/seed-images" ]]; then
   seed_archives=()
-  while IFS= read -r sa; do
-    [[ -n "$sa" ]] && seed_archives+=("$sa")
-  done < <(find "${BUNDLE_DIR}/seed-images" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' \) | sort)
+  while IFS= read -r sa; do [[ -n "$sa" ]] && seed_archives+=("$sa"); done \
+    < <(find "${BUNDLE_DIR}/seed-images" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' \) | sort)
 
   if [[ ${#seed_archives[@]} -gt 0 ]]; then
     REG_URL="${PRIVATE_REGISTRY_SCHEME}://${PRIVATE_REGISTRY}/v2/"
     REG_CURL_ARGS=()
-    if [[ "$PRIVATE_REGISTRY_SCHEME" == "https" && -r "${TARGET_TLS_DIR}/ca.crt" ]]; then
-      REG_CURL_ARGS=(--cacert "${TARGET_TLS_DIR}/ca.crt")
-    fi
+    [[ "$PRIVATE_REGISTRY_SCHEME" == "https" && -r "${TARGET_TLS_DIR}/ca.crt" ]] && REG_CURL_ARGS=(--cacert "${TARGET_TLS_DIR}/ca.crt")
     log_info "Loading and pushing seed challenge images to private registry (${REG_URL})..."
     wait_http_ok "Private Registry" "$REG_URL" 20 2 "${REG_CURL_ARGS[@]+"${REG_CURL_ARGS[@]}"}" || {
       log_warn "Private registry at ${REG_URL} is not reachable; skipping seed push (re-run once registry is up)."

@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type BillingReconciliationResource, type BillingSummary, PlatformApiClient, type PlatformApiClientLike } from '@aliyun-cyber-range/platform-api-client';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-import { createHttpApp } from '../src/http-app';
 import { pickRole } from '../src/sdk-server';
 import { createToolRegistry } from '../src/server';
 import { billingTools } from '../src/tools/billing';
@@ -11,6 +8,7 @@ import { billingReconciliationResourceSchema, billingSummaryOutputSchema, billin
 import { rangeTools } from '../src/tools/ranges';
 import { settingsTools } from '../src/tools/settings';
 import { templateTools } from '../src/tools/templates';
+import { withMcpHttpServer } from './support/mcp-test-harness';
 
 const account = { cloudWorkspaceId: 'space-a', id: 'context-a', provider: 'alibaba_cloud' as const, displayName: '训练地域', accountUid: '111', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', isActive: false, status: 'ready' as const, imageImportBucket: '', bucketStatus: 'unconfigured' };
 const space = { id: 'space-a', provider: 'alibaba_cloud' as const, accountUid: '111', displayName: '训练账号', isReadOnly: false, activeCloudAccountContextId: account.id, contexts: [account], capabilities: { provisioning: true, imageImport: false, billingSync: true } };
@@ -82,20 +80,16 @@ describe('cloud workspaces, OpenStack Stage 4B, billing & single-instance MCP co
     const pendingSummary: BillingSummary = { startAt: '2026-10-10', endAt: '2026-10-10', billingScope: 'platform_resources', billingStatus: 'provisional', platformBillingStartedAt: '2026-10-01T00:00:00.000Z', totalPretaxAmount: 0, platformPretaxAmount: 0, anomalyCount: 0, resourcesWithoutBillCount: 1, unallocatedCurrencyTotals: [], resourcesWithoutBill: [{ ...pendingResource, proofFailureReason: 'BILL_DETAILS_PENDING' }], reconciliationIssues: [{ resourceType: 'unknown', resourceCount: 1, reason: 'Source evidence needs verification', resources: [pendingResource] }], resourceTypeTotals: [], dailyTotals: [] };
 
     const fetch = vi.fn(async () => new Response(JSON.stringify(pendingSummary)));
-    const server = createHttpApp({ host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://fixture.invalid' }, {
-      authenticateRequest: async () => ({ token: 'fixture-inbound', clientId: 'fixture', scopes: ['billing:read'], extra: { role: 'admin' } }),
-      client: new PlatformApiClient({ baseUrl: 'https://fixture.invalid', token: 'fixture-token', cloudWorkspaceId: 'ws-ali', fetch: fetch as typeof globalThis.fetch }),
-    });
-    const client = new Client({ name: 'billing-output-contract', version: '1.0.0' });
-    try {
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const port = (server.address() as any).port;
-      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
-      await expect(client.callTool({ name: 'billing_summary_get', arguments: { startAt: '2026-10-10', endAt: '2026-10-10' } })).resolves.toMatchObject({ structuredContent: { result: pendingSummary } });
-    } finally {
-      await client.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    await withMcpHttpServer(
+      {
+        authenticateRequest: async () => ({ token: 'fixture-inbound', clientId: 'fixture', scopes: ['billing:read'], extra: { role: 'admin' } }),
+        client: new PlatformApiClient({ baseUrl: 'https://fixture.invalid', token: 'fixture-token', cloudWorkspaceId: 'ws-ali', fetch: fetch as typeof globalThis.fetch }),
+      },
+      (app) => app.withClient(async (client) => {
+        await expect(client.callTool({ name: 'billing_summary_get', arguments: { startAt: '2026-10-10', endAt: '2026-10-10' } })).resolves.toMatchObject({ structuredContent: { result: pendingSummary } });
+      }, { name: 'billing-output-contract' }),
+      { platformApiBaseUrl: 'https://fixture.invalid' },
+    );
 
     expect(billingReconciliationResourceSchema.safeParse({ ...pendingResource, password: 'secret' }).success).toBe(false);
     expect(billingUserSummarySchema.safeParse({ userId: 'u1', username: 'u1', pretaxAmount: null, currency: null, amounts: [{ currency: 'CNY', pretaxAmount: 1 }, { currency: 'USD', pretaxAmount: 2 }], itemCount: 2, launchCount: 1 }).success).toBe(true);

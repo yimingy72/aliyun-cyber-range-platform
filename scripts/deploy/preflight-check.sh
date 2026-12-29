@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==============================================================================
-# preflight-check.sh
-#
 # Read-only intranet pre-deployment & upgrade doctor for the Cyber Range Platform.
-#
-# Checks:
-#   - Docker Engine & Docker Compose v2 (>= 2.24.4)
-#   - BuildKit / docker buildx availability (graceful warning if absent)
-#   - Disk space, RAM & swap
-#   - Host port availability (distinguishing active project containers)
-#   - .env permissions (0600), required keys, weak/placeholder secrets, URL sanity
-#   - TLS certificate expiry and SAN match against PLATFORM_PUBLIC_URL / CADDY_PUBLIC_HOST
-#   - Postgres connectivity on upgrade deployments
-# ==============================================================================
 
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -25,19 +12,9 @@ for _c in "${SCRIPT_DIR}/lib/common.sh" "${SCRIPT_DIR}/../lib/common.sh"; do
 done
 declare -F read_env_value >/dev/null || { printf '[FAIL] missing scripts/lib/common.sh\n' >&2; exit 1; }
 
-ENV_FILE=""
-COMPOSE_DIR=""
-DATA_DIR=""
-TLS_DIR=""
-MIN_DISK_GB=20
-FAIL_DISK_GB=5
-MIN_RAM_MB=4096
-FAIL_RAM_MB=2048
-STRICT=0
-
-PASS_COUNT=0
-WARN_COUNT=0
-FAIL_COUNT=0
+ENV_FILE="" COMPOSE_DIR="" DATA_DIR="" TLS_DIR=""
+MIN_DISK_GB=20 FAIL_DISK_GB=5 MIN_RAM_MB=4096 FAIL_RAM_MB=2048 STRICT=0
+PASS_COUNT=0 WARN_COUNT=0 FAIL_COUNT=0
 
 usage() {
   cat <<EOF
@@ -62,65 +39,29 @@ warn() { WARN_COUNT=$((WARN_COUNT + 1)); printf '[WARN] %s\n' "$*"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf '[FAIL] %s\n' "$*"; }
 
 version_gte() {
-  local v1="$1"
-  local v2="$2"
   local a1 a2 a3 b1 b2 b3
-  IFS='.' read -r a1 a2 a3 <<< "${v1#v}"
-  IFS='.' read -r b1 b2 b3 <<< "${v2#v}"
+  IFS='.' read -r a1 a2 a3 <<< "${1#v}"
+  IFS='.' read -r b1 b2 b3 <<< "${2#v}"
   a1="${a1%%[^0-9]*}"; a2="${a2%%[^0-9]*}"; a3="${a3%%[^0-9]*}"
   b1="${b1%%[^0-9]*}"; b2="${b2%%[^0-9]*}"; b3="${b3%%[^0-9]*}"
   a1="${a1:-0}"; a2="${a2:-0}"; a3="${a3:-0}"
   b1="${b1:-0}"; b2="${b2:-0}"; b3="${b3:-0}"
-  if (( 10#$a1 != 10#$b1 )); then (( 10#$a1 > 10#$b1 )); return $?; fi
-  if (( 10#$a2 != 10#$b2 )); then (( 10#$a2 > 10#$b2 )); return $?; fi
+  (( 10#$a1 != 10#$b1 )) && { (( 10#$a1 > 10#$b1 )); return $?; }
+  (( 10#$a2 != 10#$b2 )) && { (( 10#$a2 > 10#$b2 )); return $?; }
   (( 10#$a3 >= 10#$b3 ))
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --env-file)
-      require_opt_arg "$1" $#
-      ENV_FILE="$2"
-      shift 2
-      ;;
-    --compose-dir)
-      require_opt_arg "$1" $#
-      COMPOSE_DIR="$2"
-      shift 2
-      ;;
-    --data-dir)
-      require_opt_arg "$1" $#
-      DATA_DIR="$2"
-      shift 2
-      ;;
-    --tls-dir)
-      require_opt_arg "$1" $#
-      TLS_DIR="$2"
-      shift 2
-      ;;
-    --min-disk-gb)
-      require_opt_arg "$1" $#
-      MIN_DISK_GB="$2"
-      shift 2
-      ;;
-    --min-ram-mb)
-      require_opt_arg "$1" $#
-      MIN_RAM_MB="$2"
-      shift 2
-      ;;
-    --strict)
-      STRICT=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      printf '[FAIL] Unknown argument: %s\n' "$1" >&2
-      usage >&2
-      exit 2
-      ;;
+    --env-file)    require_opt_arg "$1" $#; ENV_FILE="$2"; shift 2 ;;
+    --compose-dir) require_opt_arg "$1" $#; COMPOSE_DIR="$2"; shift 2 ;;
+    --data-dir)    require_opt_arg "$1" $#; DATA_DIR="$2"; shift 2 ;;
+    --tls-dir)     require_opt_arg "$1" $#; TLS_DIR="$2"; shift 2 ;;
+    --min-disk-gb) require_opt_arg "$1" $#; MIN_DISK_GB="$2"; shift 2 ;;
+    --min-ram-mb)  require_opt_arg "$1" $#; MIN_RAM_MB="$2"; shift 2 ;;
+    --strict)      STRICT=1; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *)             printf '[FAIL] Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
@@ -130,18 +71,11 @@ if ! [[ "$MIN_DISK_GB" =~ ^[0-9]+$ && "$MIN_RAM_MB" =~ ^[0-9]+$ ]]; then
 fi
 
 if [[ -z "$COMPOSE_DIR" ]]; then
-  if [[ -n "$ENV_FILE" ]]; then
-    COMPOSE_DIR=$(CDPATH='' cd -- "$(dirname -- "$ENV_FILE")" && pwd)
-  elif [[ -d "./deploy/current-system" ]]; then
-    COMPOSE_DIR="./deploy/current-system"
-  else
-    COMPOSE_DIR="."
-  fi
+  if [[ -n "$ENV_FILE" ]]; then COMPOSE_DIR=$(CDPATH='' cd -- "$(dirname -- "$ENV_FILE")" && pwd)
+  elif [[ -d "./deploy/current-system" ]]; then COMPOSE_DIR="./deploy/current-system"
+  else COMPOSE_DIR="."; fi
 fi
-
-if [[ -z "$ENV_FILE" && -f "${COMPOSE_DIR%/}/.env" ]]; then
-  ENV_FILE="${COMPOSE_DIR%/}/.env"
-fi
+[[ -z "$ENV_FILE" && -f "${COMPOSE_DIR%/}/.env" ]] && ENV_FILE="${COMPOSE_DIR%/}/.env"
 
 printf '=== Cyber Range Platform Intranet Preflight Check ===\n'
 
@@ -175,13 +109,9 @@ else
 fi
 
 # 2. Disk space check
-if [[ -z "$DATA_DIR" && -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
-  DATA_DIR=$(read_env_value "$ENV_FILE" "CYBER_RANGE_DATA_DIR" || true)
-fi
+[[ -z "$DATA_DIR" && -n "$ENV_FILE" && -r "$ENV_FILE" ]] && DATA_DIR=$(read_env_value "$ENV_FILE" "CYBER_RANGE_DATA_DIR" || true)
 CHECK_DIR="${DATA_DIR:-$COMPOSE_DIR}"
-while [[ ! -d "$CHECK_DIR" && "$CHECK_DIR" != "/" ]]; do
-  CHECK_DIR=$(dirname "$CHECK_DIR")
-done
+while [[ ! -d "$CHECK_DIR" && "$CHECK_DIR" != "/" ]]; do CHECK_DIR=$(dirname "$CHECK_DIR"); done
 [[ -d "$CHECK_DIR" ]] || CHECK_DIR="/"
 
 avail_kb=$(df -Pk "$CHECK_DIR" 2>/dev/null | awk 'NR==2 { print $4 }')
@@ -199,8 +129,7 @@ else
 fi
 
 # 3. RAM & swap check
-ram_mb=""
-swap_mb=""
+ram_mb="" swap_mb=""
 if [[ -r /proc/meminfo ]]; then
   ram_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)
   swap_kb=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)
@@ -212,27 +141,18 @@ elif command -v sysctl >/dev/null 2>&1; then
 fi
 
 if [[ -n "$ram_mb" ]]; then
-  if (( ram_mb < FAIL_RAM_MB )); then
-    fail "Total RAM is ${ram_mb} MB (< ${FAIL_RAM_MB} MB minimum)."
-  elif (( ram_mb < MIN_RAM_MB )); then
-    warn "Total RAM is ${ram_mb} MB (recommended >= ${MIN_RAM_MB} MB)."
-  else
-    pass "Total RAM: ${ram_mb} MB${swap_mb:+ (swap: ${swap_mb} MB)}"
-  fi
+  if (( ram_mb < FAIL_RAM_MB )); then fail "Total RAM is ${ram_mb} MB (< ${FAIL_RAM_MB} MB minimum)."
+  elif (( ram_mb < MIN_RAM_MB )); then warn "Total RAM is ${ram_mb} MB (recommended >= ${MIN_RAM_MB} MB)."
+  else pass "Total RAM: ${ram_mb} MB${swap_mb:+ (swap: ${swap_mb} MB)}"; fi
 else
   warn "Could not determine system RAM."
 fi
 
 # 4. .env audit (permissions, required keys, weak defaults, URL consistency)
-PUBLIC_URL_VAL=""
-CADDY_HOST_VAL=""
-CADDY_HTTP_PORT_VAL="80"
-CADDY_HTTPS_PORT_VAL="443"
-POSTGRES_PORT_VAL="5432"
-PROJECT_NAME_VAL=""
+PUBLIC_URL_VAL="" CADDY_HOST_VAL=""
+CADDY_HTTP_PORT_VAL="80" CADDY_HTTPS_PORT_VAL="443" POSTGRES_PORT_VAL="5432" PROJECT_NAME_VAL=""
 
 if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
-  # Permissions check
   env_perm=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE" 2>/dev/null || true)
   if [[ "$env_perm" == "600" ]]; then
     pass ".env permissions are 0600 (${ENV_FILE})"
@@ -243,7 +163,6 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
   PUBLIC_URL_VAL=$(read_env_value "$ENV_FILE" "PLATFORM_PUBLIC_URL" || true)
   WEB_URL_VAL=$(read_env_value "$ENV_FILE" "WEB_PUBLIC_URL" || true)
   OIDC_ISSUER_VAL=$(read_env_value "$ENV_FILE" "OIDC_ISSUER" || true)
-  KC_HOST_VAL=$(read_env_value "$ENV_FILE" "KEYCLOAK_HOSTNAME" || true)
   CADDY_HOST_VAL=$(read_env_value "$ENV_FILE" "CADDY_PUBLIC_HOST" || true)
   CADDY_HTTP_PORT_VAL=$(read_env_value "$ENV_FILE" "CADDY_HTTP_PORT" || true); CADDY_HTTP_PORT_VAL="${CADDY_HTTP_PORT_VAL:-80}"
   CADDY_HTTPS_PORT_VAL=$(read_env_value "$ENV_FILE" "CADDY_HTTPS_PORT" || true); CADDY_HTTPS_PORT_VAL="${CADDY_HTTPS_PORT_VAL:-443}"
@@ -265,44 +184,37 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
     fail "Neither PLATFORM_PUBLIC_URL nor OIDC_ISSUER/WEB_PUBLIC_URL is configured in ${ENV_FILE}."
   fi
 
-  # Check consistency between PLATFORM_PUBLIC_URL and explicit OIDC_ISSUER if both set
   if [[ -n "$PUBLIC_URL_VAL" && -n "$OIDC_ISSUER_VAL" ]]; then
     norm_pub="${PUBLIC_URL_VAL%/}"
     case "$OIDC_ISSUER_VAL" in
-      "${norm_pub}/realms/"*)
-        pass "OIDC_ISSUER aligns with PLATFORM_PUBLIC_URL"
-        ;;
-      *)
-        warn "OIDC_ISSUER (${OIDC_ISSUER_VAL}) does not match PLATFORM_PUBLIC_URL (${norm_pub}); verify if split-domain is intentional."
-        ;;
+      "${norm_pub}/realms/"*) pass "OIDC_ISSUER aligns with PLATFORM_PUBLIC_URL" ;;
+      *) warn "OIDC_ISSUER (${OIDC_ISSUER_VAL}) does not match PLATFORM_PUBLIC_URL (${norm_pub}); verify if split-domain is intentional." ;;
     esac
   fi
 
   # Check required & weak secrets (NEVER print secret values!)
-  weak_found=0
-  placeholder_found=0
+  weak_found=0 placeholder_found=0
   AUTH_MODE_VAL=$(read_env_value "$ENV_FILE" "PLATFORM_AUTH_MODE" || true)
-  for skey in POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD ADMIN_PASSWORD ADMIN_TOKEN PLATFORM_IMAGE_SECRET_KEY KEYCLOAK_ADMIN_CLIENT_SECRET MCP_OIDC_CLIENT_SECRET; do
+  CORE_KEYS=(POSTGRES_PASSWORD KEYCLOAK_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD ADMIN_PASSWORD ADMIN_TOKEN PLATFORM_IMAGE_SECRET_KEY KEYCLOAK_ADMIN_CLIENT_SECRET MCP_OIDC_CLIENT_SECRET)
+  UNIFIED_KEYS=(OIDC_UNIFIED_CLIENT_SECRET OIDC_MCP_DELEGATION_KEY OIDC_MCP_BROKER_KEY KEYCLOAK_PROVISIONER_CLIENT_SECRET)
+  HEX_KEYS=(CLOUD_CREDENTIALS_ENCRYPTION_KEY IDENTITY_CREDENTIAL_ENCRYPTION_KEY OIDC_MCP_BROKER_KEY)
+
+  for skey in "${CORE_KEYS[@]}"; do
     sval=$(read_env_value "$ENV_FILE" "$skey" || true)
-    if [[ -z "$sval" ]]; then
-      warn "Secret key '${skey}' is empty in ${ENV_FILE}."
-      continue
-    fi
+    if [[ -z "$sval" ]]; then warn "Secret key '${skey}' is empty in ${ENV_FILE}."; continue; fi
     case "$sval" in
       *__GENERATE_*__*|replace-with-*)
         fail "Secret key '${skey}' still contains an unreplaced template placeholder."
-        placeholder_found=$((placeholder_found + 1))
-        ;;
+        placeholder_found=$((placeholder_found + 1)) ;;
       change-me|postgres|keycloak|dev-admin-token|change-this-before-production|platform-admin-dev-only|mcp-gateway-dev-only)
         warn "Secret key '${skey}' uses a weak development default; rotate before production."
-        weak_found=$((weak_found + 1))
-        ;;
+        weak_found=$((weak_found + 1)) ;;
     esac
   done
-  for ukey in OIDC_UNIFIED_CLIENT_SECRET OIDC_MCP_DELEGATION_KEY OIDC_MCP_BROKER_KEY KEYCLOAK_PROVISIONER_CLIENT_SECRET; do
+  for ukey in "${UNIFIED_KEYS[@]}"; do
     uval=$(read_env_value "$ENV_FILE" "$ukey" || true)
     if [[ -z "$uval" ]]; then
-      if [[ "$AUTH_MODE_VAL" == "keycloak" && ( "$ukey" == "OIDC_UNIFIED_CLIENT_SECRET" || "$ukey" == "OIDC_MCP_DELEGATION_KEY" || "$ukey" == "OIDC_MCP_BROKER_KEY" ) ]]; then
+      if [[ "$AUTH_MODE_VAL" == "keycloak" && "$ukey" != "KEYCLOAK_PROVISIONER_CLIENT_SECRET" ]]; then
         fail "Unified auth key '${ukey}' is required when PLATFORM_AUTH_MODE=keycloak."
         placeholder_found=$((placeholder_found + 1))
       fi
@@ -311,56 +223,36 @@ if [[ -n "$ENV_FILE" && -r "$ENV_FILE" ]]; then
     case "$uval" in
       *__GENERATE_*__*|replace-with-*)
         fail "Secret key '${ukey}' still contains an unreplaced template placeholder."
-        placeholder_found=$((placeholder_found + 1))
-        ;;
+        placeholder_found=$((placeholder_found + 1)) ;;
     esac
   done
-  # Catch any other unreplaced __GENERATE_*__ template placeholder across .env without printing values
+  # Catch any other unreplaced __GENERATE_*__ placeholder across .env without printing values
   while IFS= read -r pkey; do
     [[ -n "$pkey" ]] || continue
-    case "$pkey" in
-      POSTGRES_PASSWORD|KEYCLOAK_DB_PASSWORD|KEYCLOAK_ADMIN_PASSWORD|ADMIN_PASSWORD|ADMIN_TOKEN|PLATFORM_IMAGE_SECRET_KEY|KEYCLOAK_ADMIN_CLIENT_SECRET|MCP_OIDC_CLIENT_SECRET|OIDC_UNIFIED_CLIENT_SECRET|OIDC_MCP_DELEGATION_KEY|OIDC_MCP_BROKER_KEY|KEYCLOAK_PROVISIONER_CLIENT_SECRET|CLOUD_CREDENTIALS_ENCRYPTION_KEY|IDENTITY_CREDENTIAL_ENCRYPTION_KEY)
-        continue
-        ;;
-    esac
+    case " ${CORE_KEYS[*]} ${UNIFIED_KEYS[*]} ${HEX_KEYS[*]} " in *" ${pkey} "*) continue ;; esac
     fail "Env key '${pkey}' still contains an unreplaced template placeholder."
     placeholder_found=$((placeholder_found + 1))
   done < <(awk '
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     {
-      line = $0
-      sub(/^[[:space:]]*export[[:space:]]+/, "", line)
-      idx = index(line, "=")
-      if (idx == 0) next
-      name = substr(line, 1, idx - 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
-      val = substr(line, idx + 1)
-      if (val ~ /__GENERATE_[A-Z0-9_]+__/) print name
+      line = $0; sub(/^[[:space:]]*export[[:space:]]+/, "", line)
+      idx = index(line, "="); if (idx == 0) next
+      name = substr(line, 1, idx - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      if (substr(line, idx + 1) ~ /__GENERATE_[A-Z0-9_]+__/) print name
     }
   ' "$ENV_FILE")
-  if [[ "$weak_found" -eq 0 && "$placeholder_found" -eq 0 ]]; then
-    pass "Checked core secret keys in .env (no weak defaults or template placeholders)"
-  fi
+  [[ "$weak_found" -eq 0 && "$placeholder_found" -eq 0 ]] && pass "Checked core secret keys in .env (no weak defaults or template placeholders)"
 
-  # Check 32-byte hex keys if present
-  for hkey in CLOUD_CREDENTIALS_ENCRYPTION_KEY IDENTITY_CREDENTIAL_ENCRYPTION_KEY OIDC_MCP_BROKER_KEY; do
+  for hkey in "${HEX_KEYS[@]}"; do
     hval=$(read_env_value "$ENV_FILE" "$hkey" || true)
-    if [[ -n "$hval" ]]; then
-      case "$hval" in
-        *__GENERATE_*__*|replace-with-*)
-          if [[ "$hkey" != "OIDC_MCP_BROKER_KEY" ]]; then
-            fail "Secret key '${hkey}' still contains an unreplaced template placeholder."
-          fi
-          ;;
-        *)
-          if [[ "$hval" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            pass "${hkey} is a valid 64-hex AES-256 key"
-          else
-            fail "${hkey} is set but is NOT a 64-character hex string."
-          fi
-          ;;
-      esac
-    fi
+    [[ -n "$hval" ]] || continue
+    case "$hval" in
+      *__GENERATE_*__*|replace-with-*)
+        [[ "$hkey" != "OIDC_MCP_BROKER_KEY" ]] && fail "Secret key '${hkey}' still contains an unreplaced template placeholder." ;;
+      *)
+        if [[ "$hval" =~ ^[0-9a-fA-F]{64}$ ]]; then pass "${hkey} is a valid 64-hex AES-256 key"
+        else fail "${hkey} is set but is NOT a 64-character hex string."; fi ;;
+    esac
   done
 else
   warn "No .env file found at ${ENV_FILE:-${COMPOSE_DIR%/}/.env}; skipping .env secret & URL checks."
@@ -379,12 +271,8 @@ check_port_in_use() {
 }
 
 for port_spec in "HTTP:${CADDY_HTTP_PORT_VAL}" "HTTPS:${CADDY_HTTPS_PORT_VAL}" "Postgres:${POSTGRES_PORT_VAL}"; do
-  plabel="${port_spec%%:*}"
-  pnum="${port_spec#*:}"
-  if ! [[ "$pnum" =~ ^[0-9]{1,5}$ ]]; then
-    warn "Invalid port configured for ${plabel}: ${pnum}"
-    continue
-  fi
+  plabel="${port_spec%%:*}" pnum="${port_spec#*:}"
+  if ! [[ "$pnum" =~ ^[0-9]{1,5}$ ]]; then warn "Invalid port configured for ${plabel}: ${pnum}"; continue; fi
   if check_port_in_use "$pnum"; then
     if [[ "$DOCKER_OK" -eq 1 && -n "$PROJECT_NAME_VAL" ]] && docker ps --filter "label=com.docker.compose.project=${PROJECT_NAME_VAL}" --format '{{.Ports}}' 2>/dev/null | grep -Eq ":${pnum}->"; then
       pass "Port ${pnum} (${plabel}) is currently bound by running project '${PROJECT_NAME_VAL}' (upgrade mode)"
@@ -399,14 +287,7 @@ done
 # 6. TLS certificate & SAN match check
 TARGET_HOST=""
 if [[ -n "$PUBLIC_URL_VAL" ]]; then
-  rest="${PUBLIC_URL_VAL#http://}"
-  rest="${rest#https://}"
-  rest="${rest%/}"
-  if [[ "$rest" =~ ^\[([0-9A-Fa-f:]+)\](:[0-9]+)?$ ]]; then
-    TARGET_HOST="${BASH_REMATCH[1]}"
-  else
-    TARGET_HOST="${rest%%:*}"
-  fi
+  TARGET_HOST=$(extract_url_host "${PUBLIC_URL_VAL%/}")
 elif [[ -n "$CADDY_HOST_VAL" ]]; then
   TARGET_HOST="${CADDY_HOST_VAL%%:*}"
 fi
@@ -420,7 +301,6 @@ if [[ -n "$TLS_DIR" && -f "${TLS_DIR}/server.crt" ]]; then
     else
       pass "TLS certificate ${TLS_DIR}/server.crt is valid (> 30 days remaining)"
     fi
-
     if [[ -n "$TARGET_HOST" ]]; then
       if cert_covers_host "${TLS_DIR}/server.crt" "$TARGET_HOST"; then
         pass "TLS certificate SAN covers target host '${TARGET_HOST}'"
@@ -451,11 +331,6 @@ if [[ "$DOCKER_OK" -eq 1 && -n "$PROJECT_NAME_VAL" ]]; then
 fi
 
 printf '\n=== Summary: %d passed, %d warning(s), %d failure(s) ===\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
-
-if [[ "$FAIL_COUNT" -gt 0 ]]; then
-  exit 1
-fi
-if [[ "$STRICT" -eq 1 && "$WARN_COUNT" -gt 0 ]]; then
-  exit 1
-fi
+[[ "$FAIL_COUNT" -gt 0 ]] && exit 1
+[[ "$STRICT" -eq 1 && "$WARN_COUNT" -gt 0 ]] && exit 1
 exit 0

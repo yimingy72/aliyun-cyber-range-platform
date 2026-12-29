@@ -15,7 +15,15 @@ import {
   singleInstanceRebootInputSchema,
   singleInstanceRetryInputSchema,
 } from './input-schemas';
-import { actionOutputSchema, csvExportOutputSchema, nullableResourceOutputSchema, resourceSchema, resultOutputSchema } from './output-schemas';
+import {
+  accessEntryOutputSchema,
+  actionOutputSchema,
+  csvExportOutputSchema,
+  instanceTypeAvailabilityOutputSchema,
+  nullableResourceOutputSchema,
+  resourceSchema,
+  resultOutputSchema,
+} from './output-schemas';
 import { singleInstanceTimingTools } from './single-instance-timing';
 import type { ToolDefinition } from './tool-context';
 import { redactSensitiveFields } from './tool-result';
@@ -24,9 +32,6 @@ const singleInstanceListOutput = resultOutputSchema(z.object({
   batches: z.array(z.object({ batch: resourceSchema, instances: z.array(resourceSchema) })),
   standaloneInstances: z.array(resourceSchema),
 }));
-const singleInstanceAccessOutput = resultOutputSchema(z.object({
-  publicIp: z.string().nullable().optional(), privateIp: z.string().nullable().optional(),
-}).passthrough());
 const singleInstanceCloudResourceStatusOutput = resultOutputSchema(z.object({
   singleInstanceId: z.string(), regionId: z.string(), exists: z.boolean(),
   instanceIds: z.array(z.string()), checkedAt: z.string(),
@@ -92,16 +97,13 @@ export const singleInstanceTools: ToolDefinition[] = [
     call: ({ client }, args) => client.getSingleInstanceCloudResourceStatus(args.singleInstanceId as string),
   }),
   defineTool('single_instance_get_access', {
-    requiredScopes: ['instances:read', 'instances:credentials:read'], inputSchema: singleInstanceIdInputSchema, outputSchema: singleInstanceAccessOutput,
+    requiredScopes: ['instances:read', 'instances:credentials:read'], inputSchema: singleInstanceIdInputSchema, outputSchema: accessEntryOutputSchema,
     call: ({ client }, args) => client.getSingleInstanceAccess(args.singleInstanceId as string),
   }),
   defineTool('single_instance_spec_check', {
     requiredScopes: ['instances:read'],
     inputSchema: z.strictObject({ cpu: z.number().int().positive(), memory: z.number().int().positive() }),
-    outputSchema: resultOutputSchema(z.object({
-      cpu: z.number().int().positive(), memory: z.number().int().positive(), regionId: z.string(), zoneId: z.string(),
-      exactAvailable: z.boolean(), matches: z.array(z.object({ instanceTypeId: z.string(), cpu: z.number(), memoryGiB: z.number() }).passthrough()), warning: z.string().nullable(),
-    })),
+    outputSchema: instanceTypeAvailabilityOutputSchema,
     call: ({ client }, args) => client.getInstanceTypeAvailability(args.cpu as number, args.memory as number),
   }),
   defineTool('single_instance_batch_launch', {

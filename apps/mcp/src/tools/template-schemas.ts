@@ -1,12 +1,9 @@
 import { isHostDnsIpv4, isHostDnsDomain } from '@aliyun-cyber-range/scenario-runtime';
 import * as z from 'zod/v4';
 
-const identifier = z.string().trim().min(1);
+import { identifier, operationSchema } from './output-schemas';
+
 const optionalRecord = z.object({}).passthrough().optional();
-const operationSchema = z.strictObject({
-  idempotencyKey: identifier.optional().describe('Reuse only for an identical write request when the server requires it.'),
-  confirmationId: identifier.optional().describe('Provide only after the platform returns CONFIRMATION_REQUIRED.'),
-});
 
 const positionSchema = z.object({ x: z.number(), y: z.number() });
 const aclRuleSchema = z.object({

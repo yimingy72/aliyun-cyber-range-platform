@@ -76,19 +76,24 @@ export function scrubInlineSecrets(text: string, literals: readonly string[] = [
   return scrubbed;
 }
 
-export function redactSensitiveFields<T>(value: T, secretKeys: ReadonlySet<string> = DEFAULT_SECRET_KEYS): T {
-  if (Array.isArray(value)) return value.map((item) => redactSensitiveFields(item, secretKeys)) as T;
+function redactValue(value: unknown, secretKeys: ReadonlySet<string>, literals?: readonly string[]): unknown {
+  if (typeof value === 'string') return literals ? scrubInlineSecrets(value, literals) : value;
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, secretKeys, literals));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
       .filter(([key]) => !secretKeys.has(normalizeSecretKey(key)))
-      .map(([key, child]) => [key, redactSensitiveFields(child, secretKeys)]),
-  ) as T;
+      .map(([key, child]) => [key, redactValue(child, secretKeys, literals)]),
+  );
+}
+
+export function redactSensitiveFields<T>(value: T, secretKeys: ReadonlySet<string> = DEFAULT_SECRET_KEYS): T {
+  return redactValue(value, secretKeys) as T;
 }
 
 export function sanitizeToolError(error: unknown, input?: unknown): unknown {
   const secrets: string[] = [];
-  function collect(value: unknown) {
+  const collect = (value: unknown) => {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
       if (DEFAULT_SECRET_KEYS.has(normalizeSecretKey(key)) && typeof child === 'string' && child.length) {
@@ -97,20 +102,9 @@ export function sanitizeToolError(error: unknown, input?: unknown): unknown {
         collect(child);
       }
     }
-  }
+  };
   collect(input);
-
-  function redact(value: unknown): unknown {
-    if (typeof value === 'string') return scrubInlineSecrets(value, secrets);
-    if (Array.isArray(value)) return value.map(redact);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => !DEFAULT_SECRET_KEYS.has(normalizeSecretKey(key)))
-        .map(([key, child]) => [key, redact(child)]),
-    );
-  }
-  return redact(error);
+  return redactValue(error, DEFAULT_SECRET_KEYS, secrets);
 }
 
 export function sanitizeThrownError(error: unknown, input?: unknown): Error {
@@ -182,50 +176,23 @@ export function classifyToolError(error: unknown, input?: unknown, toolName?: st
       hint: '请查询该工具的 leaf Schema 核对参数字段与约束，修正后最多重试一次。',
     };
   }
-  if (status === 401) {
+  const statusTemplates: Record<number, { code: string; category: ToolErrorCategory; retryable: boolean; hint: string }> = {
+    401: { code: 'UNAUTHORIZED', category: 'auth', retryable: false, hint: '当前认证凭据无效或已过期，请重新完成 OAuth/OIDC 登录。' },
+    403: { code: 'FORBIDDEN', category: 'permission', retryable: false, hint: '当前账号或工作空间缺少该操作权限，禁止通过其他工具或参数绕过。' },
+    404: { code: 'NOT_FOUND', category: 'not_found', retryable: false, hint: '目标资源不存在或不在当前工作空间内，请先通过列表工具重新核实真实 ID。' },
+    409: { code: 'CONFLICT', category: 'conflict', retryable: false, hint: '资源版本或状态已变化，请先重新读取最新详情再决定下一步操作。' },
+    429: { code: 'RATE_LIMITED', category: 'rate_limit', retryable: true, hint: '服务端触发限流，请按 retryAfterSeconds 稍后做有界重试。' },
+  };
+  const effectiveStatus = rawMessage.startsWith('Forbidden tool:') ? 403 : status;
+  if (effectiveStatus !== undefined && statusTemplates[effectiveStatus]) {
+    const template = statusTemplates[effectiveStatus];
     return {
-      code: rawCode ?? 'UNAUTHORIZED',
-      category: 'auth',
+      code: rawCode ?? template.code,
+      category: template.category,
       message: rawMessage,
-      retryable: false,
-      hint: '当前认证凭据无效或已过期，请重新完成 OAuth/OIDC 登录。',
-    };
-  }
-  if (status === 403 || rawMessage.startsWith('Forbidden tool:')) {
-    return {
-      code: rawCode ?? 'FORBIDDEN',
-      category: 'permission',
-      message: rawMessage,
-      retryable: false,
-      hint: '当前账号或工作空间缺少该操作权限，禁止通过其他工具或参数绕过。',
-    };
-  }
-  if (status === 404) {
-    return {
-      code: rawCode ?? 'NOT_FOUND',
-      category: 'not_found',
-      message: rawMessage,
-      retryable: false,
-      hint: '目标资源不存在或不在当前工作空间内，请先通过列表工具重新核实真实 ID。',
-    };
-  }
-  if (status === 409) {
-    return {
-      code: rawCode ?? 'CONFLICT',
-      category: 'conflict',
-      message: rawMessage,
-      retryable: false,
-      hint: '资源版本或状态已变化，请先重新读取最新详情再决定下一步操作。',
-    };
-  }
-  if (status === 429) {
-    return {
-      code: rawCode ?? 'RATE_LIMITED',
-      category: 'rate_limit',
-      message: rawMessage,
-      retryable: true,
-      ...(retryAfter !== undefined ? { retryAfterSeconds: retryAfter } : {}),
-      hint: '服务端触发限流，请按 retryAfterSeconds 稍后做有界重试。',
+      retryable: template.retryable,
+      ...(effectiveStatus === 429 && retryAfter !== undefined ? { retryAfterSeconds: retryAfter } : {}),
+      hint: template.hint,
     };
   }
   return {

@@ -1,6 +1,15 @@
 import * as z from 'zod/v4';
 
 const nonEmptyString = z.string().min(1);
+export const identifier = z.string().trim().min(1).describe('由对应查询工具返回的平台唯一标识。');
+export const isoDateTime = z.iso.datetime({ offset: true }).describe('带时区的 ISO-8601 时间，例如 2026-07-23T08:00:00.000Z。');
+export const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
+export const pageSizeSchema = z.union([z.literal(20), z.literal(50), z.literal(100)]);
+export const cloudProviderEnum = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
+export const operationSchema = z.strictObject({
+  idempotencyKey: identifier.optional().describe('仅在服务端要求时传入；相同写请求需复用同一幂等键。'),
+  confirmationId: identifier.optional().describe('仅当平台返回 CONFIRMATION_REQUIRED 后传入对应确认 ID。'),
+});
 const platformErrorResultSchema = z.object({ error: z.json() }).strict();
 
 export const resultOutputSchema = (resultSchema: z.ZodType = z.unknown()) =>
@@ -8,6 +17,31 @@ export const resultOutputSchema = (resultSchema: z.ZodType = z.unknown()) =>
     // Platform failures and confirmation challenges use the same envelope.
     result: z.union([resultSchema, platformErrorResultSchema]),
   });
+
+export const accessEntryOutputSchema = resultOutputSchema(
+  z.object({ publicIp: z.string().nullable().optional(), privateIp: z.string().nullable().optional() }).passthrough(),
+);
+
+export const instanceTypeAvailabilityOutputSchema = resultOutputSchema(
+  z.object({
+    cpu: z.number(),
+    memory: z.number(),
+    regionId: z.string(),
+    zoneId: z.string(),
+    exactAvailable: z.boolean(),
+    matches: z.array(
+      z.object({
+        instanceTypeId: z.string(),
+        cpu: z.number(),
+        memoryGiB: z.number(),
+        family: z.string().nullable().optional(),
+        generation: z.string().nullable().optional(),
+        architecture: z.string().nullable().optional(),
+      }).passthrough(),
+    ),
+    warning: z.string().nullable(),
+  }),
+);
 
 export const resourceSchema = z
   .object({
@@ -19,23 +53,37 @@ export const nullableResourceOutputSchema = resultOutputSchema(resourceSchema.nu
 export const resourceOutputSchema = resultOutputSchema(resourceSchema);
 export const resourceListOutputSchema = resultOutputSchema(z.array(resourceSchema));
 export const rangeNodeResetPreviewOutputSchema = resultOutputSchema(z.object({
-  version:z.literal(1),
-  provider:z.enum(['alibaba_cloud','tencent_cloud','openstack']).optional(),
-  rangeInstanceId:nonEmptyString,cloudWorkspaceId:nonEmptyString,ownerUserId:nonEmptyString.nullable(),
-  nodeId:nonEmptyString,nodeName:nonEmptyString,instanceId:nonEmptyString,systemDiskId:nonEmptyString,imageId:nonEmptyString,
-  sourceJobId:nonEmptyString,tagJobId:nonEmptyString,cloudAccountContextId:nonEmptyString,accountUid:nonEmptyString,regionId:nonEmptyString,
-  originalPowerState:z.enum(['Running','Stopped']),
-  teaching:z.object({
-    workspaceId:nonEmptyString,
-    classId:nonEmptyString,
-    learnerId:nonEmptyString,
-    attemptId:nonEmptyString,
-    paperItemId:nonEmptyString,
-    deadline:z.string(),
+  version: z.literal(1),
+  provider: cloudProviderEnum.optional(),
+  rangeInstanceId: nonEmptyString,
+  cloudWorkspaceId: nonEmptyString,
+  ownerUserId: nonEmptyString.nullable(),
+  nodeId: nonEmptyString,
+  nodeName: nonEmptyString,
+  instanceId: nonEmptyString,
+  systemDiskId: nonEmptyString,
+  imageId: nonEmptyString,
+  sourceJobId: nonEmptyString,
+  tagJobId: nonEmptyString,
+  cloudAccountContextId: nonEmptyString,
+  accountUid: nonEmptyString,
+  regionId: nonEmptyString,
+  originalPowerState: z.enum(['Running', 'Stopped']),
+  teaching: z.object({
+    workspaceId: nonEmptyString,
+    classId: nonEmptyString,
+    learnerId: nonEmptyString,
+    attemptId: nonEmptyString,
+    paperItemId: nonEmptyString,
+    deadline: z.string(),
   }).passthrough().optional(),
-  dataDiskIds:z.array(nonEmptyString),networkDigest:z.string().regex(/^[a-f0-9]{64}$/),
-  autoReleaseTime:z.string().nullable(),expiresAt:z.string().nullable(),hasDns:z.boolean(),
-  planDigest:z.string().regex(/^[a-f0-9]{64}$/),destructive:z.literal(true),
+  dataDiskIds: z.array(nonEmptyString),
+  networkDigest: sha256Hex,
+  autoReleaseTime: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  hasDns: z.boolean(),
+  planDigest: sha256Hex,
+  destructive: z.literal(true),
 }).passthrough());
 const imageTagSchema = z.object({ id: nonEmptyString, name: nonEmptyString });
 export const imageTagOutputSchema = resultOutputSchema(imageTagSchema);
@@ -43,7 +91,7 @@ export const imageTagListOutputSchema = resultOutputSchema(z.array(imageTagSchem
 export const rangeInstanceDetailOutputSchema = resultOutputSchema(resourceSchema.extend({
   networkDiagnostics: z.object({
     status: z.literal('succeeded').describe('本次网络诊断已完成；不代表网络连通性通过。'),
-    provider: z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']).optional().describe('实例冻结的云服务商。'),
+    provider: cloudProviderEnum.optional().describe('实例冻结的云服务商。'),
     cloudAccountContextId: z.string().optional().describe('实例冻结的账户工作空间上下文 ID。'),
     evidence: z.array(z.object({ action: z.string(), requestId: z.string() })).optional().describe('只读云 API 操作及脱敏请求 ID，可用于定位云端问题。'),
     guestConfigurationVerified: z.boolean().optional().describe('是否已核验来宾系统网卡配置；云端只读诊断为 false。'),
@@ -132,11 +180,13 @@ const billingWindowFields = {
   endAt: z.string().describe('统计结束日期，YYYY-MM-DD。'),
 };
 
+const billingCurrencyAmountSchema = z.object({ currency: nonEmptyString, pretaxAmount: z.number() });
+
 export const billingReconciliationResourceSchema = z.object({
   resourceKey: nonEmptyString,
   ledgerId: nonEmptyString.nullable(),
   cloudWorkspaceId: nonEmptyString.nullable(),
-  cloudProvider: z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']),
+  cloudProvider: cloudProviderEnum,
   cloudResourceId: nonEmptyString.nullable(),
   cloudResourceType: z.enum([
     'ecs',
@@ -187,7 +237,7 @@ export const billingSummaryOutputSchema = resultOutputSchema(
     totalPretaxAmount: z.number().nullable().describe('已同步并已归属的平台创建资源 BSS 应付金额（PretaxAmount），不包含待分配费用。'),
     platformPretaxAmount: z.number().nullable().describe('已归属平台公共资源的 BSS 应付金额。'),
     billingStatus: z.literal('provisional').optional().describe('账单可能因延迟出账、退款和调账变化；缺失表示接口未提供状态。'),
-    unallocatedCurrencyTotals: z.array(z.object({ currency: nonEmptyString, pretaxAmount: z.number() })).optional()
+    unallocatedCurrencyTotals: z.array(billingCurrencyAmountSchema).optional()
       .describe('已证明属于平台创建资源但尚未分配的精确金额，按币种单列；不包含外部资源或账号混合聚合金额，不计入用户或平台公共费用；缺失表示未知。'),
     resourcesWithoutBillCount: z.number().int().nonnegative().optional()
       .describe('统计窗口内平台创建资源缺少独立费用明细的数量；不含SNAT/DNAT、阿里云镜像、已精确核实由主机系统盘组件覆盖的盘。历史盘映射待核验另列disk问题，不代表云端未出账或免费。'),
@@ -204,33 +254,37 @@ export const billingUserSummarySchema = z
     userId: nonEmptyString.describe('平台用户 ID。'),
     username: nonEmptyString.describe('平台用户名。'),
     currency: z.string().nullable().optional(),
-    amounts: z.array(z.object({ currency: nonEmptyString, pretaxAmount: z.number() })).optional(),
+    amounts: z.array(billingCurrencyAmountSchema).optional(),
     pretaxAmount: z.number().nullable().describe('用户税前费用，多币种时为null并按amounts读取。'),
     itemCount: z.number().int().nonnegative().describe('账单条目数量。'),
     launchCount: z.number().int().nonnegative().describe('归属启动批次数量。'),
   })
   .passthrough();
 
-function billingPageOutputSchema<T extends z.ZodType>(itemSchema: T) {
+export function paginatedOutputSchema<T extends z.ZodType>(itemSchema: T) {
   return resultOutputSchema(
     z.object({
       items: z.array(itemSchema),
       page: z.number().int().positive(),
-      pageSize: z.union([z.literal(20), z.literal(50), z.literal(100)]),
+      pageSize: pageSizeSchema,
       total: z.number().int().nonnegative(),
     }),
   );
 }
 
-export const billingUserListOutputSchema = billingPageOutputSchema(billingUserSummarySchema);
+export const billingUserListOutputSchema = paginatedOutputSchema(billingUserSummarySchema);
+
+const billingEntryCoreFields = {
+  billingDate: nonEmptyString.describe('账单日期。'),
+  cloudResourceId: nonEmptyString.describe('云资源 ID。'),
+  cloudResourceType: nonEmptyString.describe('云资源类型。'),
+  pretaxAmount: z.number().describe('税前金额。'),
+  currency: nonEmptyString.describe('货币代码。'),
+};
 
 const billingLineItemSchema = resourceSchema
   .extend({
-    billingDate: nonEmptyString.describe('账单日期。'),
-    cloudResourceId: nonEmptyString.describe('云资源 ID。'),
-    cloudResourceType: nonEmptyString.describe('云资源类型。'),
-    pretaxAmount: z.number().describe('税前金额。'),
-    currency: nonEmptyString.describe('货币代码。'),
+    ...billingEntryCoreFields,
     billingScope: z.enum(['user', 'platform']).describe('费用归属范围。'),
   })
   .passthrough();
@@ -246,18 +300,15 @@ const billingGroupSchema = resourceSchema
   })
   .passthrough();
 
-export const billingGroupListOutputSchema = billingPageOutputSchema(billingGroupSchema);
+export const billingGroupListOutputSchema = paginatedOutputSchema(billingGroupSchema);
 export const billingLineItemListOutputSchema = resultOutputSchema(z.array(billingLineItemSchema));
 
 export const billingAnomalyListOutputSchema = resultOutputSchema(
   z.array(
     resourceSchema
       .extend({
-        billingDate: nonEmptyString.describe('发现异常的账单日期。'),
-        cloudResourceId: nonEmptyString.describe('相关云资源 ID。'),
-        cloudResourceType: nonEmptyString.describe('相关云资源类型。'),
+        ...billingEntryCoreFields,
         pretaxAmount: z.number().describe('已证明属于平台创建资源的精确异常金额，不含账号混合聚合费用。'),
-        currency: nonEmptyString.describe('货币代码。'),
         reason: nonEmptyString.describe('异常归因说明。'),
       })
       .passthrough(),

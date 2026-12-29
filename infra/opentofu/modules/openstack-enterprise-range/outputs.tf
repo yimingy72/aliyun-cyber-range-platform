@@ -1,51 +1,67 @@
+locals {
+  out_vpc_id                  = openstack_networking_network_v2.zones[local.primary_zone_key].id
+  out_network_ids             = { for key, net in openstack_networking_network_v2.zones : key => net.id }
+  out_subnet_ids              = { for key, sub in openstack_networking_subnet_v2.zones : key => sub.id }
+  out_external_router_id      = local.need_external_router ? openstack_networking_router_v2.external[0].id : null
+  out_internal_router_id      = local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null
+  out_router_id               = local.out_external_router_id != null ? local.out_external_router_id : local.out_internal_router_id
+  out_security_group_ids      = { for key, sg in openstack_networking_secgroup_v2.nics : key => sg.id }
+  out_port_ids                = { for key, port in openstack_networking_port_v2.nics : key => port.id }
+  out_reserved_port_ids       = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
+  out_container_host_port_ids = { for key, port in openstack_networking_port_v2.container_host_ports : key => port.id }
+  out_host_ids                = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
+  out_floating_ip_ids         = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
+  out_dnat_entry_ids          = { for key, pf in openstack_networking_portforwarding_v2.dnat : key => pf.id }
+}
+
 output "vpc_id" {
   description = "Compatibility alias mapped to the primary/entry zone Neutron network ID."
-  value       = openstack_networking_network_v2.zones[local.primary_zone_key].id
+  value       = local.out_vpc_id
 }
 
 output "network_ids" {
   description = "Created Neutron network IDs keyed by zone_key."
-  value       = { for key, net in openstack_networking_network_v2.zones : key => net.id }
+  value       = local.out_network_ids
 }
 
 output "subnet_ids" {
   description = "Created Neutron subnet IDs keyed by zone_key."
-  value       = { for key, sub in openstack_networking_subnet_v2.zones : key => sub.id }
+  value       = local.out_subnet_ids
 }
 
 output "router_id" {
   description = "Primary Neutron router ID (external router if created, otherwise internal router)."
-  value       = local.need_external_router ? openstack_networking_router_v2.external[0].id : (local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null)
+  value       = local.out_router_id
 }
 
 output "external_router_id" {
   description = "External SNAT/Floating-IP Neutron router ID, or null for pure-private topologies."
-  value       = local.need_external_router ? openstack_networking_router_v2.external[0].id : null
+  value       = local.out_external_router_id
 }
 
 output "internal_router_id" {
   description = "Isolated internal Neutron router ID for non-SNAT zones, or null when not created."
-  value       = local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null
+  value       = local.out_internal_router_id
 }
 
 output "security_group_ids" {
   description = "Created per-NIC Neutron security group IDs keyed by nic_key."
-  value       = { for key, sg in openstack_networking_secgroup_v2.nics : key => sg.id }
+  value       = local.out_security_group_ids
 }
 
 output "port_ids" {
   description = "Created Neutron port IDs keyed by nic_key."
-  value       = { for key, port in openstack_networking_port_v2.nics : key => port.id }
+  value       = local.out_port_ids
 }
 
 output "reserved_port_ids" {
   description = "Created unbound Neutron IPAM reservation port IDs keyed by reserved_port key."
-  value       = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
+  value       = local.out_reserved_port_ids
 }
 
 output "container_host_port_ids" {
   description = "Created no-fixed-IP container host hotplug Neutron port IDs keyed by container_host_port key."
-  value       = { for key, port in openstack_networking_port_v2.container_host_ports : key => port.id }
+  value       = local.out_container_host_port_ids
 }
 
 output "container_host_ports" {
@@ -68,17 +84,17 @@ output "container_host_ports" {
 
 output "host_ids" {
   description = "Created Nova instance IDs keyed by host_key."
-  value       = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
+  value       = local.out_host_ids
 }
 
 output "floating_ip_ids" {
   description = "Created Neutron Floating IP IDs keyed by eip_key."
-  value       = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
+  value       = local.out_floating_ip_ids
 }
 
 output "dnat_entry_ids" {
   description = "Created Neutron port-forwarding IDs keyed by dnat_key."
-  value       = { for key, pf in openstack_networking_portforwarding_v2.dnat : key => pf.id }
+  value       = local.out_dnat_entry_ids
 }
 
 output "hosts" {
@@ -197,27 +213,27 @@ output "resource_summary" {
   description = "Complete enterprise-range resource inventory aligned with multi-cloud renderers."
   value = {
     cloud_provider     = "openstack"
-    vpc_id             = openstack_networking_network_v2.zones[local.primary_zone_key].id
-    network_ids        = { for key, net in openstack_networking_network_v2.zones : key => net.id }
-    subnet_ids         = { for key, sub in openstack_networking_subnet_v2.zones : key => sub.id }
+    vpc_id             = local.out_vpc_id
+    network_ids        = local.out_network_ids
+    subnet_ids         = local.out_subnet_ids
     subnet_route_ids   = { for key, route in openstack_networking_subnet_route_v2.zone_routes : key => route.id }
-    router_id          = local.need_external_router ? openstack_networking_router_v2.external[0].id : (local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null)
-    external_router_id = local.need_external_router ? openstack_networking_router_v2.external[0].id : null
-    internal_router_id = local.need_internal_router ? openstack_networking_router_v2.internal[0].id : null
+    router_id          = local.out_router_id
+    external_router_id = local.out_external_router_id
+    internal_router_id = local.out_internal_router_id
     router_interface_ids = merge(
       { for key, rif in openstack_networking_router_interface_v2.external_zones : key => rif.id },
       { for key, rif in openstack_networking_router_interface_v2.shared_non_snat_zones : key => rif.id },
       { for key, rif in openstack_networking_router_interface_v2.internal_zones : key => rif.id },
     )
-    security_group_ids              = { for key, sg in openstack_networking_secgroup_v2.nics : key => sg.id }
-    port_ids                        = { for key, port in openstack_networking_port_v2.nics : key => port.id }
-    reserved_port_ids               = { for key, port in openstack_networking_port_v2.reserved : key => port.id }
-    container_host_port_ids         = { for key, port in openstack_networking_port_v2.container_host_ports : key => port.id }
+    security_group_ids              = local.out_security_group_ids
+    port_ids                        = local.out_port_ids
+    reserved_port_ids               = local.out_reserved_port_ids
+    container_host_port_ids         = local.out_container_host_port_ids
     secondary_network_interface_ids = { for key, nic in local.nics : key => openstack_networking_port_v2.nics[key].id if nic.device_index > 0 }
-    host_ids                        = { for key, host in openstack_compute_instance_v2.hosts : key => host.id }
-    floating_ip_ids                 = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
-    eip_allocation_ids              = { for key, fip in openstack_networking_floatingip_v2.eips : key => fip.id }
-    dnat_entry_ids                  = { for key, pf in openstack_networking_portforwarding_v2.dnat : key => pf.id }
+    host_ids                        = local.out_host_ids
+    floating_ip_ids                 = local.out_floating_ip_ids
+    eip_allocation_ids              = local.out_floating_ip_ids
+    dnat_entry_ids                  = local.out_dnat_entry_ids
     selected_zone_id                = var.zone_id
     resolved_image_ids              = { for key, host in local.hosts : key => host.image_id }
   }

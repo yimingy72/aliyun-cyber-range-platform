@@ -1,11 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { getActiveMcpToolCatalog } from '@aliyun-cyber-range/scenario-runtime';
 
 import { ADMIN_SCOPES, END_USER_SCOPES } from '../src/auth';
-import { createHttpApp } from '../src/http-app';
 import { createRuntimePolicyCache } from '../src/runtime-policy';
 import {
   createToolRegistry,
@@ -14,6 +11,7 @@ import {
   MCP_TOOL_DISABLED_MESSAGE,
   MCP_TOOL_FORBIDDEN_MESSAGE,
 } from '../src/server';
+import { createAdminAuth, withMcpHttpServer } from './support/mcp-test-harness';
 import { createClientStub } from './support/platform-client-stub';
 
 const TEACHER_PERMISSIONS = [
@@ -57,18 +55,8 @@ const RANGE_AUTHOR_PERMISSIONS = [
 ];
 
 describe('MCP catalog consistency and runtime policy enforcement', () => {
-  let server: ReturnType<typeof createHttpApp> | null = null;
-
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
-    if (!server) return;
-    await new Promise<void>((resolve, reject) => {
-      server?.close((err) => {
-        server = null;
-        if (err) reject(err);
-        else resolve();
-      });
-    });
   });
 
   it('keeps shared MCP_TOOL_CATALOG 100% consistent with registered MCP tools in both auth modes', () => {
@@ -93,190 +81,111 @@ describe('MCP catalog consistency and runtime policy enforcement', () => {
     const client = createClientStub();
     let enabled = false;
 
-    server = createHttpApp(
-      { host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://platform.example' },
+    await withMcpHttpServer(
       {
-        authenticateRequest: async () => ({
-          token: 'admin-token',
-          clientId: 'admin-client',
-          scopes: [...ADMIN_SCOPES],
+        authenticateRequest: async () => createAdminAuth({
           extra: { role: 'admin', isPlatformManager: true, rbacMode: 'enforce', platformPermissions: ['platform.mcp.use', 'platform.mcp.manage'] },
         }),
         client,
         getRuntimePolicy: async () => ({ enabled, disabledTools: [] }),
       },
+      async ({ baseUrl }) => {
+        const healthz = await fetch(`${baseUrl}/healthz`);
+        expect(healthz.status).toBe(200);
+        expect(await healthz.json()).toEqual({ ok: true, service: 'mcp', mcpEnabled: false });
+
+        const mcpResp = await fetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer admin-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        });
+        expect(mcpResp.status).toBe(503);
+        expect(await mcpResp.json()).toMatchObject({ error: { message: MCP_SERVER_DISABLED_MESSAGE } });
+
+        enabled = true;
+        const healthzAfter = await fetch(`${baseUrl}/healthz`);
+        expect(healthzAfter.status).toBe(200);
+        expect(await healthzAfter.json()).toEqual({ ok: true, service: 'mcp', mcpEnabled: true });
+      },
     );
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected bound server');
-    const baseUrl = `http://127.0.0.1:${address.port}`;
-
-    const healthz = await fetch(`${baseUrl}/healthz`);
-    expect(healthz.status).toBe(200);
-    expect(await healthz.json()).toEqual({ ok: true, service: 'mcp', mcpEnabled: false });
-
-    const mcpResp = await fetch(`${baseUrl}/mcp`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer admin-token', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-    });
-    expect(mcpResp.status).toBe(503);
-    expect(await mcpResp.json()).toMatchObject({
-      error: { message: MCP_SERVER_DISABLED_MESSAGE },
-    });
-
-    // Re-enable live without restarting server.
-    enabled = true;
-    const healthzAfter = await fetch(`${baseUrl}/healthz`);
-    expect(healthzAfter.status).toBe(200);
-    expect(await healthzAfter.json()).toEqual({ ok: true, service: 'mcp', mcpEnabled: true });
   });
 
   it('hides disabled tools from tools/list and rejects direct tools/call with Chinese message', async () => {
     const platformClient = createClientStub();
-    const disabledTools = ['range_template_list'];
-
-    server = createHttpApp(
-      { host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://platform.example' },
+    await withMcpHttpServer(
       {
-        authenticateRequest: async () => ({
-          token: 'admin-token',
-          clientId: 'admin-client',
-          scopes: [...ADMIN_SCOPES],
+        authenticateRequest: async () => createAdminAuth({
           extra: {
-            role: 'admin',
-            isPlatformManager: true,
-            rbacMode: 'enforce',
+            role: 'admin', isPlatformManager: true, rbacMode: 'enforce',
             platformPermissions: ['platform.mcp.use', 'platform.mcp.manage', 'module.range.access', 'range.image.read', 'range.template.read'],
           },
         }),
         client: platformClient,
-        getRuntimePolicy: async () => ({ enabled: true, disabledTools }),
+        getRuntimePolicy: async () => ({ enabled: true, disabledTools: ['range_template_list'] }),
       },
+      (app) => app.withClient(async (sdk) => {
+        const names = (await sdk.listTools()).tools.map((t) => t.name);
+        expect(names).not.toContain('range_template_list');
+        expect(names).toContain('platform_image_list');
+
+        const blocked = await sdk.callTool({ name: 'range_template_list', arguments: {} });
+        expect(blocked.isError).toBe(true);
+        expect(JSON.stringify(blocked.content)).toContain(MCP_TOOL_DISABLED_MESSAGE);
+        expect(platformClient.listRangeTemplates).not.toHaveBeenCalled();
+      }, { name: 'disabled-tool-test', headers: { Authorization: 'Bearer admin-token' } }),
     );
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected bound server');
-
-    const sdk = new Client({ name: 'disabled-tool-test', version: '1.0.0' });
-    await sdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer admin-token' } },
-      }),
-    );
-
-    try {
-      const names = (await sdk.listTools()).tools.map((t) => t.name);
-      expect(names).not.toContain('range_template_list');
-      expect(names).toContain('platform_image_list');
-
-      const blocked = await sdk.callTool({ name: 'range_template_list', arguments: {} });
-      expect(blocked.isError).toBe(true);
-      expect(JSON.stringify(blocked.content)).toContain(MCP_TOOL_DISABLED_MESSAGE);
-      expect(platformClient.listRangeTemplates).not.toHaveBeenCalled();
-    } finally {
-      await sdk.close();
-    }
   });
 
   it('filters tools/list and enforces tools/call dynamically for teacher vs range_author', async () => {
     const platformClient = createClientStub();
-    let currentAuth: AuthInfo = {
-      token: 'teacher-token',
-      clientId: 'teacher-client',
-      scopes: [...END_USER_SCOPES],
-      extra: {
-        role: 'user',
-        isPlatformManager: false,
-        rbacMode: 'enforce',
-        cloudWorkspaceId: 'ws-1',
-        platformPermissions: TEACHER_PERMISSIONS,
-      },
-    };
+    const userAuth = (token: string, clientId: string, platformPermissions: string[]): AuthInfo => ({
+      token, clientId, scopes: [...END_USER_SCOPES],
+      extra: { role: 'user', isPlatformManager: false, rbacMode: 'enforce', cloudWorkspaceId: 'ws-1', platformPermissions },
+    });
+    let currentAuth = userAuth('teacher-token', 'teacher-client', TEACHER_PERMISSIONS);
 
-    server = createHttpApp(
-      { host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://platform.example' },
+    await withMcpHttpServer(
       {
         authenticateRequest: async () => currentAuth,
         client: platformClient,
         getRuntimePolicy: async () => ({ enabled: true, disabledTools: [] }),
       },
-    );
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected bound server');
+      async (app) => {
+        await app.withClient(async (teacherSdk) => {
+          const teacherTools = (await teacherSdk.listTools()).tools.map((t) => t.name);
+          expect(teacherTools).toEqual(
+            expect.arrayContaining(['teaching_class_list', 'teaching_learner_list', 'teaching_question_list', 'teaching_paper_list', 'teaching_task_list', 'teaching_instance_list']),
+          );
+          expect(teacherTools).not.toContain('range_template_list');
+          expect(teacherTools).not.toContain('billing_summary_get');
 
-    // 1. Teacher sees only teaching tools and cannot call range or billing tools.
-    const teacherSdk = new Client({ name: 'teacher-test', version: '1.0.0' });
-    await teacherSdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer teacher-token' } },
-      }),
-    );
-    try {
-      const teacherTools = (await teacherSdk.listTools()).tools.map((t) => t.name);
-      expect(teacherTools).toEqual(
-        expect.arrayContaining([
-          'teaching_class_list',
-          'teaching_learner_list',
-          'teaching_question_list',
-          'teaching_paper_list',
-          'teaching_task_list',
-          'teaching_instance_list',
-        ]),
-      );
-      expect(teacherTools).not.toContain('range_template_list');
-      expect(teacherTools).not.toContain('billing_summary_get');
+          expect((await teacherSdk.callTool({ name: 'teaching_class_list', arguments: {} })).isError).not.toBe(true);
+          expect(platformClient.listTeachingClasses).toHaveBeenCalledTimes(1);
 
-      const allowedResult = await teacherSdk.callTool({ name: 'teaching_class_list', arguments: {} });
-      expect(allowedResult.isError).not.toBe(true);
-      expect(platformClient.listTeachingClasses).toHaveBeenCalledTimes(1);
+          const forbiddenResult = await teacherSdk.callTool({ name: 'range_template_list', arguments: {} });
+          expect(forbiddenResult.isError).toBe(true);
+          expect(JSON.stringify(forbiddenResult.content)).toContain(MCP_TOOL_FORBIDDEN_MESSAGE);
+          expect(platformClient.listRangeTemplates).not.toHaveBeenCalled();
+        }, { name: 'teacher-test', headers: { Authorization: 'Bearer teacher-token' } });
 
-      const forbiddenResult = await teacherSdk.callTool({ name: 'range_template_list', arguments: {} });
-      expect(forbiddenResult.isError).toBe(true);
-      expect(JSON.stringify(forbiddenResult.content)).toContain(MCP_TOOL_FORBIDDEN_MESSAGE);
-      expect(platformClient.listRangeTemplates).not.toHaveBeenCalled();
-    } finally {
-      await teacherSdk.close();
-    }
+        currentAuth = userAuth('author-token', 'author-client', RANGE_AUTHOR_PERMISSIONS);
+        await app.withClient(async (authorSdk) => {
+          const authorTools = (await authorSdk.listTools()).tools.map((t) => t.name);
+          expect(authorTools).toContain('range_template_list');
+          expect(authorTools).toContain('platform_image_list');
+          expect(authorTools).not.toContain('teaching_class_list');
+          expect(authorTools).not.toContain('billing_summary_get');
+          expect(authorTools).not.toContain('cloud_account_bind');
 
-    // 2. Range author sees range tools, cannot call teaching or admin-only billing/settings tools.
-    currentAuth = {
-      token: 'author-token',
-      clientId: 'author-client',
-      scopes: [...END_USER_SCOPES],
-      extra: {
-        role: 'user',
-        isPlatformManager: false,
-        rbacMode: 'enforce',
-        cloudWorkspaceId: 'ws-1',
-        platformPermissions: RANGE_AUTHOR_PERMISSIONS,
+          expect((await authorSdk.callTool({ name: 'range_template_list', arguments: {} })).isError).not.toBe(true);
+          expect(platformClient.listRangeTemplates).toHaveBeenCalledTimes(1);
+
+          const blockedTeaching = await authorSdk.callTool({ name: 'teaching_class_list', arguments: {} });
+          expect(blockedTeaching.isError).toBe(true);
+          expect(JSON.stringify(blockedTeaching.content)).toContain(MCP_TOOL_FORBIDDEN_MESSAGE);
+        }, { name: 'author-test', headers: { Authorization: 'Bearer author-token' } });
       },
-    };
-    const authorSdk = new Client({ name: 'author-test', version: '1.0.0' });
-    await authorSdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer author-token' } },
-      }),
     );
-    try {
-      const authorTools = (await authorSdk.listTools()).tools.map((t) => t.name);
-      expect(authorTools).toContain('range_template_list');
-      expect(authorTools).toContain('platform_image_list');
-      expect(authorTools).not.toContain('teaching_class_list');
-      expect(authorTools).not.toContain('billing_summary_get');
-      expect(authorTools).not.toContain('cloud_account_bind');
-
-      const ok = await authorSdk.callTool({ name: 'range_template_list', arguments: {} });
-      expect(ok.isError).not.toBe(true);
-      expect(platformClient.listRangeTemplates).toHaveBeenCalledTimes(1);
-
-      const blockedTeaching = await authorSdk.callTool({ name: 'teaching_class_list', arguments: {} });
-      expect(blockedTeaching.isError).toBe(true);
-      expect(JSON.stringify(blockedTeaching.content)).toContain(MCP_TOOL_FORBIDDEN_MESSAGE);
-    } finally {
-      await authorSdk.close();
-    }
   });
 
   it('refreshes runtime policy from API channel after short TTL without restart and falls back safely', async () => {

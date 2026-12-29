@@ -3,7 +3,7 @@ import * as z from 'zod/v4';
 
 import { defineTool, pickOperation, requireClientMethod } from './framework';
 import { cloudConfigGetInputSchema, cloudConfigUpdateInputSchema, operationSchema } from './input-schemas';
-import { resultOutputSchema } from './output-schemas';
+import { instanceTypeAvailabilityOutputSchema, resultOutputSchema } from './output-schemas';
 import type { ToolDefinition } from './tool-context';
 
 function maskCloudConfig(snapshot: Record<string, unknown>) {
@@ -80,6 +80,22 @@ const openStackProbeInput = z.object({
   regionId: z.string().trim().min(1).optional(), providerConfig: openStackProviderConfigSchema.optional(),
 }).strict();
 const cloudConfigOutput = resultOutputSchema(z.object({ provider: providerEnum, defaultRegion: z.string(), defaultZoneId: z.string() }).passthrough());
+const cloudAccountRemovalSchema = z.object({
+  id: z.string(),
+  provider: providerEnum,
+  accountUid: z.string(),
+  displayName: z.string(),
+  deletedAt: z.string(),
+  retainedData: z.literal(true),
+});
+const cloudAccountBindBaseFields = {
+  cloudWorkspaceId: optStr(192),
+  displayName: optStr(80),
+  regionId: z.string().trim().min(1).optional(),
+  zoneId: z.string().trim().min(1).optional(),
+  accessKeyId: sensitiveKey,
+  accessKeySecret: sensitiveKey,
+};
 const safeCloudContext = (value: CloudAccountContext) => cloudContextSchema.parse(value);
 
 export const settingsTools: ToolDefinition[] = [
@@ -95,9 +111,9 @@ export const settingsTools: ToolDefinition[] = [
   defineTool('cloud_account_bind', {
     requiredScopes: ['settings:write'],
     inputSchema: operationSchema.extend({
-      provider: providerEnum, cloudWorkspaceId: optStr(192), displayName: optStr(80),
-      regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(),
-      accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey, imageImportBucket: z.string().max(63).optional(),
+      provider: providerEnum,
+      ...cloudAccountBindBaseFields,
+      imageImportBucket: z.string().max(63).optional(),
       providerConfig: openStackProviderConfigSchema.optional(),
     }).strict(),
     outputSchema: resultOutputSchema(cloudContextSchema),
@@ -109,11 +125,9 @@ export const settingsTools: ToolDefinition[] = [
   defineTool('cloud_account_remove', {
     requiredScopes: ['settings:write'],
     inputSchema: operationSchema.extend({ cloudWorkspaceId: z.string().trim().min(1).max(192) }).strict(),
-    outputSchema: resultOutputSchema(z.object({ id: z.string(), provider: providerEnum, accountUid: z.string(), displayName: z.string(), deletedAt: z.string(), retainedData: z.literal(true) })),
-    async call({ client }, args) {
-      return z.object({ id: z.string(), provider: providerEnum, accountUid: z.string(), displayName: z.string(), deletedAt: z.string(), retainedData: z.literal(true) })
-        .parse(await client.deleteCloudWorkspace(args.cloudWorkspaceId as string, pickOperation(args)));
-    },
+    outputSchema: resultOutputSchema(cloudAccountRemovalSchema),
+    call: async ({ client }, args) =>
+      cloudAccountRemovalSchema.parse(await client.deleteCloudWorkspace(args.cloudWorkspaceId as string, pickOperation(args))),
   }),
   defineTool('cloud_account_context_list', {
     requiredScopes: ['settings:read'], inputSchema: z.object({ includeInactive: z.boolean().optional() }).strict(),
@@ -123,11 +137,7 @@ export const settingsTools: ToolDefinition[] = [
   defineTool('cloud_account_instance_type_availability', {
     requiredScopes: ['settings:read'],
     inputSchema: z.object({ cloudAccountContextId: z.string().trim().min(1), cpu: z.number().int().min(1).max(1024), memory: z.number().int().min(1).max(4096) }).strict(),
-    outputSchema: resultOutputSchema(z.object({
-      cpu: z.number(), memory: z.number(), regionId: z.string(), zoneId: z.string(), exactAvailable: z.boolean(),
-      matches: z.array(z.object({ instanceTypeId: z.string(), cpu: z.number(), memoryGiB: z.number(), family: z.string().nullable(), generation: z.string().nullable(), architecture: z.string().nullable() })),
-      warning: z.string().nullable(),
-    })),
+    outputSchema: instanceTypeAvailabilityOutputSchema,
     call: ({ client }, args) => client.getCloudAccountInstanceTypeAvailability(args.cloudAccountContextId as string, args.cpu as number, args.memory as number),
   }),
   defineTool('cloud_config_get', {
@@ -144,9 +154,8 @@ export const settingsTools: ToolDefinition[] = [
   defineTool('openstack_account_save', {
     requiredScopes: ['settings:write'],
     inputSchema: operationSchema.extend({
-      cloudWorkspaceId: optStr(192), displayName: optStr(80),
-      regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(),
-      accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey, providerConfig: openStackProviderConfigSchema,
+      ...cloudAccountBindBaseFields,
+      providerConfig: openStackProviderConfigSchema,
     }).strict(),
     outputSchema: resultOutputSchema(cloudContextSchema),
     async call({ client }, args) {

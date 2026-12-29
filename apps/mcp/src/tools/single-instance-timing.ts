@@ -2,7 +2,7 @@ import * as z from 'zod/v4';
 
 import { defineTool, pickOperation } from './framework';
 import { identifier, isoDateTime, operationSchema } from './input-schemas';
-import { actionOutputSchema, resultOutputSchema } from './output-schemas';
+import { actionOutputSchema, resultOutputSchema, sha256Hex } from './output-schemas';
 import type { ToolDefinition } from './tool-context';
 
 const powerAction = z.enum(['economical_stop', 'resume']);
@@ -14,7 +14,7 @@ const timingFields = {
 };
 const statusInput = z.strictObject({ singleInstanceId: identifier, kind: z.enum(['power', 'expiry']) });
 const previewInput = z.strictObject(timingFields);
-const commitInput = operationSchema.extend({ ...timingFields, planDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+const commitInput = operationSchema.extend({ ...timingFields, planDigest: sha256Hex });
 const cancelInput = operationSchema.extend({ singleInstanceId: identifier, scheduleId: identifier, revision: z.number().int().positive() });
 
 const appointment = z.object({ id: z.string(), revision: z.number().int(), action: powerAction.default('economical_stop'), at: z.string(), status: z.string(), message: z.string().optional() });

@@ -23,6 +23,7 @@ import {
   rangeTopologyPreviewInputSchema,
 } from './input-schemas';
 import {
+  accessEntryOutputSchema,
   actionOutputSchema,
   rangeInstanceDetailOutputSchema,
   rangeNodeResetPreviewOutputSchema,
@@ -62,7 +63,7 @@ export const rangeTools: ToolDefinition[] = [
   }),
   defineTool('range_instance_get_access', {
     requiredScopes: ['ranges:read', 'instances:credentials:read'], inputSchema: rangeInstanceIdInputSchema,
-    outputSchema: resultOutputSchema(z.object({ publicIp: z.string().nullable().optional(), privateIp: z.string().nullable().optional() }).passthrough()),
+    outputSchema: accessEntryOutputSchema,
     call: ({ client }, args) => client.getRangeInstanceAccess(args.rangeInstanceId as string),
   }),
   defineTool('range_instance_launch', {

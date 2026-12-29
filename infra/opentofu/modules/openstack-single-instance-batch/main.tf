@@ -44,6 +44,11 @@ locals {
     )
   }
 
+  member_subnet_ids = {
+    for key, member in var.members :
+    key => trimspace(member.subnet_id) != "" ? trimspace(member.subnet_id) : trimspace(var.subnet_id)
+  }
+
   member_neutron_tags = {
     for key, meta in local.member_metadata : key => toset([
       for k, v in meta :
@@ -77,9 +82,9 @@ resource "openstack_networking_port_v2" "members" {
   tags               = var.enable_neutron_tags ? setunion(local.member_neutron_tags[each.key], toset(["PlatformResourceType=port"])) : null
 
   dynamic "fixed_ip" {
-    for_each = ((trimspace(each.value.subnet_id) != "" ? trimspace(each.value.subnet_id) : trimspace(var.subnet_id)) != "" || trimspace(each.value.fixed_ip) != "") ? [1] : []
+    for_each = (local.member_subnet_ids[each.key] != "" || trimspace(each.value.fixed_ip) != "") ? [1] : []
     content {
-      subnet_id  = trimspace(each.value.subnet_id) != "" ? trimspace(each.value.subnet_id) : (trimspace(var.subnet_id) != "" ? trimspace(var.subnet_id) : null)
+      subnet_id  = local.member_subnet_ids[each.key] != "" ? local.member_subnet_ids[each.key] : null
       ip_address = trimspace(each.value.fixed_ip) != "" ? trimspace(each.value.fixed_ip) : null
     }
   }
@@ -90,7 +95,7 @@ resource "openstack_networking_port_v2" "members" {
       error_message = "At least one Neutron security group ID must be bound at batch or member level."
     }
     precondition {
-      condition     = (trimspace(each.value.subnet_id) != "" ? trimspace(each.value.subnet_id) : trimspace(var.subnet_id)) != ""
+      condition     = local.member_subnet_ids[each.key] != ""
       error_message = "Every member requires a bound subnet_id at batch or member level."
     }
   }

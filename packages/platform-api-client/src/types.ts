@@ -1,3 +1,13 @@
+import type { McpRuntimePolicySnapshot } from './mcp-management';
+import type {
+  HostCloudReleaseDeadline,
+  ResourceAlert,
+  ResourceAlertStatus,
+  ResourcePatrol,
+  ResourceReclaimPreview,
+  ResourceReclaimResult,
+} from './resource-alerts';
+
 export type CloudProvider = 'alibaba_cloud' | 'tencent_cloud' | 'openstack';
 export type OpenStackEndpointOverrideKey =
   | 'identity'
@@ -7,6 +17,7 @@ export type OpenStackEndpointOverrideKey =
   | 'volumev3'
   | 'objectStore';
 export type OpenStackEndpointOverrides = Partial<Record<OpenStackEndpointOverrideKey, string>>;
+
 export type OpenStackContainerHostPoolConfig = {
   managementNetworkId?: string;
   managementSubnetId?: string;
@@ -22,8 +33,10 @@ export type OpenStackContainerHostPoolConfig = {
   registryPullHost?: string;
   registryCaCertPem?: string;
 };
+
 export type OpenStackTargetAccessMode = 'direct_fip' | 'platform_port_mapping';
 export type OpenStackContainerRegistryType = 'harbor' | 'oci_registry';
+
 export type OpenStackContainerRegistryConfig = {
   type?: OpenStackContainerRegistryType;
   url?: string;
@@ -35,11 +48,13 @@ export type OpenStackContainerRegistryConfig = {
   caCertPem?: string;
   insecureSkipVerify?: boolean;
 };
+
 export type OpenStackRegistryTestInput = {
   containerRegistry: OpenStackContainerRegistryConfig;
   cloudWorkspaceId?: string;
   cloudAccountContextId?: string;
 };
+
 export type OpenStackRegistryTestResult = {
   ok: true;
   type: OpenStackContainerRegistryType;
@@ -50,7 +65,9 @@ export type OpenStackRegistryTestResult = {
   repositoryCount?: number;
   message: string;
 };
+
 export type PlatformPortMappingResourceType = 'single_vm' | 'single_container' | 'range_dnat' | 'range_vm';
+
 export type PlatformAccessEntry = {
   id: string;
   resourceType?: PlatformPortMappingResourceType;
@@ -63,6 +80,7 @@ export type PlatformAccessEntry = {
   targetPort: number;
   accessAddress: string;
 };
+
 export type CreatePlatformPortMappingInput = {
   resourceType?: 'single_vm' | 'range_vm';
   resourceId: string;
@@ -70,6 +88,7 @@ export type CreatePlatformPortMappingInput = {
   targetPort: number;
   label?: string;
 };
+
 export type OpenStackProviderConfig = {
   authUrl: string;
   authType: 'application_credential' | 'password';
@@ -95,6 +114,7 @@ export type OpenStackProviderConfig = {
   targetAccessMode?: OpenStackTargetAccessMode;
   platformIngressHost?: string;
 };
+
 export type CloudWorkspaceCapabilities = {
   provisioning: boolean;
   rangeProvisioning?: boolean;
@@ -136,12 +156,8 @@ export type OpenStackConnectionTestResult = {
   clockSkewWarning?: string;
 };
 
-export type OpenStackDiscoverInput = {
+export type OpenStackDiscoverInput = Partial<OpenStackConnectionTestInput> & {
   cloudAccountContextId?: string;
-  accessKeyId?: string;
-  accessKeySecret?: string;
-  regionId?: string;
-  providerConfig?: OpenStackProviderConfig;
 };
 
 export type OpenStackDiscoveryPayload = {
@@ -159,7 +175,21 @@ export type OpenStackDiscoveryPayload = {
   clockSkewWarning?: string;
 };
 
-export type OpenStackPricingVersion = {
+type OpenStackPricingRateFields<TValue> = {
+  flavorPricesJson: Record<string, TValue>;
+  defaultVcpuHourlyPrice: TValue;
+  defaultMemoryGbHourlyPrice: TValue;
+  cinderGbHourlyPrice: TValue;
+  floatingIpHourlyPrice: TValue;
+  swiftGbMonthlyPrice: TValue;
+  containerPricingMode: 'host_share' | 'quota';
+  containerCpuHourlyPrice: TValue;
+  containerMemoryGbHourlyPrice: TValue;
+  containerHostHourlyPrice: TValue;
+  chargeComputeWhenStopped: boolean;
+};
+
+export type OpenStackPricingVersion = OpenStackPricingRateFields<string> & {
   id: string;
   cloudWorkspaceId: string;
   version: number;
@@ -167,36 +197,14 @@ export type OpenStackPricingVersion = {
   createdByUserId: string | null;
   note: string | null;
   currency: string;
-  flavorPricesJson: Record<string, string>;
-  defaultVcpuHourlyPrice: string;
-  defaultMemoryGbHourlyPrice: string;
-  cinderGbHourlyPrice: string;
-  floatingIpHourlyPrice: string;
-  swiftGbMonthlyPrice: string;
-  containerPricingMode: 'host_share' | 'quota';
-  containerCpuHourlyPrice: string;
-  containerMemoryGbHourlyPrice: string;
-  containerHostHourlyPrice: string;
-  chargeComputeWhenStopped: boolean;
   createdAt: string;
   updatedAt: string;
 };
 
-export type CreateOpenStackPricingVersionInput = {
+export type CreateOpenStackPricingVersionInput = Partial<OpenStackPricingRateFields<string | number>> & {
   effectiveAt?: string;
   note?: string;
   currency?: string;
-  flavorPricesJson?: Record<string, string | number>;
-  defaultVcpuHourlyPrice?: string | number;
-  defaultMemoryGbHourlyPrice?: string | number;
-  cinderGbHourlyPrice?: string | number;
-  floatingIpHourlyPrice?: string | number;
-  swiftGbMonthlyPrice?: string | number;
-  containerPricingMode?: 'host_share' | 'quota';
-  containerCpuHourlyPrice?: string | number;
-  containerMemoryGbHourlyPrice?: string | number;
-  containerHostHourlyPrice?: string | number;
-  chargeComputeWhenStopped?: boolean;
 };
 
 export type OpenStackPricingListResponse = {
@@ -260,12 +268,14 @@ export type OpenStackGlanceHardwareProperties = {
 export type ImageImportUploadStrategy = 'auto' | 'stream' | 'swift_slo';
 export type ImageExportMode = 'swift_temp_url' | 'stream_proxy';
 export type ImageExportStatus = 'exporting' | 'ready' | 'failed' | 'cancelled' | 'expired';
+
 export type CreateImageExportInput = {
   platformImageAssetId?: string;
   snapshotId?: string;
   ttlSeconds?: number;
   fileName?: string;
 };
+
 export type ImageExportTask = {
   id: string;
   cloudProvider: 'openstack';
@@ -299,13 +309,13 @@ export type InstanceView = 'active' | 'history';
 export type InstanceSource = 'all' | 'private' | 'class';
 export type InstanceMode = 'single' | 'range';
 export type ImageCatalogScope = 'public' | 'custom';
+export type SingleTimingAction = 'economical_stop' | 'resume' | 'change_expiry';
+export type RangeNodeAction = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns' | 'apply-dns' | 'reset';
 
 export type OperationRequest = {
   idempotencyKey?: string;
   confirmationId?: string;
 };
-
-export type SingleTimingAction = 'economical_stop' | 'resume' | 'change_expiry';
 
 export type PlatformApiClientOptions = {
   baseUrl: string;
@@ -323,38 +333,34 @@ export type RangeAccessPayload = {
   runtimeCredentials?: Record<string, unknown> | null;
 };
 
-export type RangeTemplate = Record<string, unknown> & { id: string };
-export type CreateRangeTemplateInput = {
-  name: string;
-  description?: string;
+type CompiledTopologyFields = {
   topologySpec: Record<string, unknown>;
   topologyGraph: Record<string, unknown>;
   scenarioTemplateSpec: Record<string, unknown>;
   compiledProvisionSpec: Record<string, unknown>;
   compiledSpec: Record<string, unknown>;
+};
+
+export type RangeTemplate = Record<string, unknown> & { id: string };
+export type CreateRangeTemplateInput = CompiledTopologyFields & {
+  name: string;
+  description?: string;
   variableSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   defaultNetworkPolicy?: Record<string, unknown>;
 };
-export type UpdateRangeTemplateInput = {
-  expectedRevision: number;
-  name?: string;
-  description?: string;
-};
-export type SaveRangeTemplateTopologyInput = {
-  expectedRevision: number;
-  topologySpec: Record<string, unknown>;
-  topologyGraph: Record<string, unknown>;
-  scenarioTemplateSpec: Record<string, unknown>;
-  compiledProvisionSpec: Record<string, unknown>;
-  compiledSpec: Record<string, unknown>;
-};
-export type ApplyRangeInstanceDraftInput = {
-  expectedDraftRevision: number;
-  previewToken: string;
-};
+export type UpdateRangeTemplateInput = { expectedRevision: number; name?: string; description?: string };
+export type SaveRangeTemplateTopologyInput = CompiledTopologyFields & { expectedRevision: number };
+export type ApplyRangeInstanceDraftInput = { expectedDraftRevision: number; previewToken: string };
 export type SaveRangeInstanceAsTemplateInput = { name: string; description?: string; expectedDraftRevision: number };
-export type SaveRangeInstanceAsTemplateResult = { id: string; templateId: string; name: string; visibility: 'private'; rangeInstanceId: string; sourceDraftRevision: number };
+export type SaveRangeInstanceAsTemplateResult = {
+  id: string;
+  templateId: string;
+  name: string;
+  visibility: 'private';
+  rangeInstanceId: string;
+  sourceDraftRevision: number;
+};
 export type RangeInstanceChangePreview = {
   id: string;
   rangeInstanceId: string;
@@ -371,10 +377,8 @@ export type RangeInstanceChangePreview = {
   ruleChanges: Array<{ nodeId: string; name: string; nodeKind: string }>;
   resourceChanges: Array<{ resourceType: 'natGateways' | 'eips' | 'snatEntries' | 'dnatEntries'; key: string; action: 'create' | 'delete'; resourceId?: string }>;
 };
-export type SyncRangeInstanceTemplateInput = {
-  expectedDraftRevision: number;
-  expectedTemplateRevision: number;
-};
+export type SyncRangeInstanceTemplateInput = { expectedDraftRevision: number; expectedTemplateRevision: number };
+
 export type PlatformImageAsset = Record<string, unknown> & { id: string };
 export type PlatformImageTag = { id: string; name: string };
 export type ImageCatalogScopePayload = {
@@ -386,32 +390,20 @@ export type ImageImportJob = Record<string, unknown> & {
   id: string;
   status: 'awaiting_upload' | 'importing' | 'available' | 'failed' | 'cancelled';
 };
-export type ImageImportJobListPayload = {
-  items: ImageImportJob[];
-};
+export type ImageImportJobListPayload = { items: ImageImportJob[] };
 
-export type BillingWindowInput = {
-  startAt?: string;
-  endAt?: string;
-  page?: number;
-  pageSize?: 20 | 50 | 100;
-};
-
-export type BillingGroupInput = BillingWindowInput & {
-  userId?: string;
-};
+export type BillingDateRange = { startAt?: string; endAt?: string };
+export type BillingWindowInput = BillingDateRange & { page?: number; pageSize?: 20 | 50 | 100 };
+export type BillingGroupInput = BillingWindowInput & { userId?: string };
 export type BillingEntriesInput = BillingGroupInput & {
   view?: 'user' | 'platform';
   groupBy?: 'batch';
   billStatus?: 'issued' | 'partial' | 'unissued' | 'not_applicable' | 'pending';
 };
+export type PaginatedResult<T> = { items: T[]; page: number; pageSize: 20 | 50 | 100; total: number };
+export type TeachingListQuery = { search?: string; page?: number; pageSize?: number };
 
-export type PaginatedResult<T> = {
-  items: T[];
-  page: number;
-  pageSize: 20 | 50 | 100;
-  total: number;
-};
+type BillingCurrencyAmount = { currency: string; pretaxAmount: number; pretaxAmountExact?: string };
 
 export type BillingReconciliationResource = {
   resourceKey: string;
@@ -420,20 +412,8 @@ export type BillingReconciliationResource = {
   cloudProvider: CloudProvider;
   cloudResourceId: string | null;
   cloudResourceType:
-    | 'ecs'
-    | 'disk'
-    | 'eip'
-    | 'nat_gateway'
-    | 'snat_entry'
-    | 'dnat_entry'
-    | 'image'
-    | 'snapshot'
-    | 'snapshot_region'
-    | 'oss_bucket'
-    | 'container_host'
-    | 'container_instance'
-    | 'container_reserved_port'
-    | 'unknown';
+    | 'ecs' | 'disk' | 'eip' | 'nat_gateway' | 'snat_entry' | 'dnat_entry' | 'image' | 'snapshot'
+    | 'snapshot_region' | 'oss_bucket' | 'container_host' | 'container_instance' | 'container_reserved_port' | 'unknown';
   rangeInstanceId: string | null;
   sourceProvisionJobId: string | null;
   ownerUserId: string | null;
@@ -441,9 +421,11 @@ export type BillingReconciliationResource = {
   regionId: string;
   billingStartAt: string;
   releasedAt: string | null;
-  proofFailureReason: 'SYSTEM_DISK_MAPPING_UNVERIFIED' | 'BILL_SYNC_DEFERRED' | 'BILL_DETAILS_PENDING' | 'ACCOUNT_UID_MISSING' | 'IMAGE_OR_STORAGE_SOURCE_PROOF_INCOMPLETE'
-    | 'SOURCE_RANGE_MISSING' | 'SOURCE_JOB_MISSING' | 'SOURCE_PROOF_UNVERIFIED' | 'SOURCE_JOB_NOT_FOUND' | 'SOURCE_JOB_WORKSPACE_MISMATCH'
-    | 'SOURCE_JOB_RANGE_MISMATCH' | 'SOURCE_JOB_NOT_CREATION' | 'SOURCE_JOB_CREATION_INVENTORY_MISSING' | 'SOURCE_CREATION_PROOF_CONFLICT'
+  proofFailureReason:
+    | 'SYSTEM_DISK_MAPPING_UNVERIFIED' | 'BILL_SYNC_DEFERRED' | 'BILL_DETAILS_PENDING' | 'ACCOUNT_UID_MISSING'
+    | 'IMAGE_OR_STORAGE_SOURCE_PROOF_INCOMPLETE' | 'SOURCE_RANGE_MISSING' | 'SOURCE_JOB_MISSING' | 'SOURCE_PROOF_UNVERIFIED'
+    | 'SOURCE_JOB_NOT_FOUND' | 'SOURCE_JOB_WORKSPACE_MISMATCH' | 'SOURCE_JOB_RANGE_MISMATCH' | 'SOURCE_JOB_NOT_CREATION'
+    | 'SOURCE_JOB_CREATION_INVENTORY_MISSING' | 'SOURCE_CREATION_PROOF_CONFLICT'
     | 'SOURCE_RESOURCE_NOT_IN_CREATION_INVENTORY' | 'SOURCE_SNAPSHOT_INVENTORY_OR_BILL_PROOF_INCOMPLETE';
 };
 
@@ -456,7 +438,7 @@ export type BillingSummary = Record<string, unknown> & {
   billingScope?: 'platform_resources';
   platformBillingStartedAt?: string;
   reconciliationIssues?: Array<{ resourceType: 'snapshot' | 'oss' | 'unknown' | 'disk'; resourceCount: number; reason: string; resources?: BillingReconciliationResource[] }>;
-  unallocatedCurrencyTotals?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
+  unallocatedCurrencyTotals?: BillingCurrencyAmount[];
   resourcesWithoutBillCount?: number;
   resourcesWithoutBill?: BillingReconciliationResource[];
   totalPretaxAmount: number | null;
@@ -468,7 +450,7 @@ export type BillingSummary = Record<string, unknown> & {
 
 export type BillingUserSummary = Record<string, unknown> & {
   currency?: string | null;
-  amounts?: Array<{ currency: string; pretaxAmount: number; pretaxAmountExact?: string }>;
+  amounts?: BillingCurrencyAmount[];
   userId: string;
   username: string;
   pretaxAmount: number | null;
@@ -481,9 +463,19 @@ export type BillingLaunchGroup = Record<string, unknown> & { id: string };
 export type BillingLineItem = Record<string, unknown> & { id: string };
 export type BillingAnomaly = Record<string, unknown> & { id: string };
 export type OssBillingBinding = {
-  ledgerId: string; bucketName: string; cloudWorkspaceId: string; cloudAccountUid: string; regionId: string;
-  effectiveStartAt: string; effectiveEndAt: string | null; declaredAt: string; declaredByUserId: string;
-  bucketCreatedAt: string; verifiedAt: string; officialRequestId: string; status: 'active' | 'ended';
+  ledgerId: string;
+  bucketName: string;
+  cloudWorkspaceId: string;
+  cloudAccountUid: string;
+  regionId: string;
+  effectiveStartAt: string;
+  effectiveEndAt: string | null;
+  declaredAt: string;
+  declaredByUserId: string;
+  bucketCreatedAt: string;
+  verifiedAt: string;
+  officialRequestId: string;
+  status: 'active' | 'ended';
 };
 export type BindOssBillingInput = { bucketName: string; effectiveStartAt: string; dedicated: true };
 export type BillingSyncResult = {
@@ -494,10 +486,12 @@ export type BillingSyncResult = {
   anomalyCount: number;
   deferredCount: number;
 };
+
 export type GetRangeInstanceOptions = {
   /** Read only network facts for this instance's bound cloud context; no caller supplied cloud IDs. */
   includeNetworkDiagnostics?: boolean;
 };
+
 type NetworkDiagnosticRows = ReadonlyArray<Readonly<Record<string, unknown>>>;
 /** Server allowlisted facts for this instance only; excludes credentials and raw provider responses. */
 export type RangeInstanceNetworkDiagnostics = Readonly<{
@@ -519,8 +513,24 @@ export type RangeInstanceNetworkDiagnostics = Readonly<{
   networkAcls: NetworkDiagnosticRows;
   securityGroups: NetworkDiagnosticRows;
 }>;
+
+type DnsNicServers = { nicId: string; privateIp: string; servers: string[] };
+
+export type RangeNodeDnsVerification = {
+  status: 'pending' | 'checking' | 'verified' | 'failed' | 'unverified';
+  method: 'readback' | 'ad_srv';
+  expected: DnsNicServers[];
+  actual: DnsNicServers[];
+  observedInterfaces?: DnsNicServers[];
+  untouchedInterfaces?: Array<{ nicId: string; privateIp: string; baselineServers: string[]; actualServers: string[] }>;
+  preservationStatus?: 'not_requested' | 'verified' | 'changed' | 'unverified';
+  resolutionStatus: 'not_requested' | 'verified' | 'failed';
+  errorCode?: string;
+  checkedAt?: string;
+};
+
 export type RangeInstance = Record<string, unknown> & {
-  resourceSummary?: { cloudReleaseDeadlines?: Record<string, import('./resource-alerts').HostCloudReleaseDeadline>; [key: string]: unknown } | null;
+  resourceSummary?: { cloudReleaseDeadlines?: Record<string, HostCloudReleaseDeadline>; [key: string]: unknown } | null;
   id: string;
   instanceMode?: 'range' | 'single';
   source?: Exclude<InstanceSource, 'all'> | 'unknown';
@@ -529,31 +539,21 @@ export type RangeInstance = Record<string, unknown> & {
   networkDiagnostics?: RangeInstanceNetworkDiagnostics;
   dnsVerification?: Record<string, RangeNodeDnsVerification>;
 };
-export type RangeNodeDnsVerification = {
-  status: 'pending' | 'checking' | 'verified' | 'failed' | 'unverified';
-  method: 'readback' | 'ad_srv';
-  expected: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  actual: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  observedInterfaces?: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  untouchedInterfaces?: Array<{ nicId: string; privateIp: string; baselineServers: string[]; actualServers: string[] }>;
-  preservationStatus?: 'not_requested' | 'verified' | 'changed' | 'unverified';
-  resolutionStatus: 'not_requested' | 'verified' | 'failed';
-  errorCode?: string;
-  checkedAt?: string;
-};
+
 export type ProvisionJobEvidence = {
   coverage: 'platform_recorded_job_evidence';
   inventories: Array<{ recordedAt: string; executionContext: { provider: CloudProvider; cloudAccountContextId: string; cloudAccountUid: string; regionId: string; zoneId: string }; resources: Record<string, unknown> }>;
   invalidInventoryCount: number;
-  destroyCommands?: Array<{ stepName: string; status: string; completedBy: string; coverage: 'recorded_opentofu_output'; commandReportedComplete: boolean;
-    reportedDestroyedCount: number | null; completedResourceIds: string[]; completedAddresses: string[] }>;
+  destroyCommands?: Array<{ stepName: string; status: string; completedBy: string; coverage: 'recorded_opentofu_output'; commandReportedComplete: boolean; reportedDestroyedCount: number | null; completedResourceIds: string[]; completedAddresses: string[] }>;
   eipAllocationIntents?: Array<{ cloudResourceId: string; key: string; bindTargetType: string; bindTargetKey: string; bandwidthMbps: number }>;
   steps: Array<{ stepName: string; status: string; description: string; startedAt: string | null; finishedAt: string | null }>;
   relatedJobs: Array<{ id: string; jobType: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null }>;
   billingResources: Array<{ cloudProvider: CloudProvider; cloudAccountUid: string | null; regionId: string; cloudResourceId: string; cloudResourceType: string; sourceProvisionJobId: string | null; billingStartAt: string; releasedAt: string | null }>;
 };
+
 export type ProvisionJob = Record<string, unknown> & { id: string; evidence?: ProvisionJobEvidence };
 export type CloudConfigSnapshot = Record<string, unknown>;
+
 export type CloudAccountContext = {
   cloudWorkspaceId?: string;
   id: string;
@@ -569,6 +569,7 @@ export type CloudAccountContext = {
   bucketStatus: string;
   lastVerifiedAt?: string | null;
 };
+
 export type SaveTencentCloudAccountInput = {
   provider: 'tencent_cloud';
   regionId?: string;
@@ -576,6 +577,7 @@ export type SaveTencentCloudAccountInput = {
   accessKeyId: string;
   accessKeySecret: string;
 };
+
 export type SaveCloudAccountInput = Omit<SaveTencentCloudAccountInput, 'provider'> & {
   provider: CloudProvider;
   cloudWorkspaceId?: string;
@@ -583,6 +585,7 @@ export type SaveCloudAccountInput = Omit<SaveTencentCloudAccountInput, 'provider
   imageImportBucket?: string;
   providerConfig?: OpenStackProviderConfig;
 };
+
 export type CloudWorkspaceView = {
   id: string;
   provider: CloudProvider;
@@ -593,6 +596,7 @@ export type CloudWorkspaceView = {
   contexts: CloudAccountContext[];
   capabilities: CloudWorkspaceCapabilities;
 };
+
 export type CloudAccountRemovalResult = {
   id: string;
   provider: CloudProvider;
@@ -601,21 +605,13 @@ export type CloudAccountRemovalResult = {
   deletedAt: string;
   retainedData: true;
 };
-export type TencentCloudRegionsInput = {
-  regionIds: string[];
-  accessKeyId: string;
-  accessKeySecret: string;
-};
+
+export type TencentCloudRegionsInput = { regionIds: string[]; accessKeyId: string; accessKeySecret: string };
 export type TencentCloudRegionsPayload = {
   provider: 'tencent_cloud';
   regions: Array<{ regionId: string; displayName: string; zones: Array<{ zoneId: string; displayName: string }> }>;
 };
-export type TencentCloudImagesInput = {
-  cloudAccountContextId: string;
-  scope: 'public' | 'custom';
-  offset?: number;
-  limit?: number;
-};
+export type TencentCloudImagesInput = { cloudAccountContextId: string; scope: 'public' | 'custom'; offset?: number; limit?: number };
 export type TencentCloudImagesPayload = {
   provider: 'tencent_cloud';
   cloudAccountContextId: string;
@@ -628,14 +624,13 @@ export type TencentCloudImagesPayload = {
   totalCount: number;
   items: Array<{ imageId: string; displayName: string; status: string; platform: string | null; architecture: string | null; isAvailable: boolean }>;
 };
+
 export type AdminUser = Record<string, unknown> & { id: string; username: string };
 export type SingleInstanceListPayload = {
-  batches: Array<{
-    batch: Record<string, unknown> & { id: string };
-    instances: RangeInstance[];
-  }>;
+  batches: Array<{ batch: Record<string, unknown> & { id: string }; instances: RangeInstance[] }>;
   standaloneInstances: RangeInstance[];
 };
+
 export type SingleInstanceCloudResourceStatus = {
   recordedResourceStatus?: {
     provider: 'tencent_cloud';
@@ -646,14 +641,12 @@ export type SingleInstanceCloudResourceStatus = {
     coverage: 'persisted_instance_compute_resource_ids';
     /** Only the persisted IDs checked in this result; null for empty or incomplete source coverage. */
     allKnownAbsent: boolean | null;
-    resources: Array<{ cloudResourceType: 'ecs' | 'disk' | 'eip' | 'nat_gateway'; cloudResourceId: string;
-      sources: Array<'inventory' | 'ledger'>; ledgerIds: string[]; exists: boolean }>;
-    evidence: Array<{ provider: 'tencent_cloud'; cloudAccountContextId: string; accountUid: string;
-      regionId: string; action: string; requestIds: string[]; observedAt: string }>;
+    resources: Array<{ cloudResourceType: 'ecs' | 'disk' | 'eip' | 'nat_gateway'; cloudResourceId: string; sources: Array<'inventory' | 'ledger'>; ledgerIds: string[]; exists: boolean }>;
+    evidence: Array<{ provider: 'tencent_cloud'; cloudAccountContextId: string; accountUid: string; regionId: string; action: string; requestIds: string[]; observedAt: string }>;
     excludedUnverifiedDiskIds: string[];
     unsupportedLedgerResourceTypes: string[];
   };
-  matchedInstances?:Array<{instanceId:string;ownerUserId:string|null;tags:Record<string,string>}>;
+  matchedInstances?: Array<{ instanceId: string; ownerUserId: string | null; tags: Record<string, string> }>;
   singleInstanceId: string;
   regionId: string;
   exists: boolean;
@@ -680,12 +673,7 @@ export type InstanceTypeAvailabilitySnapshot = {
   warning: string | null;
 };
 
-export type LaunchRangeInput = {
-  templateId: string;
-  name: string;
-  expiresAt: string;
-};
-
+export type LaunchRangeInput = { templateId: string; name: string; expiresAt: string };
 export type SaveRangeInstanceDraftInput = {
   draftTopologyGraph: Record<string, unknown>;
   draftTopologySpec: Record<string, unknown>;
@@ -694,18 +682,33 @@ export type SaveRangeInstanceDraftInput = {
   expectedDraftRevision: number;
 };
 
-export type RangeInstanceNodeActionPayload = {
-  planDigest?: string;
-  confirmedNodeName?: string;
+export type SingleInstanceActionPayload = {
   displayName?: string;
   defaultHostName?: string;
   defaultPassword?: string;
   description?: string;
 };
 
+export type RangeInstanceNodeActionPayload = SingleInstanceActionPayload & {
+  planDigest?: string;
+  confirmedNodeName?: string;
+};
+
 export type RangeNodeResetPreview = {
-  rangeInstanceId:string;nodeId:string;nodeName:string;instanceId:string;systemDiskId:string;imageId:string;planDigest:string;
-  originalPowerState:'Running'|'Stopped';dataDiskIds:string[];regionId:string;accountUid:string;hasDns:boolean;expiresAt:string|null;destructive:true;
+  rangeInstanceId: string;
+  nodeId: string;
+  nodeName: string;
+  instanceId: string;
+  systemDiskId: string;
+  imageId: string;
+  planDigest: string;
+  originalPowerState: 'Running' | 'Stopped';
+  dataDiskIds: string[];
+  regionId: string;
+  accountUid: string;
+  hasDns: boolean;
+  expiresAt: string | null;
+  destructive: true;
 };
 
 export type LaunchSingleInstancesInput = {
@@ -722,43 +725,64 @@ export type LaunchSingleInstancesInput = {
   extraMappedPorts?: number[];
 };
 
-export type SingleInstanceActionPayload = {
-  displayName?: string;
-  defaultHostName?: string;
-  defaultPassword?: string;
-  description?: string;
-};
+export type CollectPlatformImageInput = { visibility?: 'private'; snapshotId: string; displayName: string };
+export type CreateAdminUserInput = { username: string; password: string; role: 'admin' | 'user' };
+export type UpdateAdminUserRoleInput = { role: 'admin' | 'user' };
+export type UpdateAdminUserStatusInput = { status: 'active' | 'disabled' };
+export type ResetAdminUserPasswordInput = { password?: string };
 
-export type CollectPlatformImageInput = {
-  visibility?: 'private';
-  snapshotId: string;
+export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';
+export type AcrImage = {
+  id: string;
+  region: string;
+  instance: string;
+  repository: string;
+  tag: string;
+  digest: string | null;
+  domains: string[];
+  status: string;
+  updatedAt: string | null;
+};
+export type AcrImageCatalog = {
+  state: 'idle' | 'running' | 'ready' | 'failed';
+  error: string | null;
+  syncedAt: string | null;
+  regionCount: number;
+  instanceCount: number;
+  repositoryCount: number;
+  imageCount: number;
+  total: number;
+  page: number;
+  pageSize: number;
+  items: AcrImage[];
+};
+export type PlatformContainerImage = {
+  acrMatch?: AcrMatch;
+  id: string;
+  sourceId: number;
   displayName: string;
+  creator: string | null;
+  referenceStatus: string;
+  createdAt: string;
 };
+export type MogongContainerPreview = {
+  digest: string;
+  eligible: number;
+  alreadyCollected: number;
+  toCollect: number;
+  needsReview: number;
+  capturedAt: string;
+};
+export type MogongContainerCollectResult = { added: number; alreadyCollected: number; eligible: number };
 
-export type CreateAdminUserInput = {
-  username: string;
-  password: string;
-  role: 'admin' | 'user';
-};
-
-export type UpdateAdminUserRoleInput = {
-  role: 'admin' | 'user';
-};
-
-export type UpdateAdminUserStatusInput = {
-  status: 'active' | 'disabled';
-};
-
-export type ResetAdminUserPasswordInput = {
-  password?: string;
-};
+type RecordResult = Promise<Record<string, unknown>>;
 
 export type PlatformApiClientLike = {
-  getResourcePatrol(): Promise<import('./resource-alerts').ResourcePatrol>;
-  setResourcePatrolManager(managerUserId?: string): Promise<import('./resource-alerts').ResourcePatrol>;
-  listResourceAlerts(status?: import('./resource-alerts').ResourceAlertStatus): Promise<import('./resource-alerts').ResourceAlert[]>;
-  previewResourceReclaim(alertId: string): Promise<import('./resource-alerts').ResourceReclaimPreview>;
-  reclaimResourceAlert(alertId: string, planDigest: string, operation: OperationRequest): Promise<import('./resource-alerts').ResourceReclaimResult>;
+  getResourcePatrol(): Promise<ResourcePatrol>;
+  setResourcePatrolManager(managerUserId?: string): Promise<ResourcePatrol>;
+  listResourceAlerts(status?: ResourceAlertStatus): Promise<ResourceAlert[]>;
+  previewResourceReclaim(alertId: string): Promise<ResourceReclaimPreview>;
+  reclaimResourceAlert(alertId: string, planDigest: string, operation: OperationRequest): Promise<ResourceReclaimResult>;
   listRangeTemplates(view?: RangeTemplateView): Promise<RangeTemplate[]>;
   getRangeTemplate(id: string): Promise<RangeTemplate | null>;
   createRangeTemplate(payload: CreateRangeTemplateInput, operation?: OperationRequest): Promise<RangeTemplate>;
@@ -794,31 +818,15 @@ export type PlatformApiClientLike = {
   saveRangeInstanceDraft(id: string, payload: SaveRangeInstanceDraftInput, operation?: OperationRequest): Promise<RangeInstance>;
   discardRangeInstanceDraft?(id: string, expectedDraftRevision: number): Promise<RangeInstance>;
   previewRangeInstanceDraft(id: string, expectedDraftRevision: number): Promise<RangeInstanceChangePreview>;
-  applyRangeInstanceDraft(
-    id: string,
-    expectedDraftRevision: number,
-    previewToken: string,
-    operation?: OperationRequest,
-  ): Promise<Record<string, unknown>>;
-  syncRangeInstanceTemplate(
-    id: string,
-    expectedDraftRevision: number,
-    expectedTemplateRevision: number,
-    operation?: OperationRequest,
-  ): Promise<RangeTemplate>;
-  retryRangeInstance(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  runRangeInstanceNodeAction(
-    rangeInstanceId: string,
-    nodeId: string,
-    action: 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns' | 'apply-dns' | 'reset',
-    payload?: RangeInstanceNodeActionPayload,
-    operation?: OperationRequest,
-  ): Promise<Record<string, unknown>>;
-  previewRangeInstanceNodeReset?(rangeInstanceId:string,nodeId:string):Promise<RangeNodeResetPreview>;
-  listSingleInstanceNetworks?():Promise<Record<string,unknown>[]>;
-  createSingleInstanceNetwork?(operation?:OperationRequest):Promise<Record<string,unknown>>;
-  registerSingleInstanceNetworkCleanup?(id:string,payload:{runId:string;createdAfter:string;ownerUserIds:string[]}):Promise<Record<string,unknown>>;
-  destroySingleInstanceNetwork?(id:string,cleanupRunId:string,operation?:OperationRequest):Promise<Record<string,unknown>>;
+  applyRangeInstanceDraft(id: string, expectedDraftRevision: number, previewToken: string, operation?: OperationRequest): RecordResult;
+  syncRangeInstanceTemplate(id: string, expectedDraftRevision: number, expectedTemplateRevision: number, operation?: OperationRequest): Promise<RangeTemplate>;
+  retryRangeInstance(id: string, operation?: OperationRequest): RecordResult;
+  runRangeInstanceNodeAction(rangeInstanceId: string, nodeId: string, action: RangeNodeAction, payload?: RangeInstanceNodeActionPayload, operation?: OperationRequest): RecordResult;
+  previewRangeInstanceNodeReset?(rangeInstanceId: string, nodeId: string): Promise<RangeNodeResetPreview>;
+  listSingleInstanceNetworks?(): Promise<Record<string, unknown>[]>;
+  createSingleInstanceNetwork?(operation?: OperationRequest): RecordResult;
+  registerSingleInstanceNetworkCleanup?(id: string, payload: { runId: string; createdAfter: string; ownerUserIds: string[] }): RecordResult;
+  destroySingleInstanceNetwork?(id: string, cleanupRunId: string, operation?: OperationRequest): RecordResult;
   listSingleInstances(view?: InstanceView, owner?: InstanceOwnerFilter, source?: InstanceSource): Promise<SingleInstanceListPayload>;
   getSingleInstance(id: string): Promise<RangeInstance | null>;
   getSingleInstanceCloudResourceStatus(id: string): Promise<SingleInstanceCloudResourceStatus>;
@@ -836,9 +844,9 @@ export type PlatformApiClientLike = {
   deleteCloudWorkspace(id: string, operation?: OperationRequest): Promise<CloudAccountRemovalResult>;
   getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number): Promise<InstanceTypeAvailabilitySnapshot>;
   getBillingSummary(input?: BillingWindowInput): Promise<BillingSummary>;
-  listBillingEntries?(input?: BillingEntriesInput): Promise<Record<string, unknown>>;
-  getBillingEntryDetail?(entryId: string, input?: Pick<BillingWindowInput, 'startAt' | 'endAt'>): Promise<Record<string, unknown>>;
-  diagnoseBillingMonth?(input: { billingCycle: string; ledgerIds: string[] }): Promise<Record<string, unknown>>;
+  listBillingEntries?(input?: BillingEntriesInput): RecordResult;
+  getBillingEntryDetail?(entryId: string, input?: BillingDateRange): RecordResult;
+  diagnoseBillingMonth?(input: { billingCycle: string; ledgerIds: string[] }): RecordResult;
   listBillingUsers(input?: BillingWindowInput): Promise<PaginatedResult<BillingUserSummary>>;
   getBillingUserSummary(userId: string, input?: BillingWindowInput): Promise<BillingUserSummary>;
   listBillingUserGroups(input?: BillingGroupInput): Promise<PaginatedResult<BillingLaunchGroup>>;
@@ -846,55 +854,41 @@ export type PlatformApiClientLike = {
   listBillingUserItems(userId: string, input?: BillingWindowInput): Promise<BillingLineItem[]>;
   listBillingPlatformItems(input?: BillingWindowInput): Promise<BillingLineItem[]>;
   listBillingAnomalies(input?: BillingWindowInput): Promise<BillingAnomaly[]>;
-  syncBilling(input?: Pick<BillingWindowInput, 'startAt' | 'endAt'>): Promise<BillingSyncResult>;
+  syncBilling(input?: BillingDateRange): Promise<BillingSyncResult>;
   listOssBillingBindings(): Promise<OssBillingBinding[]>;
   bindOssBilling(payload: BindOssBillingInput, operation?: OperationRequest): Promise<OssBillingBinding>;
   createDedicatedOssBucket(payload: { dedicated: true }, operation?: OperationRequest): Promise<OssBillingBinding>;
   endOssBillingBinding(ledgerId: string, operation?: OperationRequest): Promise<OssBillingBinding>;
-  exportPlatformBillingCsv(input?: Pick<BillingWindowInput, 'startAt' | 'endAt'>): Promise<string>;
-  exportBillingUsersCsv(input?: Pick<BillingWindowInput, 'startAt' | 'endAt'>): Promise<string>;
-  exportBillingUserItemsCsv(userId: string, input?: Pick<BillingWindowInput, 'startAt' | 'endAt'>): Promise<string>;
+  exportPlatformBillingCsv(input?: BillingDateRange): Promise<string>;
+  exportBillingUsersCsv(input?: BillingDateRange): Promise<string>;
+  exportBillingUserItemsCsv(userId: string, input?: BillingDateRange): Promise<string>;
   launchRange(payload: LaunchRangeInput, operation?: OperationRequest): Promise<RangeInstance>;
-  listDelegatedRangeNodes(id: string): Promise<Record<string, unknown>>;
-  changeDelegatedRangeNode(id: string, nodeId: string, action: 'start' | 'stop' | 'reboot', operation?: OperationRequest): Promise<Record<string, unknown>>;
-  releaseDelegatedRange(rangeInstanceId: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  destroyRange(rangeInstanceId: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  launchSingleInstances(payload: LaunchSingleInstancesInput, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  destroySingleInstance(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  destroySingleInstanceBatch(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  retrySingleInstance(id: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  rebootSingleInstance(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  changeSingleInstancePower(id: string, action: 'economical_stop' | 'resume', operation?: OperationRequest): Promise<Record<string, unknown>>;
-  getSingleInstanceTiming(id: string, kind: 'power' | 'expiry'): Promise<Record<string, unknown>>;
-  previewSingleInstanceTiming(id: string, action: SingleTimingAction, at: string): Promise<Record<string, unknown>>;
-  submitSingleInstanceTiming(id: string, action: SingleTimingAction, at: string, planDigest: string, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): Promise<Record<string, unknown>>;
-  openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): Promise<Record<string, unknown>>;
-  packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): Promise<Record<string, unknown>>;
+  listDelegatedRangeNodes(id: string): RecordResult;
+  changeDelegatedRangeNode(id: string, nodeId: string, action: 'start' | 'stop' | 'reboot', operation?: OperationRequest): RecordResult;
+  releaseDelegatedRange(rangeInstanceId: string, operation?: OperationRequest): RecordResult;
+  destroyRange(rangeInstanceId: string, operation?: OperationRequest): RecordResult;
+  launchSingleInstances(payload: LaunchSingleInstancesInput, operation?: OperationRequest): RecordResult;
+  destroySingleInstance(id: string, operation?: OperationRequest): RecordResult;
+  destroySingleInstanceBatch(id: string, operation?: OperationRequest): RecordResult;
+  retrySingleInstance(id: string, operation?: OperationRequest): RecordResult;
+  rebootSingleInstance(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): RecordResult;
+  changeSingleInstancePower(id: string, action: 'economical_stop' | 'resume', operation?: OperationRequest): RecordResult;
+  getSingleInstanceTiming(id: string, kind: 'power' | 'expiry'): RecordResult;
+  previewSingleInstanceTiming(id: string, action: SingleTimingAction, at: string): RecordResult;
+  submitSingleInstanceTiming(id: string, action: SingleTimingAction, at: string, planDigest: string, operation?: OperationRequest): RecordResult;
+  cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest): RecordResult;
+  openSingleInstanceVnc(id: string, payload?: SingleInstanceActionPayload): RecordResult;
+  packSingleInstanceImage(id: string, payload?: SingleInstanceActionPayload, operation?: OperationRequest): RecordResult;
   testOpenStackConnection?(payload: OpenStackConnectionTestInput): Promise<OpenStackConnectionTestResult>;
   testSavedOpenStackConnection?(contextId: string): Promise<OpenStackConnectionTestResult>;
   testOpenStackRegistryConnection?(payload: OpenStackRegistryTestInput): Promise<OpenStackRegistryTestResult>;
   discoverOpenStackResources?(payload: OpenStackDiscoverInput): Promise<OpenStackDiscoveryPayload>;
   getOpenStackPricing?(): Promise<OpenStackPricingListResponse>;
-  getMcpRuntimePolicy?(): Promise<import('./mcp-management').McpRuntimePolicySnapshot>;
-  listTeachingClasses?(query?: { search?: string; status?: string; page?: number; pageSize?: number }): Promise<unknown>;
-  listTeachingLearners?(query?: { classId?: string; search?: string; status?: string; page?: number; pageSize?: number }): Promise<unknown>;
-  listTeachingQuestions?(query?: { search?: string; type?: string; visibility?: string; page?: number; pageSize?: number }): Promise<unknown>;
-  listTeachingPapers?(query?: { search?: string; visibility?: string; page?: number; pageSize?: number }): Promise<unknown>;
-  listTeachingTasks?(query?: { classId?: string; search?: string; kind?: string; page?: number; pageSize?: number }): Promise<unknown>;
-  listTeachingInstances?(mode: 'single' | 'range', query?: { classId?: string; search?: string; page?: number; pageSize?: number }): Promise<unknown>;
+  getMcpRuntimePolicy?(): Promise<McpRuntimePolicySnapshot>;
+  listTeachingClasses?(query?: TeachingListQuery & { status?: string }): Promise<unknown>;
+  listTeachingLearners?(query?: TeachingListQuery & { classId?: string; status?: string }): Promise<unknown>;
+  listTeachingQuestions?(query?: TeachingListQuery & { type?: string; visibility?: string }): Promise<unknown>;
+  listTeachingPapers?(query?: TeachingListQuery & { visibility?: string }): Promise<unknown>;
+  listTeachingTasks?(query?: TeachingListQuery & { classId?: string; kind?: string }): Promise<unknown>;
+  listTeachingInstances?(mode: 'single' | 'range', query?: TeachingListQuery & { classId?: string }): Promise<unknown>;
 };
-
-export type AcrMatch = 'matched' | 'candidate' | 'ambiguous' | 'unmatched' | 'not_checked';
-export type AcrImage = {
-  id: string; region: string; instance: string; repository: string; tag: string; digest: string | null;
-  domains: string[]; status: string; updatedAt: string | null;
-};
-export type AcrImageCatalog = {
-  state: 'idle' | 'running' | 'ready' | 'failed'; error: string | null; syncedAt: string | null;
-  regionCount: number; instanceCount: number; repositoryCount: number; imageCount: number;
-  total: number; page: number; pageSize: number; items: AcrImage[];
-};
-export type PlatformContainerImage = { acrMatch?: AcrMatch; id: string; sourceId: number; displayName: string; creator: string | null; referenceStatus: string; createdAt: string };
-export type MogongContainerPreview = { digest: string; eligible: number; alreadyCollected: number; toCollect: number; needsReview: number; capturedAt: string };
-export type MogongContainerCollectResult = { added: number; alreadyCollected: number; eligible: number };

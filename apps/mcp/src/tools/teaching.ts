@@ -1,13 +1,13 @@
 import * as z from 'zod/v4';
 
 import { defineTool, requireClientMethod } from './framework';
-import { resultOutputSchema } from './output-schemas';
+import { pageSizeSchema, resultOutputSchema } from './output-schemas';
 import type { ToolDefinition } from './tool-context';
 
 const pageQueryFields = {
   search: z.string().trim().max(128).optional().describe('关键词筛选。'),
   page: z.number().int().min(1).max(10000).optional().describe('页码，从 1 开始。'),
-  pageSize: z.union([z.literal(20), z.literal(50), z.literal(100)]).optional().describe('每页条数。'),
+  pageSize: pageSizeSchema.optional().describe('每页条数。'),
 };
 const classId = z.string().trim().min(1).max(192).optional().describe('按班级 ID 筛选。');
 const genericResult = resultOutputSchema(z.unknown());

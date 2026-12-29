@@ -1,33 +1,22 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PlatformApiError } from '@aliyun-cyber-range/platform-api-client';
 import { MCP_TOOL_CATALOG, getMcpToolCatalogEntry } from '@aliyun-cyber-range/scenario-runtime';
 
-import { ADMIN_SCOPES, END_USER_SCOPES } from '../src/auth';
-import { createHttpApp } from '../src/http-app';
+import { END_USER_SCOPES } from '../src/auth';
 import { runSchemaCli } from '../src/schema-cli';
 import { createToolRegistry, getRegisteredTools } from '../src/server';
 import { classifyToolError, extractCompletenessMeta, redactSensitiveFields, sanitizeToolError } from '../src/tools/tool-result';
+import { createAdminAuth, withMcpHttpServer } from './support/mcp-test-harness';
 import { createClientStub } from './support/platform-client-stub';
 
 const MCP_DIR = resolve(__dirname, '..');
 
 describe('DWS-style Managed MCP Framework, Structured Errors, Resources, and Schema CLI', () => {
-  let server: ReturnType<typeof createHttpApp> | null = null;
-
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
-    if (!server) return;
-    await new Promise<void>((resolveClose, reject) => {
-      server?.close((err) => {
-        server = null;
-        if (err) reject(err);
-        else resolveClose();
-      });
-    });
   });
 
   it('binds every registered MCP tool directly to MCP_TOOL_CATALOG metadata and annotations', () => {
@@ -120,39 +109,18 @@ describe('DWS-style Managed MCP Framework, Structured Errors, Resources, and Sch
       registry.callTool('cloud_config_update', ['settings:write'], { accessKeySecret: 'MySecretKey88!' }, 'admin'),
     ).rejects.toThrow(/Bearer \[redacted\].*X-Auth-Token: \[redacted\].*\[redacted\]/);
 
-    server = createHttpApp(
-      { host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://platform.example' },
-      {
-        authenticateRequest: async () => ({
-          token: 'admin-token',
-          clientId: 'redact-test',
-          scopes: [...ADMIN_SCOPES],
-          extra: { role: 'admin', isPlatformManager: true },
-        }),
-        client,
-      },
+    await withMcpHttpServer(
+      { authenticateRequest: async () => createAdminAuth({ clientId: 'redact-test' }), client },
+      (app) => app.withClient(async (sdk) => {
+        const res = await sdk.callTool({ name: 'cloud_config_update', arguments: { accessKeySecret: 'MySecretKey88!' } });
+        expect(res.isError).toBe(true);
+        const serialized = JSON.stringify(res);
+        for (const secret of ['leaked-jwt-token', 'leaked-ks-token', 'MySecretKey88!']) {
+          expect(serialized).not.toContain(secret);
+        }
+        expect(serialized).toContain('[redacted]');
+      }, { name: 'redact-http-client', headers: { Authorization: 'Bearer admin-token' } }),
     );
-    await new Promise<void>((resolveListen) => server!.listen(0, '127.0.0.1', resolveListen));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected bound server');
-
-    const sdk = new Client({ name: 'redact-http-client', version: '1.0.0' });
-    await sdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer admin-token' } },
-      }),
-    );
-    try {
-      const res = await sdk.callTool({ name: 'cloud_config_update', arguments: { accessKeySecret: 'MySecretKey88!' } });
-      expect(res.isError).toBe(true);
-      const serialized = JSON.stringify(res);
-      for (const secret of ['leaked-jwt-token', 'leaked-ks-token', 'MySecretKey88!']) {
-        expect(serialized).not.toContain(secret);
-      }
-      expect(serialized).toContain('[redacted]');
-    } finally {
-      await sdk.close();
-    }
   });
 
   it('attaches completeness metadata for array and paginated responses without mutating structuredContent', async () => {
@@ -186,17 +154,16 @@ describe('DWS-style Managed MCP Framework, Structured Errors, Resources, and Sch
     let mode: 'admin' | 'teacher' = 'admin';
     let disabledTools: string[] = [];
 
-    server = createHttpApp(
-      { host: '127.0.0.1', port: 0, platformApiBaseUrl: 'https://platform.example' },
+    const readResourceJson = async (sdkClient: Client, uri: string) => {
+      const res = await sdkClient.readResource({ uri });
+      return JSON.parse((res.contents[0] as { text: string }).text);
+    };
+
+    await withMcpHttpServer(
       {
         authenticateRequest: async () =>
           mode === 'admin'
-            ? {
-                token: 'admin-token',
-                clientId: 'schema-admin',
-                scopes: [...ADMIN_SCOPES],
-                extra: { role: 'admin', isPlatformManager: true },
-              }
+            ? createAdminAuth({ clientId: 'schema-admin' })
             : {
                 token: 'teacher-token',
                 clientId: 'schema-teacher',
@@ -220,97 +187,70 @@ describe('DWS-style Managed MCP Framework, Structured Errors, Resources, and Sch
         client,
         getRuntimePolicy: async () => ({ enabled: true, disabledTools }),
       },
+      async (app) => {
+        // 1. Admin sees all 117 tools and strict URI level enforcement works
+        await app.withClient(async (adminSdk) => {
+          const l1 = await readResourceJson(adminSdk, 'cyber-range://schema');
+          expect(l1.level).toBe('domains');
+          expect(l1.totalTools).toBe(117);
+
+          const l2 = await readResourceJson(adminSdk, 'cyber-range://schema/domains/cloud');
+          expect(l2.level).toBe('domain');
+          expect(l2.skill).toBe('cyber-range-cloud');
+          expect(l2.toolCount).toBe(50);
+
+          const l3 = await readResourceJson(adminSdk, 'cyber-range://schema/groups/openstack');
+          expect(l3.level).toBe('group');
+          expect(l3.tools.map((t: { name: string }) => t.name)).toContain('openstack_connection_test');
+
+          const l4 = await readResourceJson(adminSdk, 'cyber-range://schema/tools/range_instance_node_reset');
+          expect(l4.level).toBe('leaf');
+          expect(l4.tool).toMatchObject({
+            name: 'range_instance_node_reset',
+            domain: 'topology',
+            skill: 'cyber-range-topology',
+            effect: 'destructive',
+            risk: 'high',
+            confirmation: 'user_required',
+          });
+          expect(l4.tool.parameters).toHaveProperty('planDigest');
+          expect(l4.tool.constraints).toMatchObject({ strictUnknownKeysRejected: true, requiresUserConfirmation: true });
+
+          // Cross-level mismatched URIs must be rejected
+          for (const badUri of [
+            'cyber-range://schema/domains/range_template_list',
+            'cyber-range://schema/domains/openstack',
+            'cyber-range://schema/groups/range_template_list',
+            'cyber-range://schema/groups/topology',
+            'cyber-range://schema/tools/topology',
+            'cyber-range://schema/tools/openstack',
+          ]) {
+            await expect(adminSdk.readResource({ uri: badUri })).rejects.toThrow();
+          }
+        }, { name: 'schema-admin-client', headers: { Authorization: 'Bearer admin-token' } });
+
+        // 2. Disabled tools are hidden from schema resources even for admin
+        disabledTools = ['range_template_list'];
+        await app.withClient(async (policySdk) => {
+          const topo = await readResourceJson(policySdk, 'cyber-range://schema/domains/topology');
+          expect(topo.tools.map((t: { name: string }) => t.name)).not.toContain('range_template_list');
+          await expect(policySdk.readResource({ uri: 'cyber-range://schema/tools/range_template_list' })).rejects.toThrow();
+        }, { name: 'schema-policy-client', headers: { Authorization: 'Bearer admin-token' } });
+
+        // 3. Teacher only sees teaching domain and cannot read unauthorized domain/tool schemas
+        mode = 'teacher';
+        disabledTools = [];
+        await app.withClient(async (teacherSdk) => {
+          const l1 = await readResourceJson(teacherSdk, 'cyber-range://schema');
+          expect(l1.totalTools).toBe(6);
+          expect(l1.domains.map((d: { domain: string }) => d.domain)).toEqual(['teaching']);
+          await expect(teacherSdk.readResource({ uri: 'cyber-range://schema/domains/cloud' })).rejects.toThrow();
+          await expect(teacherSdk.readResource({ uri: 'cyber-range://schema/tools/billing_summary_get' })).rejects.toThrow();
+          const allowedLeaf = await readResourceJson(teacherSdk, 'cyber-range://schema/tools/teaching_class_list');
+          expect(allowedLeaf.tool.name).toBe('teaching_class_list');
+        }, { name: 'schema-teacher-client', headers: { Authorization: 'Bearer teacher-token' } });
+      },
     );
-    await new Promise<void>((resolveListen) => server!.listen(0, '127.0.0.1', resolveListen));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected bound server');
-
-    const readResourceJson = async (sdkClient: Client, uri: string) => {
-      const res = await sdkClient.readResource({ uri });
-      return JSON.parse((res.contents[0] as { text: string }).text);
-    };
-
-    // 1. Admin sees all 117 tools and strict URI level enforcement works
-    const adminSdk = new Client({ name: 'schema-admin-client', version: '1.0.0' });
-    await adminSdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer admin-token' } },
-      }),
-    );
-    try {
-      const l1 = await readResourceJson(adminSdk, 'cyber-range://schema');
-      expect(l1.level).toBe('domains');
-      expect(l1.totalTools).toBe(117);
-
-      const l2 = await readResourceJson(adminSdk, 'cyber-range://schema/domains/cloud');
-      expect(l2.level).toBe('domain');
-      expect(l2.skill).toBe('cyber-range-cloud');
-      expect(l2.toolCount).toBe(50);
-
-      const l3 = await readResourceJson(adminSdk, 'cyber-range://schema/groups/openstack');
-      expect(l3.level).toBe('group');
-      expect(l3.tools.map((t: { name: string }) => t.name)).toContain('openstack_connection_test');
-
-      const l4 = await readResourceJson(adminSdk, 'cyber-range://schema/tools/range_instance_node_reset');
-      expect(l4.level).toBe('leaf');
-      expect(l4.tool).toMatchObject({
-        name: 'range_instance_node_reset',
-        domain: 'topology',
-        skill: 'cyber-range-topology',
-        effect: 'destructive',
-        risk: 'high',
-        confirmation: 'user_required',
-      });
-      expect(l4.tool.parameters).toHaveProperty('planDigest');
-      expect(l4.tool.constraints).toMatchObject({ strictUnknownKeysRejected: true, requiresUserConfirmation: true });
-
-      // Cross-level mismatched URIs must be rejected
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/domains/range_template_list' })).rejects.toThrow();
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/domains/openstack' })).rejects.toThrow();
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/groups/range_template_list' })).rejects.toThrow();
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/groups/topology' })).rejects.toThrow();
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/tools/topology' })).rejects.toThrow();
-      await expect(adminSdk.readResource({ uri: 'cyber-range://schema/tools/openstack' })).rejects.toThrow();
-    } finally {
-      await adminSdk.close();
-    }
-
-    // 2. Disabled tools are hidden from schema resources even for admin
-    disabledTools = ['range_template_list'];
-    const policySdk = new Client({ name: 'schema-policy-client', version: '1.0.0' });
-    await policySdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer admin-token' } },
-      }),
-    );
-    try {
-      const topo = await readResourceJson(policySdk, 'cyber-range://schema/domains/topology');
-      expect(topo.tools.map((t: { name: string }) => t.name)).not.toContain('range_template_list');
-      await expect(policySdk.readResource({ uri: 'cyber-range://schema/tools/range_template_list' })).rejects.toThrow();
-    } finally {
-      await policySdk.close();
-    }
-
-    // 3. Teacher only sees teaching domain and cannot read unauthorized domain/tool schemas
-    mode = 'teacher';
-    disabledTools = [];
-    const teacherSdk = new Client({ name: 'schema-teacher-client', version: '1.0.0' });
-    await teacherSdk.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), {
-        requestInit: { headers: { Authorization: 'Bearer teacher-token' } },
-      }),
-    );
-    try {
-      const l1 = await readResourceJson(teacherSdk, 'cyber-range://schema');
-      expect(l1.totalTools).toBe(6);
-      expect(l1.domains.map((d: { domain: string }) => d.domain)).toEqual(['teaching']);
-      await expect(teacherSdk.readResource({ uri: 'cyber-range://schema/domains/cloud' })).rejects.toThrow();
-      await expect(teacherSdk.readResource({ uri: 'cyber-range://schema/tools/billing_summary_get' })).rejects.toThrow();
-      const allowedLeaf = await readResourceJson(teacherSdk, 'cyber-range://schema/tools/teaching_class_list');
-      expect(allowedLeaf.tool.name).toBe('teaching_class_list');
-    } finally {
-      await teacherSdk.close();
-    }
   });
 
   it('supports 4-level schema CLI, strict flag/positional validation, and zero-dist tsx invocation', () => {
