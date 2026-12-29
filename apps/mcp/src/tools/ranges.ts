@@ -18,7 +18,6 @@ import {
   rangeNodePackImageInputSchema,
   rangeNodeVerifyDnsInputSchema,
   rangeNodeOpenVncInputSchema,
-  rangeNodePackImageValidateInputSchema,
   rangeRetryInputSchema,
   rangeTopologyChangeInputSchema,
   rangeSyncTemplateInputSchema,
@@ -261,20 +260,6 @@ export const rangeTools: ToolDefinition[] = [
     call(context, args) {
       const input = args as { rangeInstanceId: string; nodeId: string };
       return context.client.runRangeInstanceNodeAction(input.rangeInstanceId, input.nodeId, 'open-vnc');
-    },
-  },
-  {
-    name: 'range_instance_node_pack_image_validate',
-    title: '只读核验腾讯节点镜像参数',
-    description: '对当前运行中的腾讯云编排节点调用官方 CreateImage DryRun=true，只验证拟打包的准确名称/描述和同一组平台来源标签，不创建镜像、快照、目录资产或打包记录。原来源有 UNKNOWN/进行中打包时拒绝；成功核验不能代替之后的用户创建确认或创建结果。',
-    requiredScopes: ['ranges:read', 'images:read'],
-    readOnlyHint: true,
-    inputSchema: rangeNodePackImageValidateInputSchema,
-    outputSchema: resultOutputSchema(z.object({ status: z.enum(['validated', 'rejected', 'unverified']), dryRun: z.literal(true) }).passthrough()),
-    call(context, args) {
-      if (!context.client.validateRangeInstanceNodePackImage) throw new Error('官方镜像参数核验服务尚未配置');
-      const input = args as { rangeInstanceId: string; nodeId: string; displayName: string; description?: string };
-      return context.client.validateRangeInstanceNodePackImage(input.rangeInstanceId, input.nodeId, { displayName: input.displayName, ...(input.description === undefined ? {} : { description: input.description }) });
     },
   },
   {

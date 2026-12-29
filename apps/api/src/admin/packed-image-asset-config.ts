@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import {
   openDotEnvelope,
   sealDotEnvelope,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 import type { PackedImageArtifactRecord } from './admin.repository';
 import { readCloudCredentialEncryptionKey } from './cloud-credential-encryption';
 

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import {
   aes256GcmOpen,
   aes256GcmSeal,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 import { PrismaService } from '../database/prisma.service';
 import { deriveContainerRuntimeSubkey } from './container-secret-kdf';

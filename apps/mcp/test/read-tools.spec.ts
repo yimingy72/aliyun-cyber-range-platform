@@ -67,20 +67,6 @@ describe('resolveUniqueDnatEntryHost', () => {
       packSourceSnapshots:[{artifactId:'artifact-source',sourceDisks:[{evidence:[{requestIds:['original-disk-receipt']}]}]}]}}});
     expect(JSON.stringify(result)).not.toContain('private-password'); expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it('exposes distinct read-only Tencent pack validation without creating a real pack request', async () => {
-    const client = createClientStub();
-    client.validateRangeInstanceNodePackImage = vi.fn().mockResolvedValue({status:'rejected',dryRun:true,cloudParameterName:'TagSpecification',cloudErrorHint:'invalid_value',cloudRequestId:'dry-run-receipt'});
-    const registry = createToolRegistry(client);
-    const scopes = ['ranges:read','images:read'];
-    const tool = registry.listTools(scopes).find(tool=>tool.name==='range_instance_node_pack_image_validate')!;
-    expect(tool.annotations?.readOnlyHint).toBe(true);
-    await expect(registry.callTool(tool.name,scopes,{rangeInstanceId:'range-1',nodeId:'host',displayName:'Exact image',description:'Exact description'}))
-      .resolves.toMatchObject({structuredContent:{result:{dryRun:true,cloudParameterName:'TagSpecification'}}});
-    expect(client.validateRangeInstanceNodePackImage).toHaveBeenCalledWith('range-1','host',{displayName:'Exact image',description:'Exact description'});
-    expect(client.runRangeInstanceNodeAction).not.toHaveBeenCalled();
-    await expect(registry.callTool(tool.name,['ranges:read'],{rangeInstanceId:'range-1',nodeId:'host',displayName:'Exact image'})).rejects.toThrow('Forbidden tool');
-    await expect(registry.callTool(tool.name,scopes,{rangeInstanceId:'range-1',nodeId:'host',displayName:'Exact image',DryRun:false})).rejects.toThrow('Invalid input');
-  });
   it('forwards owned-image cleanup consent and confirmation while preserving the verified cloud result', async () => {
     const client = createClientStub();
     vi.mocked(client.removeCustomImageSnapshot).mockResolvedValue({ removed: true, status: 'deleted', snapshotId: 'source-new', snapshotIds: ['s-new'], deletedSnapshotIds: ['s-new'] });

@@ -83,7 +83,6 @@ export function createClientStub() {
     exportBillingUsersCsv: vi.fn().mockResolvedValue(''),
     exportBillingUserItemsCsv: vi.fn().mockResolvedValue(''),
     launchRange: vi.fn().mockResolvedValue({ id: 'range-2' }),
-    validateRangeInstanceNodePackImage: vi.fn(),
     listDelegatedRangeNodes: vi.fn(),
     changeDelegatedRangeNode: vi.fn(),
     releaseDelegatedRange: vi.fn(),

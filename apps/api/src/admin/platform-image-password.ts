@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   openPackedEnvelope,
   sealPackedEnvelope,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 const ENCRYPTED_PASSWORD_PREFIX = 'enc:v1:';
 

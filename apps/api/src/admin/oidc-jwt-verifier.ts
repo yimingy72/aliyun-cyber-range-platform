@@ -2,7 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import {
   SharedOidcJwtVerifier,
   type VerifiedOidcJwtClaims,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 import { resolveOidcIssuer } from '../config/platform-public-url';
 

@@ -55,11 +55,9 @@ type CreateRangeTemplateRequest = TemplateTopologyPayload & {
 
 const INTERNAL_TEMPLATE_VERSION = 'v1';
 const INTERNAL_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/alicloud-enterprise-range';
-const TENCENT_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/tencentcloud-enterprise-range';
 const OPENSTACK_TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/openstack-enterprise-range';
 
 function resolveTemplateModulePath(cloudProvider: string): string {
-  if (cloudProvider === 'tencent_cloud') return TENCENT_TEMPLATE_MODULE_PATH;
   if (cloudProvider === 'openstack') return OPENSTACK_TEMPLATE_MODULE_PATH;
   return INTERNAL_TEMPLATE_MODULE_PATH;
 }

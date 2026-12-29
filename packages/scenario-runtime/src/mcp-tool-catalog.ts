@@ -157,7 +157,6 @@ export const MCP_TOOL_CATALOG: readonly McpToolCatalogEntry[] = [
   tool("range_instance_node_verify_dns", "核验编排节点 DNS", "读取 Windows 节点实际 DNS 并核验域控 SRV 记录。", "ranges", "write", ["module.range.access","range.orchestration.control"], RANGE_VIEW_ROLES),
   tool("range_instance_node_apply_dns", "重新下发编排节点 DNS", "将部署拓扑中的 DNS 重新下发到指定节点网卡。", "ranges", "destructive", ["module.range.access","range.orchestration.control"], RANGE_VIEW_ROLES),
   tool("range_instance_node_open_vnc", "打开编排节点 VNC", "获取编排实例中指定节点的临时 VNC 地址。", "ranges", "write", ["module.range.access","range.orchestration.read","range.credentials.read"], RANGE_AUTHOR_ROLES),
-  tool("range_instance_node_pack_image_validate", "只读核验腾讯节点镜像参数", "DryRun 校验腾讯云编排节点的打包镜像参数。", "ranges", "read", ["module.range.access","range.orchestration.read","range.image.read"], RANGE_AUTHOR_ROLES),
   tool("range_instance_node_pack_image", "打包编排节点镜像", "将编排实例指定节点打包为新的私有平台镜像。", "ranges", "write", ["module.range.access","range.orchestration.control","range.image.write"], RANGE_AUTHOR_ROLES),
   tool("range_instance_delegated_nodes", "查看受托编排节点", "查询授权空间内受托编排实例的节点状态与可执行动作。", "ranges", "read", ["module.range.access","range.orchestration.read","range.orchestration.read_all","range.orchestration.control"], RANGE_DELEGATED_ROLES),
   tool("range_instance_delegated_node_power", "受托启停或重启编排节点", "按委派权限对授权空间内编排节点执行启停或重启。", "ranges", "destructive", ["module.range.access","range.orchestration.read","range.orchestration.read_all","range.orchestration.control"], RANGE_DELEGATED_ROLES),

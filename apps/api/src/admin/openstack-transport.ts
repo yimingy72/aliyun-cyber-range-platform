@@ -113,14 +113,13 @@ export function sanitizeOpenStackErrorSnippet(
   let clean = raw
     .replace(/[\r\n]+/g, ' ')
     .replace(/x-auth-token\s*[:=]\s*\S+/gi, 'X-Auth-Token=***')
-    .trim()
-    .slice(0, maxLength);
+    .trim();
   for (const secret of secrets) {
     if (secret && secret.length >= 4 && clean.includes(secret)) {
       clean = clean.split(secret).join('***');
     }
   }
-  return clean;
+  return clean.slice(0, maxLength);
 }
 
 export function readSafeOpenStackRequestId(

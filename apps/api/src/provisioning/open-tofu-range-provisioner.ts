@@ -3090,12 +3090,6 @@ async function resolveAvailableAliyunImageId(
   return selectedImageId;
 }
 
-class RetryableProvisionerReadError extends Error {
-  constructor(message: string) {
-    super(message);
-  }
-}
-
 function performAliyunRpcRequest(input: {
   accessKeyId: string;
   accessKeySecret: string;

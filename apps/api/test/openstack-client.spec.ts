@@ -7,6 +7,7 @@ import {
   OpenStackClient,
   OpenStackRequestError,
 } from '../src/admin/openstack-client';
+import { sanitizeOpenStackErrorSnippet } from '../src/admin/openstack-transport';
 import {
   buildOpenStackAccountUid,
   isOpenStackIdentifier,
@@ -947,5 +948,14 @@ describe('OpenStackClient Keystone v3 auth, caching, catalog, and service method
     );
     expect(seenHeaders[0]?.['OpenStack-API-Version']).toBe('compute 2.93');
     expect(seenHeaders[1]?.['OpenStack-API-Version']).toBe('compute 2.57');
+  });
+
+  it('redacts secrets straddling the snippet truncation boundary before slicing', () => {
+    const secret = 'SUPER_SECRET_CREDENTIAL_VALUE';
+    const raw = `${'x'.repeat(295)}${secret} trailing`;
+    const snippet = sanitizeOpenStackErrorSnippet(raw, [secret], 300);
+    expect(snippet.length).toBeLessThanOrEqual(300);
+    expect(snippet).not.toContain('SUPER');
+    expect(snippet).toContain('***');
   });
 });

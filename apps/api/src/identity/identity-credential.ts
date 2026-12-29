@@ -4,7 +4,7 @@ import {
   openDotEnvelope,
   parseHexAes256Key,
   sealDotEnvelope,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 const RANDOM_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const RANDOM_LOWER = 'abcdefghijkmnopqrstuvwxyz';

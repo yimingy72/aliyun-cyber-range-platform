@@ -3,7 +3,7 @@ import {
   openDotEnvelope,
   parseHexAes256Key,
   sealDotEnvelope,
-} from '@aliyun-cyber-range/scenario-runtime/server';
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 const PREFIX = 'cloud-credential:v1:';
 export type CloudCredentialBinding = {

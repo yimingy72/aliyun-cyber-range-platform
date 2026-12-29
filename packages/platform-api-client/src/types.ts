@@ -789,7 +789,6 @@ export type PlatformApiClientLike = {
   retryImageImport(id: string): Promise<ImageImportJob>;
   listRangeInstances(view?: InstanceView, owner?: InstanceOwnerFilter, source?: InstanceSource): Promise<RangeInstance[]>;
   getRangeInstance(id: string, options?: GetRangeInstanceOptions): Promise<RangeInstance>;
-  validateRangeInstanceNodePackImage?(rangeInstanceId: string, nodeId: string, payload: Pick<RangeInstanceNodeActionPayload, 'displayName' | 'description'>): Promise<Record<string, unknown>>;
   getRangeInstanceAccess(id: string): Promise<RangeAccessPayload>;
   saveRangeInstanceAsTemplate(id: string, payload: SaveRangeInstanceAsTemplateInput, operation: OperationRequest & { idempotencyKey: string }): Promise<SaveRangeInstanceAsTemplateResult>;
   saveRangeInstanceDraft(id: string, payload: SaveRangeInstanceDraftInput, operation?: OperationRequest): Promise<RangeInstance>;
