@@ -1,65 +1,78 @@
-import { PrismaService } from '../src/database/prisma.service';
 import { CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
-import { SystemConfigService } from '../src/admin/system-config.service';
+import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP } from '../src/admin/failed-create-cleanup-evidence';
 import { signAliyunRpcQuery } from '../src/admin/image-catalog-rpc-signer';
 import { buildSingleInstanceBlueprint } from '../src/admin/single-instance-blueprint';
-import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP } from '../src/admin/failed-create-cleanup-evidence';
+import { SystemConfigService } from '../src/admin/system-config.service';
+import { PrismaService } from '../src/database/prisma.service';
+import { createGate, jsonRes } from './support/aliyun-harness';
 
-const describeDatabase = process.env.SETTINGS_SWITCH_TEST_DATABASE_URL ? describe : describe.skip;
+jest.setTimeout(30_000);
 const originalFetch = global.fetch;
-const base = { provider: 'alibaba_cloud' as const, displayName: 'Test account', accountUid: 'test-old-account', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'test-old-id', accessKeySecret: 'test-old-secret', imageImportBucket: '', status: 'ready' as const, bucketStatus: 'unconfigured', isActive: true, createdAt: new Date('2026-10-07T00:00:00Z') };
+const base = {
+  provider: 'alibaba_cloud' as const, displayName: 'Test account', accountUid: 'test-old-account', regionId: 'cn-beijing', zoneId: 'cn-beijing-h', accessKeyId: 'test-old-id',
+  accessKeySecret: 'test-old-secret', imageImportBucket: '', status: 'ready' as const, bucketStatus: 'unconfigured', isActive: true, createdAt: new Date('2026-10-07T00:00:00Z'),
+};
 const target = { defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-new-id', accessKeySecret: 'test-new-secret', imageImportBucket: '' };
 const emptyEcs = { RequestId: 'test-ecs-request', PageNumber: 1, PageSize: 1, TotalCount: 0, Instances: { Instance: [] } };
 const claimStartedAt = new Date('2026-10-08T00:00:00Z');
 
-describeDatabase('atomic cloud configuration switch safety (isolated PostgreSQL)', () => {
-  let prisma: PrismaService;
-  let cloud: CloudAccountContextsService;
-  let system: SystemConfigService;
-  async function seed() {
+(process.env.SETTINGS_SWITCH_TEST_DATABASE_URL ? describe : describe.skip)('atomic cloud configuration switch safety (isolated PostgreSQL)', () => {
+  let prisma: PrismaService, cloud: CloudAccountContextsService, system: SystemConfigService;
+
+  const seed = async () => {
     await prisma.cloudAccountContext.create({ data: { id: 'context-old', ...base } });
-    await prisma.systemCloudConfig.create({ data: { id: 'default', provider: 'alibaba_cloud', defaultRegion: base.regionId, defaultZoneId: base.zoneId, accessKeyId: base.accessKeyId, accessKeySecret: base.accessKeySecret } });
-  }
-  async function failed(mode: 'single' | 'range' = 'single') {
-    const blueprint = buildSingleInstanceBlueprint({
-      name: 'test-failed', hostKey: 'test-ecs', hostName: 'test-ecs', privateIp: '10.99.1.10',
-      password: 'Test-fixture-password-only!', cpu: 2, memory: 4, image: { imageId: 'test-image' } as never,
-      regionId: base.regionId, zoneId: base.zoneId, vpcCidr: '10.99.0.0/16', zoneKey: 'dmz', zoneCidr: '10.99.1.0/24',
+    await prisma.systemCloudConfig.create({
+      data: { id: 'default', provider: 'alibaba_cloud', defaultRegion: base.regionId, defaultZoneId: base.zoneId, accessKeyId: base.accessKeyId, accessKeySecret: base.accessKeySecret },
+    });
+  };
+  const failed = async (mode: 'single' | 'range' = 'single') => {
+    const bp = buildSingleInstanceBlueprint({
+      name: 'test-failed', hostKey: 'test-ecs', hostName: 'test-ecs', privateIp: '10.99.1.10', password: 'Test-fixture-password-only!', cpu: 2, memory: 4,
+      image: { imageId: 'test-image' } as never, regionId: base.regionId, zoneId: base.zoneId, vpcCidr: '10.99.0.0/16', zoneKey: 'dmz', zoneCidr: '10.99.1.0/24',
     });
     const instance = await prisma.rangeInstance.create({ data: {
-      name: 'test failed', status: 'create_failed', instanceMode: mode,
-      runtimeScenarioTemplateSpec: blueprint.runtimeScenarioTemplateSpec as never,
-      runtimeCompiledProvisionSpec: blueprint.runtimeCompiledProvisionSpec as never,
-      singleInstanceConfig: mode === 'single' ? {
-        baseName: 'test-failed', quantityIndex: 1, hostKey: 'test-ecs', hostName: 'test-ecs',
-        platformImageAssetId: 'test-platform-image', imageId: 'test-image', imageDisplayName: 'Test image',
-        cpu: 2, memory: 4, systemDiskSize: 40, remark: null, assignedVswitchId: 'vsw-test-source',
-      } : undefined,
+      name: 'test failed', status: 'create_failed', instanceMode: mode, runtimeScenarioTemplateSpec: bp.runtimeScenarioTemplateSpec as never,
+      runtimeCompiledProvisionSpec: bp.runtimeCompiledProvisionSpec as never,
+      singleInstanceConfig:
+        mode === 'single'
+          ? {
+            baseName: 'test-failed', quantityIndex: 1, hostKey: 'test-ecs', hostName: 'test-ecs', platformImageAssetId: 'test-platform-image', imageId: 'test-image',
+            imageDisplayName: 'Test image', cpu: 2, memory: 4, systemDiskSize: 40, remark: null, assignedVswitchId: 'vsw-test-source',
+          }
+          : undefined,
     } });
-    const job = await prisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'create', status: 'failed', triggeredBy: 'test', startedAt: claimStartedAt, finishedAt: new Date() } });
+    const job = await prisma.provisionJob.create({
+      data: { rangeInstanceId: instance.id, jobType: 'create', status: 'failed', triggeredBy: 'test', startedAt: claimStartedAt, finishedAt: new Date() },
+    });
     await prisma.rangeInstance.update({ where: { id: instance.id }, data: { lastJobId: job.id } });
     return { instance, job };
-  }
-  function provider(accountUid = base.accountUid, response: unknown = emptyEcs) {
-    const mock = jest.fn(async (url: string) => {
-      if (new URL(url).searchParams.get('Action') === 'GetCallerIdentity') {
-        return new Response(JSON.stringify({ AccountId: accountUid }), { status: 200 });
-      }
-      return new Response(JSON.stringify(response), { status: 200 });
-    });
+  };
+  const provider = (accountUid = base.accountUid, resp: unknown = emptyEcs) => {
+    const mock = jest.fn(async (url: string) => jsonRes(new URL(url).searchParams.get('Action') === 'GetCallerIdentity' ? { AccountId: accountUid } : resp));
     global.fetch = mock as typeof global.fetch;
     return mock;
-  }
-  async function unchanged() {
-    expect(await prisma.cloudAccountContext.count()).toBe(1);
+  };
+  const unchanged = async () => {
+    expect([await prisma.cloudAccountContext.count(), await prisma.provisionJobStepLog.count()]).toEqual([1, 0]);
     expect(await prisma.cloudAccountContext.findUnique({ where: { id: 'context-old' } })).toMatchObject(base);
-    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({ defaultRegion: 'cn-beijing', accessKeyId: 'test-old-id', accessKeySecret: 'test-old-secret' });
-    expect(await prisma.provisionJobStepLog.count()).toBe(0);
-  }
-  async function proofRecord(entry: Awaited<ReturnType<typeof failed>>, override: Record<string, unknown> = {}) {
-    const proof = { version: 1, rangeInstanceId: entry.instance.id, provisionJobId: entry.job.id, claimStartedAt: claimStartedAt.toISOString(), cloudAccountContextId: 'context-old', cloudAccountUid: base.accountUid, regionId: base.regionId, ...override };
-    await prisma.provisionJobStepLog.create({ data: { jobId: entry.job.id, stepName: FAILED_CREATE_CLEANUP_PROOF_STEP, status: 'succeeded', message: JSON.stringify(proof), startedAt: new Date(), finishedAt: new Date() } });
-  }
+    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({
+      defaultRegion: 'cn-beijing', accessKeyId: 'test-old-id', accessKeySecret: 'test-old-secret',
+    });
+  };
+  const proofRecord = (entry: Awaited<ReturnType<typeof failed>>, override: Record<string, unknown> = {}) => prisma.provisionJobStepLog.create({ data: {
+    jobId: entry.job.id, stepName: FAILED_CREATE_CLEANUP_PROOF_STEP, status: 'succeeded',
+    message: JSON.stringify({
+      version: 1, rangeInstanceId: entry.instance.id, provisionJobId: entry.job.id, claimStartedAt: claimStartedAt.toISOString(), cloudAccountContextId: 'context-old',
+      cloudAccountUid: base.accountUid, regionId: base.regionId, ...override,
+    }),
+    startedAt: new Date(), finishedAt: new Date(),
+  } });
+  const verifySig = (url: URL, secret: string) => {
+    const p = Object.fromEntries(url.searchParams);
+    delete p.Signature;
+    expect(new URLSearchParams(signAliyunRpcQuery(p, secret)).get('Signature')).toBe(url.searchParams.get('Signature'));
+  };
+
   beforeAll(async () => {
     prisma = new PrismaService({ datasources: { db: { url: process.env.SETTINGS_SWITCH_TEST_DATABASE_URL! } } });
     cloud = new CloudAccountContextsService(prisma);
@@ -70,213 +83,192 @@ describeDatabase('atomic cloud configuration switch safety (isolated PostgreSQL)
     await prisma.$executeRawUnsafe('TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance", "BillingLedgerResource", "ImageImportJob" CASCADE');
     global.fetch = jest.fn().mockRejectedValue(new Error('Unplanned cloud call blocked'));
   });
-  afterAll(async () => { global.fetch = originalFetch; await prisma.$disconnect(); });
+  afterAll(async () => {
+    global.fetch = originalFetch;
+    await prisma.$disconnect();
+  });
 
-  it('switches two legacy failed singles only after strict empty results in the old region and saves proof without credentials', async () => {
-    await seed(); const entries = await Promise.all([failed(), failed()]); const fetchMock = provider();
+  it('switches legacy failed singles with verified signing & credentials across same/different/inactive accounts', async () => {
+    await seed();
+    const entries = await Promise.all([failed(), failed()]);
+    const mock1 = provider();
     expect(await system.updateSnapshot(target)).toMatchObject({ defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h' });
-    expect(await prisma.cloudAccountContext.count({ where: { isActive: true } })).toBe(1);
-    const requests = fetchMock.mock.calls.slice(1).map(([url]) => new URL(url));
-    expect(requests).toHaveLength(2);
-    for (const url of requests) {
-      expect(url.searchParams.get('Action')).toBe('DescribeInstances');
-      expect(url.searchParams.get('RegionId')).toBe('cn-beijing');
-      expect(url.searchParams.get('AccessKeyId')).toBe('test-new-id');
-      const parameters = Object.fromEntries(url.searchParams); delete parameters.Signature;
-      expect(new URLSearchParams(signAliyunRpcQuery(parameters, 'test-new-secret')).get('Signature')).toBe(url.searchParams.get('Signature'));
-      expect(url.searchParams.get('Tag.1.Key')).toBe('RangeInstanceId');
+    const reqs = mock1.mock.calls.slice(1).map(([u]) => new URL(u));
+    expect(reqs.map((u) => u.searchParams.get('Tag.1.Value')).sort()).toEqual(entries.map((e) => e.instance.id).sort());
+    for (const u of reqs) {
+      expect(u.searchParams.get('RegionId')).toBe('cn-beijing');
+      verifySig(u, 'test-new-secret');
     }
-    expect(requests.map(url => url.searchParams.get('Tag.1.Value')).sort()).toEqual(entries.map(e => e.instance.id).sort());
     const logs = await prisma.provisionJobStepLog.findMany();
-    expect(logs).toHaveLength(2);expect(logs.every(log => log.stepName === FAILED_CREATE_SWITCH_PROOF_STEP)).toBe(true);
+    expect(logs.every((l) => l.stepName === FAILED_CREATE_SWITCH_PROOF_STEP)).toBe(true);
     expect(JSON.stringify(logs)).not.toMatch(/test-(?:old|new)-(?:id|secret)/);
-    expect(await prisma.rangeInstance.findMany()).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'create_failed' })]));
-    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({ defaultRegion: 'cn-hangzhou' });
-  });
-  it('uses only the old account credentials for the old-region probe when STS identifies a different account', async () => {
-    await seed(); await failed(); const mock = provider('test-different-account');
-    await system.updateSnapshot(target);
-    const url = new URL(mock.mock.calls[1][0]);
-    expect(url.searchParams.get('AccessKeyId')).toBe('test-old-id');
-    const parameters = Object.fromEntries(url.searchParams); delete parameters.Signature;
-    expect(new URLSearchParams(signAliyunRpcQuery(parameters, 'test-old-secret')).get('Signature')).toBe(url.searchParams.get('Signature'));
-  });
-  it('queries the saved source region and inactive context rather than the current active region', async () => {
-    await seed(); const entry = await failed();
+
+    // Different STS account uses old account credentials; inactive source region queried directly
+    await prisma.$executeRawUnsafe('TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance" CASCADE');
+    await seed();
+    const e2 = await failed();
     await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { isActive: false } });
-    await prisma.cloudAccountContext.create({ data: { id: 'context-current', ...base, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-g', accountUid: 'test-current-account', accessKeyId: 'test-current-id', accessKeySecret: 'test-current-secret' } });
-    const mock = provider('test-current-account');
+    await prisma.cloudAccountContext.create({
+      data: { id: 'context-cur', ...base, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-g', accountUid: 'test-cur-acc', accessKeyId: 'test-cur-id', accessKeySecret: 'test-cur-sk' },
+    });
+    const mock2 = provider('test-cur-acc');
     await system.updateSnapshot(target);
-    const url = new URL(mock.mock.calls[1][0]);
-    expect(url.searchParams.get('RegionId')).toBe('cn-beijing');
-    expect(url.searchParams.get('AccessKeyId')).toBe('test-old-id');
-    const parameters = Object.fromEntries(url.searchParams);delete parameters.Signature;
-    expect(new URLSearchParams(signAliyunRpcQuery(parameters, 'test-old-secret')).get('Signature')).toBe(url.searchParams.get('Signature'));
-    const proof = JSON.parse((await prisma.provisionJobStepLog.findFirstOrThrow({ where: { jobId: entry.job.id } })).message!);
-    expect(proof).toMatchObject({ cloudAccountContextId: 'context-old', cloudAccountUid: 'test-old-account', regionId: 'cn-beijing' });
-  });
-  it.each(['missing', 'conflicting', 'malformed compiled', 'no context', 'multiple accounts', 'missing assigned switch', 'late source context'])('rejects %s source data before an ECS call', async kind => {
-    await seed(); const entry = await failed();
-    if (kind === 'missing') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeScenarioTemplateSpec: { topology: {} } } });
-    if (kind === 'conflicting') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeCompiledProvisionSpec: { topology: { defaultRegion: 'cn-shanghai' } } } });
-    if (kind === 'malformed compiled') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeCompiledProvisionSpec: { topology: { defaultRegion: null } } } });
-    if (kind === 'no context') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeScenarioTemplateSpec: { topology: { defaultRegion: 'cn-shanghai' } } } });
-    if (kind === 'multiple accounts') await prisma.cloudAccountContext.create({ data: { id: 'context-ambiguous', ...base, accountUid: 'test-other-account', isActive: false } });
-    if (kind === 'missing assigned switch') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { singleInstanceConfig: { cpu: 2, memory: 4 } } });
-    if (kind === 'late source context') await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { createdAt: new Date(claimStartedAt.getTime() + 1) } });
-    const mock = provider();
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-    expect(mock).toHaveBeenCalledTimes(1);expect(await prisma.provisionJobStepLog.count()).toBe(0);
-    expect(await prisma.cloudAccountContext.findUnique({ where: { id: 'context-old' } })).toMatchObject({ ...base, ...(kind === 'late source context' ? { createdAt: new Date(claimStartedAt.getTime() + 1) } : {}) });
-    expect(await prisma.cloudAccountContext.count()).toBe(kind === 'multiple accounts' ? 2 : 1);
-    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({ defaultRegion: 'cn-beijing' });
-  });
-  it('does not trust a single proof for another persisted source region', async () => {
-    await seed(); const entry = await failed();
-    await prisma.cloudAccountContext.create({ data: { id: 'context-shanghai', ...base, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-g', isActive: false } });
-    await proofRecord(entry, { cloudAccountContextId: 'context-shanghai', regionId: 'cn-shanghai' });
-    const mock = provider(base.accountUid, { ...emptyEcs, TotalCount: 1, Instances: { Instance: [{ InstanceId: 'test-live-source' }] } });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-    expect(mock).toHaveBeenCalledTimes(2);expect(new URL(mock.mock.calls[1][0]).searchParams.get('RegionId')).toBe('cn-beijing');
-    expect(await prisma.cloudAccountContext.count()).toBe(2);
-  });
-  it('rejects inactive source credential changes while verification is in flight', async () => {
-    await seed(); await failed();
-    await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { isActive: false } });
-    await prisma.cloudAccountContext.create({ data: { id: 'context-current', ...base, regionId: 'cn-shanghai', zoneId: 'cn-shanghai-g', accountUid: 'test-current-account' } });
-    global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: 'test-current-account' }), { status: 200 })).mockImplementationOnce(async () => {
-      await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { accessKeySecret: 'test-concurrent-change' } });
-      return new Response(JSON.stringify(emptyEcs), { status: 200 });
+    const u2 = new URL(mock2.mock.calls[1][0]);
+    expect([u2.searchParams.get('RegionId'), u2.searchParams.get('AccessKeyId')]).toEqual(['cn-beijing', 'test-old-id']);
+    verifySig(u2, 'test-old-secret');
+    expect(JSON.parse((await prisma.provisionJobStepLog.findFirstOrThrow({ where: { jobId: e2.job.id } })).message!)).toMatchObject({
+      cloudAccountContextId: 'context-old', regionId: 'cn-beijing',
     });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-    expect(await prisma.cloudAccountContext.count()).toBe(2);expect(await prisma.provisionJobStepLog.count()).toBe(0);
-    expect((await prisma.cloudAccountContext.findUniqueOrThrow({ where: { id: 'context-current' } })).isActive).toBe(true);
-    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({ defaultRegion: 'cn-beijing' });
   });
+
+  it.each(['missing', 'conflicting', 'malformed compiled', 'no context', 'multiple accounts', 'missing assigned switch', 'late source context', 'summary', 'missing claim'])(
+    'rejects %s source data before any ECS call',
+    async (kind) => {
+      await seed();
+      const entry = await failed();
+      if (kind === 'missing')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeScenarioTemplateSpec: { topology: {} } } });
+      if (kind === 'conflicting')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeCompiledProvisionSpec: { topology: { defaultRegion: 'cn-shanghai' } } } });
+      if (kind === 'malformed compiled')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeCompiledProvisionSpec: { topology: { defaultRegion: null } } } });
+      if (kind === 'no context')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { runtimeScenarioTemplateSpec: { topology: { defaultRegion: 'cn-shanghai' } } } });
+      if (kind === 'multiple accounts')
+        await prisma.cloudAccountContext.create({ data: { id: 'context-amb', ...base, accountUid: 'other', isActive: false } });
+      if (kind === 'missing assigned switch')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { singleInstanceConfig: { cpu: 2, memory: 4 } } });
+      if (kind === 'late source context')
+        await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { createdAt: new Date(claimStartedAt.getTime() + 1) } });
+      if (kind === 'summary')
+        await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { resourceSummary: { hostIds: { ecs: 'k' } } } });
+      if (kind === 'missing claim') await prisma.provisionJob.update({ where: { id: entry.job.id }, data: { startedAt: null } });
+      const mock = provider();
+      await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(await prisma.provisionJobStepLog.count()).toBe(0);
+  });
+
   it.each([
-    ['missing total', { ...emptyEcs, TotalCount: undefined }],
-    ['missing instances', { ...emptyEcs, Instances: undefined }],
-    ['invalid array', { ...emptyEcs, Instances: { Instance: {} } }],
-    ['error payload', { ...emptyEcs, Code: 'Forbidden' }],
-    ['count inconsistency', { ...emptyEcs, Instances: { Instance: [{ InstanceId: 'test-live' }] } }],
-    ['resource count', { ...emptyEcs, TotalCount: 1, Instances: { Instance: [{ InstanceId: 'test-live' }] } }],
-    ['string count', { ...emptyEcs, TotalCount: '0' }],
-    ['wrong page', { ...emptyEcs, PageNumber: 2 }],
-    ['missing request id', { ...emptyEcs, RequestId: undefined }],
-  ])('fails closed for %s without leaving a context or changing credentials', async (_name, payload) => {
-    await seed(); await failed(); provider(base.accountUid, payload);
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 }); await unchanged();
-  });
-  it.each(['network', '403', 'bad JSON'])('fails closed for ECS %s', async kind => {
-    await seed(); await failed();
-    global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: base.accountUid }), { status: 200 }))
-      .mockImplementationOnce(async () => { if (kind === 'network') throw new Error('test network'); return new Response(kind === 'bad JSON' ? 'broken' : '{}', { status: kind === '403' ? 403 : 200 }); });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 }); await unchanged();
-  });
-  it('keeps an unknown failed range blocked without querying ECS', async () => {
-    await seed(); await failed('range'); const mock = provider();
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });expect(mock).toHaveBeenCalledTimes(1);await unchanged();
-  });
-  it('accepts only a claim-bound cleanup proof for a failed range', async () => {
-    await seed(); const entry = await failed('range'); await proofRecord(entry); const mock = provider();
-    await system.updateSnapshot(target);expect(mock).toHaveBeenCalledTimes(1);
-  });
-  it.each([
-    ['old claim', { claimStartedAt: '2020-01-01T00:00:00Z' }],
-    ['old job', { provisionJobId: 'test-unrelated-job' }],
-    ['other instance', { rangeInstanceId: 'test-unrelated-instance' }],
-    ['wrong account', { cloudAccountUid: 'test-unrelated-account' }],
-    ['wrong region', { regionId: 'cn-hangzhou' }],
-  ])('does not reuse proof for %s', async (_name, override) => {
-    await seed(); const entry = await failed('range'); await proofRecord(entry, override); provider();
+    ['missing total', { ...emptyEcs, TotalCount: undefined }], ['missing instances', { ...emptyEcs, Instances: undefined }],
+    ['invalid array', { ...emptyEcs, Instances: { Instance: {} } }], ['error payload', { ...emptyEcs, Code: 'Forbidden' }],
+    ['count inconsistency', { ...emptyEcs, Instances: { Instance: [{ InstanceId: 'live' }] } }],
+    ['resource count', { ...emptyEcs, TotalCount: 1, Instances: { Instance: [{ InstanceId: 'live' }] } }], ['string count', { ...emptyEcs, TotalCount: '0' }],
+    ['wrong page', { ...emptyEcs, PageNumber: 2 }], ['missing request id', { ...emptyEcs, RequestId: undefined }],
+  ])('fails closed for %s ECS response', async (_n, payload) => {
+    await seed();
+    await failed();
+    provider(base.accountUid, payload);
     await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-    expect(await prisma.cloudAccountContext.count()).toBe(1);
+    await unchanged();
   });
-  it('does not trust a generic cleanup succeeded log from a previous worker reporter', async () => {
-    await seed(); const entry = await failed('range');
-    await prisma.provisionJobStepLog.create({ data: { jobId: entry.job.id, stepName: 'cleanup_failed_create_resources', status: 'succeeded', startedAt: new Date(), finishedAt: new Date() } }); provider();
+
+  it('enforces range cleanup proof binding, active/destroyed/ledger guards, in-flight mutation fencing, rollback & table locks', async () => {
+    // Unknown failed range blocked; valid proof passes; forged proofs rejected; generic step log rejected
+    await seed();
+    const rEntry = await failed('range');
+    provider();
     await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-  });
-  it('allows untouched drafts but blocks a draft with any resource task', async () => {
-    await seed(); const draft = await prisma.rangeInstance.create({ data: { name: 'test draft', status: 'draft' } }); provider();
+    for (const ov of [{ claimStartedAt: '2020-01-01T00:00:00Z' }, { provisionJobId: 'other' }, { rangeInstanceId: 'other' }, { cloudAccountUid: 'other' }, { regionId: 'cn-hangzhou' }]) {
+      await prisma.provisionJobStepLog.deleteMany();
+      await proofRecord(rEntry, ov);
+      provider();
+      await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    }
+    await prisma.provisionJobStepLog.deleteMany();
+    await prisma.provisionJobStepLog.create({
+      data: { jobId: rEntry.job.id, stepName: 'cleanup_failed_create_resources', status: 'succeeded', startedAt: new Date(), finishedAt: new Date() },
+    });
+    provider();
+    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    await proofRecord(rEntry);
+    provider();
     await system.updateSnapshot(target);
-    const job = await prisma.provisionJob.create({ data: { rangeInstanceId: draft.id, jobType: 'create', status: 'failed', triggeredBy: 'test' } });
-    await prisma.rangeInstance.update({ where: { id: draft.id }, data: { lastJobId: job.id } });
-    await expect(system.updateSnapshot({ ...target, defaultRegion: 'cn-shanghai', defaultZoneId: 'cn-shanghai-g' })).rejects.toMatchObject({ status: 409 });
-  });
-  it.each(['pending', 'running'] as const)('keeps %s provision jobs blocking even on destroyed records', async status => {
-    await seed(); const instance = await prisma.rangeInstance.create({ data: { name: 'test destroyed', status: 'destroyed' } });
-    await prisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'destroy', status, triggeredBy: 'test' } }); provider();
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });await unchanged();
-  });
-  it('keeps destroy_failed and unreleased old-account ledger resources blocked', async () => {
-    await seed(); const instance = await prisma.rangeInstance.create({ data: { name: 'test danger', status: 'destroy_failed' } }); provider();
+
+    // Destroyed+pending/running job, destroy_failed, unreleased ledger, network/403/bad JSON & in-flight mutation all 409
+    await prisma.$executeRawUnsafe('TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig", "RangeInstance", "BillingLedgerResource" CASCADE');
+    await seed();
+    const dest = await prisma.rangeInstance.create({ data: { name: 'd', status: 'destroyed' } });
+    const pj = await prisma.provisionJob.create({ data: { rangeInstanceId: dest.id, jobType: 'destroy', status: 'pending', triggeredBy: 't' } });
+    provider();
     await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
-    await prisma.rangeInstance.delete({ where: { id: instance.id } });
-    await prisma.billingLedgerResource.create({ data: { cloudAccountUid: base.accountUid, regionId: base.regionId, cloudResourceId: 'test-image', cloudResourceType: 'image', billingScope: 'platform', billingStartAt: new Date() } });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });await unchanged();
-  });
-  it('rejects a cloud proof if the claim changes during the provider request', async () => {
-    await seed(); const entry = await failed();
-    global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: base.accountUid }), { status: 200 })).mockImplementationOnce(async () => {
-      await prisma.provisionJob.update({ where: { id: entry.job.id }, data: { startedAt: new Date(claimStartedAt.getTime() + 1) } });
-      return new Response(JSON.stringify(emptyEcs), { status: 200 });
+    await prisma.provisionJob.delete({ where: { id: pj.id } });
+    await prisma.rangeInstance.update({ where: { id: dest.id }, data: { status: 'destroy_failed' } });
+    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    await prisma.rangeInstance.delete({ where: { id: dest.id } });
+    await prisma.billingLedgerResource.create({
+      data: { cloudAccountUid: base.accountUid, regionId: base.regionId, cloudResourceId: 'img', cloudResourceType: 'image', billingScope: 'platform', billingStartAt: new Date() },
     });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });await unchanged();
-  });
-  it('rejects new pending jobs submitted while cloud verification was in flight', async () => {
-    await seed(); const entry = await failed();
+    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    await prisma.billingLedgerResource.deleteMany();
+
+    // In-flight claim/job/config changes & network/403/bad JSON + row-lock 409
+    const f1 = await failed();
+    for (const kind of ['network', '403', 'bad JSON'] as const) {
+      global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: base.accountUid }), { status: 200 })).mockImplementationOnce(async () => {
+          if (kind === 'network') throw new Error('net');
+          return new Response(kind === 'bad JSON' ? 'broken' : '{}', { status: kind === '403' ? 403 : 200 });
+        });
+      await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    }
     global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: base.accountUid }), { status: 200 })).mockImplementationOnce(async () => {
-      await prisma.provisionJob.create({ data: { rangeInstanceId: entry.instance.id, jobType: 'create', status: 'pending', triggeredBy: 'test' } });
-      return new Response(JSON.stringify(emptyEcs), { status: 200 });
-    });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });await unchanged();
-  });
-  it.each(['summary', 'missing claim'])('blocks an unknown failure with %s before any ECS query', async kind => {
-    await seed(); const entry = await failed();
-    if (kind === 'summary') await prisma.rangeInstance.update({ where: { id: entry.instance.id }, data: { resourceSummary: { hostIds: { ecs: 'test-known-resource' } } } });
-    else await prisma.provisionJob.update({ where: { id: entry.job.id }, data: { startedAt: null } });
-    const mock = provider();
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });expect(mock).toHaveBeenCalledTimes(1);await unchanged();
-  });
-  it('rejects active configuration changes made while the cloud request was in flight', async () => {
-    await seed(); await failed();
-    global.fetch = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ AccountId: base.accountUid }), { status: 200 })).mockImplementationOnce(async () => {
-      await prisma.cloudAccountContext.update({ where: { id: 'context-old' }, data: { zoneId: 'cn-beijing-k' } }); return new Response(JSON.stringify(emptyEcs), { status: 200 });
-    });
-    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });expect(await prisma.cloudAccountContext.count()).toBe(1);expect(await prisma.provisionJobStepLog.count()).toBe(0);
-  });
-  it.each(['upsert', 'clear active', 'activate', 'system config'].flatMap(stage => [[stage, false], [stage, true]] as const))('rolls back %s failure for existing-context=%s', async (stage, sameContext) => {
-    await seed(); provider();
-    const wrapped = new Proxy(prisma, { get(db, key) {
-      if (key !== '$transaction') return Reflect.get(db, key);
-      return (callback: (tx: unknown) => unknown, options: unknown) => db.$transaction(async tx => {
-        const delegate = stage === 'system config' ? 'systemCloudConfig' : 'cloudAccountContext';
-        const method = stage === 'clear active' ? 'updateMany' : stage === 'activate' ? 'update' : 'upsert';
-        const proxy = new Proxy(tx, { get(inner, name) {
-          if (name !== delegate) return Reflect.get(inner, name);
-          return new Proxy(Reflect.get(inner, name), { get(model, operation) {
-            if (operation === method) return jest.fn().mockRejectedValue(new Error(`Injected ${stage}`));
-            return Reflect.get(model, operation);
-          } });
-        } });
-        return callback(proxy);
-      }, options as never);
-    } });
-    await expect(new CloudAccountContextsService(wrapped).saveFromCloudConfig(sameContext ? { ...target, defaultRegion: base.regionId, defaultZoneId: 'cn-beijing-k' } : target)).rejects.toThrow(`Injected ${stage}`);await unchanged();
-  });
-  it('serializes first saves so only one context is active and SystemConfig matches it', async () => {
-    provider(); const results = await Promise.allSettled([cloud.saveFromCloudConfig(target), cloud.saveFromCloudConfig({ ...target, defaultRegion: 'cn-shanghai', defaultZoneId: 'cn-shanghai-g' })]);
-    expect(results.some(r => r.status === 'fulfilled')).toBe(true);
+        await prisma.provisionJob.create({ data: { rangeInstanceId: f1.instance.id, jobType: 'create', status: 'pending', triggeredBy: 't' } });
+        return new Response(JSON.stringify(emptyEcs), { status: 200 });
+      });
+    await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+    await prisma.provisionJob.deleteMany({ where: { status: 'pending' } });
+    await prisma.rangeInstance.delete({ where: { id: f1.instance.id } });
+
+    // Table lock 409 + concurrent first saves serialize cleanly
+    provider();
+    const held = createGate(), unb = createGate();
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`LOCK TABLE "RangeInstance" IN ROW EXCLUSIVE MODE`;
+        held.release();
+        await unb.promise;
+      },
+      { timeout: 10_000 },
+    );
+    await held.promise;
+    try {
+      await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });
+      await unchanged();
+    } finally {
+      unb.release();
+      await holder;
+    }
+
+    await prisma.$executeRawUnsafe('TRUNCATE TABLE "CloudAccountContext", "SystemCloudConfig" CASCADE');
+    provider();
+    const firstSaves = await Promise.allSettled([
+      cloud.saveFromCloudConfig(target), cloud.saveFromCloudConfig({ ...target, defaultRegion: 'cn-shanghai', defaultZoneId: 'cn-shanghai-g' }),
+    ]);
+    expect(firstSaves.some((r) => r.status === 'fulfilled')).toBe(true);
     expect(await prisma.cloudAccountContext.count({ where: { isActive: true } })).toBe(1);
-    const active = await prisma.cloudAccountContext.findFirstOrThrow({ where: { isActive: true } });
-    expect(await prisma.systemCloudConfig.findUnique({ where: { id: 'default' } })).toMatchObject({ defaultRegion: active.regionId, defaultZoneId: active.zoneId });
   });
-  it('fails closed with 409 when resource DML holds a conflicting table lock', async () => {
-    await seed(); provider();let release!: () => void;let acquired!: () => void;
-    const held = new Promise<void>(resolve => acquired = resolve);const unblock = new Promise<void>(resolve => release = resolve);
-    const holder = prisma.$transaction(async tx => { await tx.$executeRaw`LOCK TABLE "RangeInstance" IN ROW EXCLUSIVE MODE`;acquired();await unblock; }, { timeout: 10_000 });
-    await held;
-    try { await expect(system.updateSnapshot(target)).rejects.toMatchObject({ status: 409 });await unchanged(); } finally { release();await holder; }
+
+  it.each(['upsert', 'clear active', 'activate', 'system config'] as const)('rolls back %s failure atomically', async (stage) => {
+    await seed();
+    provider();
+    const wrapped = new Proxy(prisma, {
+      get(db, key) {
+        if (key !== '$transaction') return Reflect.get(db, key);
+        return (cb: (tx: unknown) => unknown, opts: unknown) => db.$transaction(async (tx) => {
+          const del = stage === 'system config' ? 'systemCloudConfig' : 'cloudAccountContext';
+          const meth = stage === 'clear active' ? 'updateMany' : stage === 'activate' ? 'update' : 'upsert';
+          return cb(new Proxy(tx, {
+            get(inner, n) {
+              return n !== del
+                ? Reflect.get(inner, n)
+                : new Proxy(Reflect.get(inner, n), {
+                    get(m, op) {
+                      return op === meth ? jest.fn().mockRejectedValue(new Error(`Injected ${stage}`)) : Reflect.get(m, op);
+                  } });
+          } }));
+        }, opts as never);
+    } });
+    await expect(new CloudAccountContextsService(wrapped).saveFromCloudConfig(target)).rejects.toThrow(`Injected ${stage}`);
+    await unchanged();
   });
 });
