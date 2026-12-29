@@ -53,7 +53,7 @@ vi.mock('./admin-page-cache', () => ({
 vi.mock('./cloud-workspace-provider', () => ({
   CloudWorkspaceProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useCloudWorkspace: () => cloudWorkspaceState.value,
-  cloudProviderLabel: (p: string) => (p === 'tencent_cloud' ? '腾讯云' : '阿里云'),
+  cloudProviderLabel: (p: string) => (p === 'openstack' ? '私有云' : '阿里云'),
 }));
 vi.mock('../../lib/admin-api', async () => ({
   ...(await vi.importActual<typeof import('../../lib/admin-api')>('../../lib/admin-api')),
@@ -106,10 +106,10 @@ describe('AdminWorkspaceShell security & session invariants', () => {
     expect(logoutUrl.searchParams.get('id_token_hint')).toBe('id-token-hint');
     cleanup();
 
-    pathnameState.value = '/admin/teaching/content';
+    pathnameState.value = '/admin/teaching/papers';
     vi.stubGlobal('location', { ...window.location, search: '?view=mine-papers', hash: '' });
     render(<AdminWorkspaceShell><div>workspace content</div></AdminWorkspaceShell>);
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/admin/login?returnTo=%2Fadmin%2Fteaching%2Fcontent%3Fview%3Dmine-papers'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/admin/login?returnTo=%2Fadmin%2Fteaching%2Fpapers%3Fview%3Dmine-papers'));
   });
 
   it('keeps unsaved workspace state mounted during background token renewal and guards against logout/new-login races', async () => {

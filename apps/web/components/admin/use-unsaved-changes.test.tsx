@@ -27,7 +27,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete document.documentElement.dataset.platformTheme; });
 
 describe('shared unsaved change confirmation', () => {
-  it.each(['cel', 'data-dense'])('keeps the draft on cancel and performs the confirmed traversal exactly once in %s', async theme => {
+  it.each(['kontur-paper', 'data-dense'])('keeps the draft on cancel and performs the confirmed traversal exactly once in %s', async theme => {
     document.documentElement.dataset.platformTheme = theme;
     render(<DraftForm />); fireEvent.change(screen.getByLabelText('管理草稿'), { target: { value: '未保存内容' } });
     const proceed = vi.fn(); const cancel = vi.fn();
