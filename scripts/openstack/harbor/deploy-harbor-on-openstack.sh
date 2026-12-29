@@ -19,8 +19,17 @@ set -euo pipefail
 SCRIPT_NAME=$(basename "$0")
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 LOG_PREFIX="harbor-deploy"
-# shellcheck source=../../lib/common.sh
-source "${SCRIPT_DIR}/../../lib/common.sh"
+for _c in \
+  "${SCRIPT_DIR}/lib/common.sh" \
+  "${SCRIPT_DIR}/../lib/common.sh" \
+  "${SCRIPT_DIR}/../../lib/common.sh"; do
+  if [[ -r "$_c" ]]; then
+    # shellcheck source=../../lib/common.sh
+    source "$_c"
+    break
+  fi
+done
+declare -F log_info >/dev/null || { printf '[harbor-deploy] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 TEMPLATE_PATH="${SCRIPT_DIR}/harbor.yml.tmpl"
 TLS_HELPER="${SCRIPT_DIR}/../generate-internal-tls.sh"
 

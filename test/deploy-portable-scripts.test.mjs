@@ -119,7 +119,7 @@ test('all canonical Caddyfiles import Caddyfile.routes.inc, enforce case-insensi
   assert.match(openstackCaddy, /\{\$CADDY_HTTPS_PORT:443\}/);
 });
 
-test('unified Compose stacks share pure-Bash Keycloak healthcheck, keycloak default auth, OIDC_ISSUER on web, and OpenStack security invariants', () => {
+test('unified Compose stacks preserve base empty PLATFORM_AUTH_MODE default, pure-Bash Keycloak healthcheck, and OpenStack security invariants', () => {
   const base = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/docker-compose.yml'), 'utf8');
   const kcBlock = base.slice(base.indexOf('  keycloak:'), base.indexOf('  keycloak-bootstrap:'));
   assert.doesNotMatch(kcBlock, /\bgrep\b/, 'keycloak healthcheck must not rely on grep');
@@ -128,7 +128,9 @@ test('unified Compose stacks share pure-Bash Keycloak healthcheck, keycloak defa
   assert.match(webBlock, /OIDC_ISSUER: \$\{OIDC_ISSUER:-\}/);
   assert.match(webBlock, /OIDC_UNIFIED_CLIENT_SECRET: \$\{OIDC_UNIFIED_CLIENT_SECRET:-\}/);
   assert.match(webBlock, /OIDC_TOKEN_ENDPOINT:/);
-  assert.match(base, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-keycloak\}/);
+  assert.match(webBlock, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-\}/, 'base compose web must keep empty PLATFORM_AUTH_MODE default for legacy/39 compatibility');
+  assert.match(webBlock, /NEXT_PUBLIC_PLATFORM_AUTH_MODE: \$\{NEXT_PUBLIC_PLATFORM_AUTH_MODE:-\$\{PLATFORM_AUTH_MODE:-\}\}/);
+  assert.doesNotMatch(base, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-keycloak\}/, 'base compose must not default PLATFORM_AUTH_MODE to keycloak');
   assert.match(base, /\.\/Caddyfile\.routes\.inc:\/etc\/caddy\/Caddyfile\.routes\.inc:ro/);
 
   for (const [rel, target] of [
@@ -142,11 +144,16 @@ test('unified Compose stacks share pure-Bash Keycloak healthcheck, keycloak defa
   const osCompose = fs.readFileSync(path.join(REPO_ROOT, 'deploy/current-system/docker-compose.openstack.yml'), 'utf8');
   assert.match(osCompose, /\$\{KEYCLOAK_IMPORT_PATH:-\.\.\/\.\.\/infra\/keycloak-unified\}:\/opt\/keycloak\/data\/import:ro/);
   assert.match(osCompose, /PLATFORM_AUTH_MODE: \$\{PLATFORM_AUTH_MODE:-keycloak\}/);
+  assert.match(osCompose, /PLATFORM_AUTH_MODE=legacy requires KEYCLOAK_IMPORT_PATH=\.\.\/\.\.\/infra\/keycloak/);
+  assert.match(osCompose, /exec \/bin\/sh \/opt\/keycloak\/bootstrap-keycloak\.sh/);
   assert.match(osCompose, /OPENSTACK_VNC_PROXY_REQUIRE_AUTH:\s*\$\{OPENSTACK_VNC_PROXY_REQUIRE_AUTH:-true\}/);
+  assert.match(osCompose, /OPENSTACK_REGISTRY_URL:\s*\$\{OPENSTACK_REGISTRY_URL:-\}/);
+  const gwBlock = osCompose.slice(osCompose.indexOf('  platform-ingress-gateway:'));
+  assert.match(gwBlock, /OPENSTACK_REGISTRY_URL:\s*\$\{OPENSTACK_REGISTRY_URL:-\}/, 'platform-ingress-gateway must receive OPENSTACK_REGISTRY_URL for SSRF guard');
   assert.match(osCompose, /OPENSTACK_PROVIDER_ZIP_PATH:\s*\$\{OPENSTACK_PROVIDER_ZIP_PATH:-\/var\/lib\/cyber-range\/provider-mirror\/registry\.opentofu\.org\/terraform-provider-openstack\/openstack\/terraform-provider-openstack_\$\{OPENSTACK_PROVIDER_VERSION:-3\.5\.1\}_linux_amd64\.zip\}/);
   assert.match(osCompose, /\$\{TLS_CERT_DIR:-\$\{CYBER_RANGE_DATA_DIR:-\/data\/cyber-range\}\/tls\}:\/etc\/caddy\/tls:ro/);
-  assert.match(osCompose, /\.\/Caddyfile\.routes\.inc:\/etc\/caddy\/Caddyfile\.routes\.inc:ro/);
-  assert.doesNotMatch(osCompose, /TENCENTCLOUD_|MOGONG_|OPENSTACK_REGISTRY_URL/);
+  assert.match(osCompose, /\$\{CADDY_ROUTES_INC:-\.\/Caddyfile\.routes\.inc\}:\/etc\/caddy\/Caddyfile\.routes\.inc:ro/);
+  assert.doesNotMatch(osCompose, /TENCENTCLOUD_|MOGONG_|registry:5000/);
 });
 
 test('sync-keycloak-realm.sh embedded Python is Python 3.8-3.11 compatible and disables redirects', () => {
@@ -476,6 +483,7 @@ test('install-offline-bundle.sh generates .env, custom ports, TLS certs, and thi
     assert.match(envContent, /^CADDY_HTTP_PORT=80$/m);
     assert.match(envContent, /^CADDY_HTTPS_PORT=8443$/m);
     assert.match(envContent, /CADDY_OPENSTACK_CONFIG=.*Caddyfile\.internal-tls$/m);
+    assert.match(envContent, /CADDY_ROUTES_INC=.*caddy\/Caddyfile\.routes\.inc$/m);
 
     const renderedHttps = fs.readFileSync(path.join(dataDir, 'caddy/Caddyfile.internal-tls'), 'utf8');
     assert.match(renderedHttps, /^import Caddyfile\.routes\.inc$/m);
@@ -483,6 +491,27 @@ test('install-offline-bundle.sh generates .env, custom ports, TLS certs, and thi
     assert.match(renderedHttps, /import cyber_range_openstack_routes/);
     assert.ok(fs.existsSync(path.join(dataDir, 'caddy/Caddyfile.routes.inc')));
     assert.ok(fs.existsSync(path.join(deployDir, 'Caddyfile.routes.inc')));
+
+    // Upgrade idempotency: even when .env + Caddyfile are preserved without --force-env, Caddyfile.routes.inc is still refreshed
+    fs.writeFileSync(path.join(dataDir, 'caddy/Caddyfile.routes.inc'), '# stale routes\n');
+    const upgradeRes = spawnSync('bash', [
+      INSTALL_SCRIPT, '--bundle-dir', bundleDir, '--data-dir', dataDir, '--deploy-dir', deployDir,
+      '--public-host', 'range.internal:8443', '--tls-mode', 'internal-ca',
+      '--non-interactive', '--skip-docker-load', '--skip-seed-push', '--skip-start',
+    ], { encoding: 'utf8' });
+    assert.equal(upgradeRes.status, 0, `${upgradeRes.stdout}\n${upgradeRes.stderr}`);
+    assert.match(fs.readFileSync(path.join(dataDir, 'caddy/Caddyfile.routes.inc'), 'utf8'), /cyber_range_openstack_routes/);
+
+    // Refuse pre-existing directory collision at Caddyfile.routes.inc
+    const badDeploy = path.join(dir, 'deploy-dir-collision');
+    fs.mkdirSync(path.join(badDeploy, 'Caddyfile.routes.inc'), { recursive: true });
+    const dirErrRes = spawnSync('bash', [
+      INSTALL_SCRIPT, '--bundle-dir', bundleDir, '--data-dir', dataDir, '--deploy-dir', badDeploy,
+      '--public-host', 'range.internal:8443', '--tls-mode', 'internal-ca',
+      '--non-interactive', '--skip-docker-load', '--skip-seed-push', '--skip-start',
+    ], { encoding: 'utf8' });
+    assert.notEqual(dirErrRes.status, 0);
+    assert.match(dirErrRes.stderr, /existing directory/);
 
     const httpDeploy = path.join(dir, 'deploy-http');
     const httpRes = spawnSync('bash', [
@@ -495,7 +524,18 @@ test('install-offline-bundle.sh generates .env, custom ports, TLS certs, and thi
     assert.match(httpEnv, /^CADDY_HTTP_PORT=8080$/m);
     assert.match(httpEnv, /^CADDY_HTTPS_PORT=443$/m);
 
-    // Offline bundle builder stages both common.sh and Caddyfile.routes.inc alongside scripts
+    // Offline installer & bundle builder security/bootstrap contracts
+    const installerSrc = fs.readFileSync(INSTALL_SCRIPT, 'utf8');
+    assert.match(installerSrc, /"scripts\/lib\/common\.sh"/);
+    assert.match(installerSrc, /"templates\/Caddyfile\.routes\.inc"/);
+    assert.match(installerSrc, /id = 'legacy-admin-admin'/);
+    assert.match(installerSrc, /name: "realm-management-roles"[\s\S]*?"claim\.name": "resource_access\.realm-management\.roles"/);
+    assert.match(installerSrc, /name: "identity-subject"[\s\S]*?"claim\.name": "sub"/);
+    assert.match(installerSrc, /\/protocol-mappers\/models/);
+    assert.match(installerSrc, /if \(!putScope\.ok\) throw new Error/);
+    assert.match(installerSrc, /if \(!addMapper\.ok\) throw new Error/);
+    assert.match(installerSrc, /if \(!grantProvRoles\.ok\) throw new Error/);
+
     const builder = fs.readFileSync(path.join(REPO_ROOT, 'scripts/openstack/build-offline-bundle.sh'), 'utf8');
     assert.match(builder, /Caddyfile\.routes\.inc/);
     assert.match(builder, /scripts\/lib\/common\.sh/);

@@ -148,14 +148,6 @@ docker compose ps
 
 - **镜像导入 Bucket**：
   - 阿里云：管理员在「工作台 → 基础配置 → 阿里云」填写已创建的自定义 OSS 存储桶名。平台仅通过 STS 校验账号并对该桶发起只读 `HEAD` 检查，不会建桶或修改 ACL/CORS；留空或校验未通过时仅关闭镜像上传入口。浏览器直传需由管理员自行配置允许平台来源执行 `PUT` 的 CORS 及相应上传/清理权限。
-  - 腾讯云：导入使用平台新建的私有专属 COS Bucket，按冻结账号、APPID、地域与创建来源核验并回收，不复用现有混用桶。
-- **墨攻镜像同步与收录**：
-  - 在阿里云工作空间的镜像中心可浏览墨攻启用目录。配置 `MOGONG_CATALOG_WORKSPACE_ID` 后，绑定工作空间可查看全部启用条目及收录容器资产；其他工作空间仅显示匹配自身云镜像的启用条目。废弃/未完成条目不可收录。
-  - 在线同步需保持已登录墨攻的本机 Chrome 在线，通过 Unix socket 转发连接到 API 挂载的 `MOGONG_CATALOG_HOST_PATH` 目录（无需额外开放端口）：
-    ```sh
-    OPENCLI_PROFILE=<已登录的profile> node scripts/dev/mogong-sync-connector.mjs user@host /path/to/mogong/sync.sock
-    ```
-  - 也可通过 `scripts/dev/snapshot-mogong-images.sh` 离线导出启用目录（默认写入 `.local/mogong/image-catalog.json`）。已收录容器资产独立记录来源仓库引用，暂不支持直接创建实例，也不会复制镜像内容。
 - **阿里云 ACR 容器镜像同步**：
   - 在「镜像中心 → 云上镜像来源 → ACR 容器镜像」可只读同步当前账号企业版实例、仓库与标签（调用 `ListInstanceRegion`、`ListInstance`、`ListInstanceEndpoint`、`ListRepository`、`ListRepoTag`，需 RAM 权限 `cr:ListInstance`、`cr:ListInstanceEndpoint`、`cr:ListRepository`、`cr:ListRepositoryTag`）。同步失败会保留上次完整目录，API 重启后需重新同步；同步仅读取目录，不拉取镜像或改写既有资产。
 - **平台数据备份与换机恢复**：

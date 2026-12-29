@@ -5,8 +5,17 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 LOG_PREFIX="openstack-backup"
-# shellcheck source=../../../scripts/lib/common.sh
-source "${SCRIPT_DIR}/../../../scripts/lib/common.sh"
+for _c in \
+  "${SCRIPT_DIR}/lib/common.sh" \
+  "${SCRIPT_DIR}/../lib/common.sh" \
+  "${SCRIPT_DIR}/../../../scripts/lib/common.sh"; do
+  if [[ -r "$_c" ]]; then
+    # shellcheck source=../../../scripts/lib/common.sh
+    source "$_c"
+    break
+  fi
+done
+declare -F compose_cmd >/dev/null || { printf '[openstack-backup] ERROR: missing scripts/lib/common.sh\n' >&2; exit 1; }
 
 DATA_DIR="${CYBER_RANGE_DATA_DIR:-/data/cyber-range}"
 BACKUP_DIR=""

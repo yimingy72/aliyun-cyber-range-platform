@@ -457,7 +457,9 @@ verify_bundle_checksums() {
   for req_exact in \
     "bundle-manifest.json" \
     "scripts/generate-internal-tls.sh" \
-    "templates/.env.openstack.example"; do
+    "scripts/lib/common.sh" \
+    "templates/.env.openstack.example" \
+    "templates/Caddyfile.routes.inc"; do
     if ! grep -Fxq "$req_exact" "$manifest_paths_sorted"; then
       log_err "Mandatory bundle entry missing from verified SHA256SUMS: ${req_exact}"
       exit 1
@@ -701,25 +703,36 @@ COMPOSE_FILES=(
   "${DEPLOY_DIR%/}/docker-compose.openstack.yml"
 )
 
-# Render thin Caddyfile importing the canonical shared Caddyfile.routes.inc snippet.
-# Keeps 100% route & security parity with canonical Caddyfile.openstack / Caddyfile.openstack.http.
-render_caddyfile() {
-  local out_file="$1"
-  local routes_src="" cand
+# Sync canonical Caddyfile.routes.inc unconditionally so upgrades always pick up
+# route/security fixes and refuse pre-existing directory mount collisions.
+sync_caddy_routes_inc() {
+  local routes_src="" cand target
   for cand in \
     "${BUNDLE_DIR}/templates/Caddyfile.routes.inc" \
     "${DEPLOY_DIR%/}/Caddyfile.routes.inc" \
     "${SCRIPT_DIR}/../../deploy/current-system/Caddyfile.routes.inc"; do
-    if [[ -r "$cand" ]]; then
+    if [[ -f "$cand" && -r "$cand" ]]; then
       routes_src="$cand"
       break
     fi
   done
   [[ -n "$routes_src" ]] || die "Canonical Caddyfile.routes.inc not found in bundle or deploy directory."
 
-  install -m 0644 "$routes_src" "${TARGET_CADDY_DIR}/Caddyfile.routes.inc"
-  if [[ ! -f "${DEPLOY_DIR%/}/Caddyfile.routes.inc" ]]; then
-    install -m 0644 "$routes_src" "${DEPLOY_DIR%/}/Caddyfile.routes.inc"
+  for target in "${TARGET_CADDY_DIR}/Caddyfile.routes.inc" "${DEPLOY_DIR%/}/Caddyfile.routes.inc"; do
+    if [[ -d "$target" ]]; then
+      die "Cannot write ${target}: path is an existing directory (likely auto-created by an earlier Docker bind mount). Remove that directory and re-run."
+    fi
+    install -m 0644 "$routes_src" "$target"
+  done
+  log_info "Synced shared Caddy routes snippet: ${TARGET_CADDY_DIR}/Caddyfile.routes.inc"
+}
+
+# Render thin Caddyfile importing the canonical shared Caddyfile.routes.inc snippet.
+# Keeps 100% route & security parity with canonical Caddyfile.openstack / Caddyfile.openstack.http.
+render_caddyfile() {
+  local out_file="$1"
+  if [[ -d "$out_file" ]]; then
+    die "Cannot write ${out_file}: path is an existing directory. Remove it and re-run."
   fi
 
   if [[ "$TLS_MODE" == "http-lab" ]]; then
@@ -920,6 +933,9 @@ if [[ -n "$PRIVATE_REGISTRY" && "$TLS_MODE" != "http-lab" && -f "${TARGET_TLS_DI
   fi
 fi
 
+# Always sync shared Caddyfile.routes.inc before checking preserved .env/Caddyfile (upgrade safe).
+sync_caddy_routes_inc
+
 # Preserve existing customized Caddyfile when preserving existing .env (P1-1)
 if [[ -f "$TARGET_ENV_FILE" && -f "$TARGET_CADDYFILE" && "$FORCE_ENV" -ne 1 ]]; then
   log_info "Existing ${TARGET_CADDYFILE} found alongside preserved .env; keeping existing Caddyfile (pass --force-env to regenerate)."
@@ -1006,6 +1022,7 @@ CADDY_HTTPS_PORT=${CADDY_HTTPS_PORT_VAL}
 TLS_MODE=${TLS_MODE}
 TLS_CERT_DIR=${TARGET_TLS_DIR}
 CADDY_OPENSTACK_CONFIG=${TARGET_CADDYFILE}
+CADDY_ROUTES_INC=${TARGET_CADDY_DIR}/Caddyfile.routes.inc
 
 WEB_PORT=3000
 WEB_BIND_ADDRESS=127.0.0.1

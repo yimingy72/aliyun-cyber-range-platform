@@ -99,6 +99,11 @@ jobs:
             -f deploy/current-system/docker-compose.yml \
             -f deploy/current-system/docker-compose.openstack.yml \
             config --quiet
+          docker compose --env-file /dev/null \
+            -f deploy/current-system/docker-compose.yml \
+            -f deploy/current-system/docker-compose.images.yml \
+            -f deploy/current-system/docker-compose.openstack.yml \
+            config --quiet
       - name: Verify .dockerignore secret exclusions
         run: bash scripts/ci/check-dockerignore.sh
       - name: Run root deploy, Keycloak, and contract tests
