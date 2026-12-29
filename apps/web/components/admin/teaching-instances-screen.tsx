@@ -236,7 +236,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     if (api.allowed('teaching.instance.release', classId)) bulkActions.push('release');
     if (mode === 'single' && api.allowed('teaching.instance.power', classId)) bulkActions.push('economical_stop', 'resume');
     if (mode === 'single' && api.allowed('teaching.instance.reboot', classId)) bulkActions.push('reboot');
-    const supportsTimingByProvider = context.workspace?.provider !== 'tencent_cloud' && (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
+    const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
     const supportsTimingSchedule = supportsTimingByProvider && context.workspace?.capabilities?.powerControl !== false;
     const supportsExpiryUpdate = supportsTimingByProvider && context.workspace?.capabilities?.expiryUpdate !== false;
     if (mode === 'single' && (supportsTimingSchedule || supportsExpiryUpdate)) {
@@ -345,7 +345,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const close = () => { setTiming(null); setSelection(null); setError(''); };
   const hostRights = selected && view === 'current' && selected.status === 'running' && context.writableWorkspace && Date.parse(selected.deadline) > Date.now()
     ? { credentials: api.allowed('teaching.instance.read_credentials', selected.classId), vnc: api.allowed('teaching.instance.open_vnc', selected.classId) } : null;
-  const supportsTimingByProvider = context.workspace?.provider !== 'tencent_cloud' && (context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack');
+  const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
   const supportsTeachingTiming = supportsTimingByProvider && (
     context.workspace?.capabilities?.expiryUpdate !== false || context.workspace?.capabilities?.powerControl !== false
   );

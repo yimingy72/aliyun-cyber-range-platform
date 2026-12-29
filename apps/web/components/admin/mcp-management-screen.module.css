@@ -411,18 +411,6 @@
   border-radius: 0;
 }
 
-:global(html[data-platform-theme='cel']) .statusBar,
-:global(html[data-platform-theme='cel']) .panel,
-:global(html[data-platform-theme='cel']) .serverSwitchWrap {
-  border: var(--cel-outline, 3px solid var(--cel-ink));
-  box-shadow: var(--cel-shadow, 3px 3px 0 var(--cel-ink));
-}
-
-:global(html[data-platform-theme='cel']) .switchControl,
-:global(html[data-platform-theme='cel']) .switchThumb {
-  border-radius: 0;
-}
-
 @media (max-width: 1023px) {
   .connectGrid {
     grid-template-columns: minmax(0, 1fr);

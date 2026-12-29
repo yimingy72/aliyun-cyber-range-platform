@@ -4,13 +4,10 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, u
 import { ReadonlyURLSearchParams, useSearchParams } from 'next/navigation';
 
 import { resolveAdminApiBaseUrl } from '../../lib/admin-api-base-url';
-import { isKeycloakAuthMode } from '../../lib/runtime-config';
 import { contentCatalogSurface } from '../../lib/teaching-content-paths';
 import { AdminContentTransition } from './admin-content-transition';
 import { RangeInstanceDetailLoading } from './range-instance-detail-loading';
 import { deferAdminScreen } from './shared/defer-admin-screen';
-
-const UsersScreenEntry = deferAdminScreen(() => import('./users-screen').then(module => module.UsersScreen));
 
 // Retain mounted page state without bundling every workspace into the common shell.
 const retainedScreens = {
@@ -19,14 +16,10 @@ const retainedScreens = {
   '/admin/scenarios': deferAdminScreen(() => import('./templates-screen').then(module => module.TemplatesScreen)),
   '/admin/ranges': deferAdminScreen(() => import('./range-instances-screen').then(module => module.RangeInstancesScreen)),
   '/admin/billing': deferAdminScreen(() => import('./billing-screen').then(module => module.BillingScreen)),
-  '/admin/settings/cloud': deferAdminScreen(() => import('./settings/settings-screen').then(module => module.SettingsScreen)),
   '/admin/workbench/settings': deferAdminScreen(() => import('./settings/settings-screen').then(module => module.SettingsScreen)),
 };
 
 function retainedScreenFor(pathname: string) {
-  if (pathname === '/admin/users') {
-    return isKeycloakAuthMode() ? null : UsersScreenEntry;
-  }
   return Object.hasOwn(retainedScreens, pathname)
     ? retainedScreens[pathname as keyof typeof retainedScreens]
     : null;

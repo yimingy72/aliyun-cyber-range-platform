@@ -114,24 +114,6 @@
   color: var(--notice-accent);
 }
 
-html[data-platform-theme='cel'] .admin-notice {
-  border: var(--cel-outline);
-  border-radius: 0;
-  background: var(--cel-paper);
-  color: var(--cel-ink);
-  font-weight: 700;
-}
-
-html[data-platform-theme='cel'] .admin-notice-icon {
-  border: 2px solid var(--cel-ink);
-  border-radius: 0;
-  background: var(--notice-cel);
-  color: var(--cel-ink);
-}
-
-html[data-platform-theme='cel'] .admin-action-notice { box-shadow: var(--cel-shadow); }
-html[data-platform-theme='cel'] .admin-action-notice [data-platform-button] { color: var(--cel-ink); }
-
 html[data-platform-theme='data-dense'] .admin-notice {
   gap: 6px;
   padding: 5px 8px;

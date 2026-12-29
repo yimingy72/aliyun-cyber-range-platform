@@ -1,5 +1,5 @@
 import type { AccountPasswordRecord, IdentityOperation } from './platform-accounts-api';
-import { createAdminHeaders, readJson } from './admin-api';
+import { apiRequest, createAdminHeaders, readJson } from './api-client';
 import type { AdminProfile, CloudWorkspaceView } from './admin-types';
 
 export type TeachingListScope = 'current' | 'all';
@@ -105,8 +105,10 @@ export function canCreateTeachingClass(profile: AdminProfile | null, workspace: 
 }
 
 async function send<T>(url: string, token: string, init?: RequestInit, options: TeachingRequestOptions = {}) {
-  return readJson<T>(await fetch(url, { ...init, signal: options.signal,
-    headers: { ...createAdminHeaders(token, options.workspaceId), ...init?.headers } }));
+  return readJson<T>(
+    await fetch(url, { ...init, signal: options.signal, headers: { ...createAdminHeaders(token, options.workspaceId), ...init?.headers } }),
+    token,
+  );
 }
 
 export type TeachingTeacherAccount = {
@@ -373,13 +375,11 @@ export function renewTeachingImportCredential(apiBaseUrl: string, token: string,
   return send<TeachingImportDetail>(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/rows/${encodeURIComponent(rowId)}/renew-credential`, token,
     { method: 'POST', cache: 'no-store', body: JSON.stringify(input) }, options);
 }
-export async function downloadTeachingImport(apiBaseUrl: string, token: string, batchId: string, operationIds: string[] | null, options: TeachingRequestOptions = {}) {
-  const response = await fetch(`${apiBaseUrl}/admin/teaching/imports/${encodeURIComponent(batchId)}/${operationIds ? 'credentials' : 'result'}`, {
-    method: operationIds ? 'POST' : 'GET', cache: 'no-store', signal: options.signal,
-    headers: createAdminHeaders(token, options.workspaceId), ...(operationIds ? { body: JSON.stringify({ operationIds }) } : {}),
+export function downloadTeachingImport(apiBaseUrl: string, token: string, batchId: string, operationIds: string[] | null, options: TeachingRequestOptions = {}) {
+  return apiRequest<Blob>(apiBaseUrl, token, `/admin/teaching/imports/${encodeURIComponent(batchId)}/${operationIds ? 'credentials' : 'result'}`, {
+    method: operationIds ? 'POST' : 'GET', cache: 'no-store', signal: options.signal, workspaceId: options.workspaceId,
+    body: operationIds ? { operationIds } : undefined, responseType: 'blob',
   });
-  if (!response.ok) await readJson<never>(response);
-  return response.blob();
 }
 
 
@@ -430,19 +430,17 @@ export function readTeachingPasswordResetPasswords(base: string, token: string, 
   return send<{ batchId: string; items: AccountPasswordRecord[] }>(`${base}/admin/teaching/learner-password-resets/${encodeURIComponent(id)}/password-records`, token,
     { method: 'POST', cache: 'no-store', body: JSON.stringify({ operationIds }) }, options);
 }
-export async function downloadTeachingPasswordResetPasswords(base: string, token: string, id: string, operationIds: string[], options: TeachingRequestOptions = {}) {
-  const response = await fetch(`${base}/admin/teaching/learner-password-resets/${encodeURIComponent(id)}/password-records.xlsx`, {
-    method: 'POST', cache: 'no-store', signal: options.signal, headers: createAdminHeaders(token, options.workspaceId), body: JSON.stringify({ operationIds }),
+export function downloadTeachingPasswordResetPasswords(base: string, token: string, id: string, operationIds: string[], options: TeachingRequestOptions = {}) {
+  return apiRequest<Blob>(base, token, `/admin/teaching/learner-password-resets/${encodeURIComponent(id)}/password-records.xlsx`, {
+    method: 'POST', cache: 'no-store', signal: options.signal, workspaceId: options.workspaceId, body: { operationIds }, responseType: 'blob',
   });
-  if (!response.ok) await readJson<never>(response);
-  return response.blob();
 }
 
 export async function downloadTeachingClassAccounts(base: string, token: string, classId: string, userIds: string[], options: TeachingRequestOptions = {}) {
   const response = await fetch(`${base}/admin/teaching/classes/${encodeURIComponent(classId)}/learners/accounts.xlsx`, {
     method: 'POST', cache: 'no-store', signal: options.signal, headers: createAdminHeaders(token, options.workspaceId), body: JSON.stringify({ userIds }),
   });
-  if (!response.ok) await readJson<never>(response);
+  if (!response.ok) await readJson<never>(response, token);
   if (!response.headers.get('content-type')?.startsWith('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')) {
     throw new Error('未收到有效的 Excel 文件，请重试。');
   }

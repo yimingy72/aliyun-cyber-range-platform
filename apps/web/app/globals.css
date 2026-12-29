@@ -572,9 +572,6 @@ html[data-platform-theme] .admin-workspace[data-navigation='empty'] {
 }
 
 /* Shared text roles for the four modules, including dialogs rendered in a portal. */
-:root[data-platform-theme='cel'] {
-  --ui-line-section-title: 1.3;
-}
 :where(.admin-main-content, .admin-screen, [data-slot='dialog-content'], [data-slot='sheet-content']) h2,
 [data-slot='dialog-title'], [data-slot='sheet-title'] {
   font: var(--ui-weight-section-title) var(--ui-font-section-title)/var(--ui-line-section-title) var(--platform-font-sans);
@@ -955,10 +952,6 @@ button.admin-page-header-metric[aria-pressed="true"] {
 
 .admin-main-content[inert][aria-busy='true'] .admin-pagination {
   visibility: hidden;
-}
-
-.users-workbench-panel {
-  overflow: visible;
 }
 
 .admin-login-shell {
@@ -1530,10 +1523,6 @@ button.admin-page-header-metric[aria-pressed="true"] {
   min-height: 64px;
   padding: 9px 12px;
   resize: vertical;
-}
-
-.users-workbench-panel {
-  gap: 0;
 }
 
 .template-workbench-dialog-grid {

@@ -3,7 +3,6 @@ export const PLATFORM_THEME_KEY = 'range-platform-theme';
 export const PLATFORM_THEMES = {
   'kontur-paper': '纸感台账',
   'data-dense': '数据密集',
-  cel: '赛璐璐',
 } as const;
 
 export type PlatformTheme = keyof typeof PLATFORM_THEMES;

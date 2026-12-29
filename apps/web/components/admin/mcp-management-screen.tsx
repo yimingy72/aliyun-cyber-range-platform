@@ -11,6 +11,7 @@ import { TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { adminMinuteFormatter } from '@/lib/admin-screen';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { useClipboardCopy } from '@/lib/ui-utils';
 import {
   buildMcpCliCommands,
   buildMcpClientJson,
@@ -90,34 +91,6 @@ function ToggleSwitch({
   );
 }
 
-async function copyToClipboard(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below.
-    }
-  }
-  if (typeof document !== 'undefined') {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', 'true');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      const ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
-      return ok;
-    } catch {
-      document.body.removeChild(textarea);
-    }
-  }
-  return false;
-}
-
 export function McpManagementScreen() {
   const session = useAdminSession();
   const workspace = useCloudWorkspace();
@@ -137,7 +110,7 @@ export function McpManagementScreen() {
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [promptDraft, setPromptDraft] = useState('');
   const [connectTab, setConnectTab] = useState<'cli' | 'json'>('cli');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copiedKey: copiedId, copy } = useClipboardCopy(2000);
 
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<string>('all');
@@ -174,18 +147,9 @@ export function McpManagementScreen() {
   }, [data?.tools, search, groupFilter, typeFilter, statusFilter, canManage]);
 
   const handleCopy = useCallback(async (id: string, value: string, label: string) => {
-    const copied = await copyToClipboard(value);
-    if (copied) {
-      setCopiedId(id);
-      setActionError(null);
-      setNotice(`已复制${label}。`);
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current));
-      }, 2000);
-    } else {
-      setActionError('复制失败，请手动选中复制。');
-    }
-  }, []);
+    if (await copy(value, id)) { setActionError(null); setNotice(`已复制${label}。`); }
+    else setActionError('复制失败，请手动选中复制。');
+  }, [copy]);
 
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;

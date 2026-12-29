@@ -5,151 +5,16 @@ import { AlertCircle, ExternalLink, Keyboard, Loader2, Maximize2, Minimize2, Ref
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { resolveAllowedVncEmbedUrl } from '@/lib/admin-api';
+import {
+  applyVncEmbedScalingParams,
+  enhanceSameOriginVncIframe,
+  focusVncIframe,
+  notifySameOriginIframeResize,
+} from '@/lib/vnc-iframe-helpers';
 import { AdminDialog } from './shared/admin-dialog';
 import './vm-vnc-dialog.css';
 
-const VNC_ENHANCE_STYLE_ATTR = 'data-platform-vnc-enhance';
-
-/**
- * Ensures same-origin OpenStack `/vnc-proxy/...` noVNC URLs enable native viewport scaling
- * (`scale=true`) without mutating existing query parameters or cross-origin cloud consoles.
- */
-export function applyVncEmbedScalingParams(resolvedUrl: string): string {
-  try {
-    const parsed = new URL(resolvedUrl);
-    if (!parsed.pathname.startsWith('/vnc-proxy/')) {
-      return resolvedUrl;
-    }
-    if (
-      typeof window !== 'undefined' &&
-      /^https?:\/\//i.test(window.location?.origin ?? '') &&
-      parsed.origin !== window.location.origin
-    ) {
-      return resolvedUrl;
-    }
-    const hasScaleParam = Array.from(parsed.searchParams.keys()).some(
-      (key) => key.toLowerCase() === 'scale',
-    );
-    if (hasScaleParam) {
-      return resolvedUrl;
-    }
-    parsed.search = parsed.search ? `${parsed.search}&scale=true` : '?scale=true';
-    return parsed.toString();
-  } catch {
-    return resolvedUrl;
-  }
-}
-
-function notifySameOriginIframeResize(iframe: HTMLIFrameElement | null) {
-  if (!iframe) return;
-  try {
-    const win = iframe.contentWindow;
-    if (!win) return;
-    const EventCtor = (win as Window & { Event?: typeof Event }).Event ?? Event;
-    win.dispatchEvent(new EventCtor('resize'));
-  } catch {
-    // Cross-origin iframe cannot be accessed; ignore safely.
-  }
-}
-
-function focusVncIframe(iframe: HTMLIFrameElement | null) {
-  if (!iframe) return;
-  try {
-    iframe.focus();
-  } catch {
-    // Ignore focus denial.
-  }
-  try {
-    const win = iframe.contentWindow;
-    win?.focus?.();
-    const doc = iframe.contentDocument;
-    const canvas = doc?.querySelector<HTMLElement>(
-      '#screen canvas, #noVNC_screen canvas, #noVNC_canvas, canvas',
-    );
-    if (canvas && typeof canvas.focus === 'function') {
-      canvas.focus();
-    }
-  } catch {
-    // Cross-origin iframe cannot be accessed; ignore safely.
-  }
-}
-
-function enhanceSameOriginVncIframe(iframe: HTMLIFrameElement): { hasCtrlAltDel: boolean } {
-  try {
-    const doc = iframe.contentDocument;
-    const win = iframe.contentWindow;
-    if (!doc || !win) {
-      return { hasCtrlAltDel: false };
-    }
-
-    const ctrlAltDelBtn = doc.getElementById('sendCtrlAltDelButton');
-    const topBar = doc.getElementById('top_bar');
-    const hasCtrlAltDel = Boolean(ctrlAltDelBtn);
-    const hideTopBar = Boolean(topBar && ctrlAltDelBtn);
-
-    const styleHost = doc.head ?? doc.documentElement;
-    if (styleHost) {
-      let styleEl = doc.querySelector<HTMLStyleElement>(`style[${VNC_ENHANCE_STYLE_ATTR}]`);
-      if (!styleEl) {
-        styleEl = doc.createElement('style');
-        styleEl.setAttribute(VNC_ENHANCE_STYLE_ATTR, 'true');
-        styleHost.appendChild(styleEl);
-      }
-      styleEl.textContent = [
-        'html, body {',
-        '  margin: 0 !important;',
-        '  padding: 0 !important;',
-        '  width: 100% !important;',
-        '  height: 100% !important;',
-        '  overflow: hidden !important;',
-        '  background: #0d1117 !important;',
-        '}',
-        'body {',
-        '  display: flex !important;',
-        '  flex-direction: column !important;',
-        '}',
-        hideTopBar ? '#top_bar { display: none !important; }' : '',
-        '#screen, #noVNC_screen, #noVNC_container {',
-        '  flex: 1 1 auto !important;',
-        '  width: 100% !important;',
-        '  height: 100% !important;',
-        '  min-height: 0 !important;',
-        '  margin: 0 !important;',
-        '  padding: 0 !important;',
-        '  overflow: hidden !important;',
-        '  display: flex !important;',
-        '  align-items: center !important;',
-        '  justify-content: center !important;',
-        '  background: #0d1117 !important;',
-        '}',
-        '#screen > div, #noVNC_screen > div {',
-        '  overflow: hidden !important;',
-        '  background: #0d1117 !important;',
-        '}',
-        '#screen canvas, #noVNC_screen canvas, #noVNC_canvas {',
-        '  display: block;',
-        '  max-width: 100%;',
-        '  max-height: 100%;',
-        '  object-fit: contain;',
-        '  outline: none;',
-        '}',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
-
-    notifySameOriginIframeResize(iframe);
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(() => {
-        notifySameOriginIframeResize(iframe);
-      });
-    }
-    focusVncIframe(iframe);
-    return { hasCtrlAltDel };
-  } catch {
-    return { hasCtrlAltDel: false };
-  }
-}
+export { applyVncEmbedScalingParams };
 
 export type VmVncDialogProps = {
   open: boolean;

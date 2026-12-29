@@ -86,10 +86,6 @@
   pointer-events: none;
 }
 
-:global(html[data-platform-theme='cel']) .list [data-slot='table'] td.member[data-column-id='name']::before {
-  background: color-mix(in srgb, var(--cel-ink) 24%, transparent);
-}
-
 :global(html[data-platform-theme='data-dense']) .list [data-slot='table'] td.member[data-column-id='name']::before {
   background: var(--dense-line);
 }
@@ -194,14 +190,6 @@
   line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-:global(html[data-platform-theme='cel']) .batchCountTag {
-  border: 1.5px solid color-mix(in srgb, var(--cel-ink) 45%, transparent);
-  border-radius: 0;
-  background: var(--cel-paper);
-  color: var(--cel-ink);
-  font-weight: 800;
 }
 
 :global(html[data-platform-theme='data-dense']) .batchCountTag {
@@ -393,10 +381,6 @@
   .batchStatusBadges [data-slot='badge'] {
     font-size: 11px;
     padding-inline: 4px;
-  }
-
-  :global(html[data-platform-theme='cel']) .list [data-slot='table'] td:is([data-column-id='image'], [data-column-id='template']) {
-    font-size: 13px;
   }
 }
 

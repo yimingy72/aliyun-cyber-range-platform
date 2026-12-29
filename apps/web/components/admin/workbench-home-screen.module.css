@@ -5,10 +5,6 @@
 }
 .home > * + * { margin-block-start: 24px; }
 .home > [data-slot='admin-page-header'] + * { margin-block-start: 10px; }
-:global(html[data-platform-theme='cel']) .home [data-slot='admin-page-header-actions'] a {
-  min-height: 34px;
-  padding-inline: 13px;
-}
 .section {
   container-type: inline-size;
   min-width: 0;
@@ -16,15 +12,8 @@
   border-radius: var(--radius-sm);
   background: var(--card);
 }
-:global(html[data-platform-theme='cel']) .section { border: 2px solid var(--cel-ink); border-radius: 0; }
 :global(html[data-platform-theme]) .home .section [data-slot='admin-data-table-frame'] { border: 0; border-radius: 0; box-shadow: none; }
 .home .section [data-slot='table-head'] { box-shadow: inset 0 -1px 0 var(--border); }
-:global(html[data-platform-theme='cel']) .home .section [data-slot='table-head'] { background: var(--cel-paper); box-shadow: inset 0 -1px 0 var(--cel-ink); }
-:global(html[data-platform-theme='cel']) .home .section [data-slot='table-body'] [data-slot='table-row']:not(:last-child) {
-  border-bottom: 1px solid var(--border);
-}
-:global(html[data-platform-theme='cel']) .home .section [data-slot='table-head'] { height: 34px; }
-:global(html[data-platform-theme='cel']) .home .section [data-slot='table-cell'] { height: 38px; padding-block: 5px; }
 .home .section :global(.admin-paginated-list) { gap: 0; }
 .home .section :global(.admin-paginated-list-body) { border: 0; border-radius: 0; }
 .home .section :global(.admin-paginated-list-body:not(:last-child)) { border-block-end: 1px solid var(--border); }
@@ -117,23 +106,6 @@
 }
 :global(html[data-platform-theme='data-dense']) .materialSection {
   --workbench-material-body-min-height: 332px;
-}
-:global(html[data-platform-theme='cel']) .materialSection {
-  --workbench-material-body-min-height: 424px;
-}
-:global(html[data-platform-theme='cel']) .sectionSearchInput {
-  border: 2px solid var(--cel-ink);
-  height: 30px;
-  min-height: 30px;
-  font-size: 12px;
-  font-weight: 650;
-}
-:global(html[data-platform-theme='cel']) .sectionSearchClear {
-  border-radius: 0;
-  color: var(--cel-ink);
-}
-:global(html[data-platform-theme='cel']) .sectionSearchClear:hover {
-  background: var(--cel-yellow);
 }
 :global(html[data-platform-theme='data-dense']) .heading {
   min-height: 44px;
@@ -230,22 +202,6 @@
   .managedResources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-:global(html[data-platform-theme='cel']) .materials [data-slot='admin-data-table-frame'] {
-  border: 0;
-  background: transparent;
-}
-
-:global(html[data-platform-theme='cel']) .materials .section [data-slot='table-head'] {
-  background: transparent;
-  box-shadow: inset 0 -2px 0 var(--cel-ink);
-}
-
-:global(html[data-platform-theme='cel']) .materials [data-slot='table-header'] { background: transparent; }
-
-:global(html[data-platform-theme='cel']) .materials [data-slot='table-body'] [data-slot='table-row']:not(:last-child) {
-  border-bottom: 1px solid var(--cel-ink);
-}
-
 .teachingModules { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap: 17px; }
 .teachingModule {
   --art-blue: color-mix(in srgb, var(--dense-blue) 24%, var(--card));
@@ -272,11 +228,6 @@
 .teachingModule > a svg { width: 17px; height: 17px; }
 .teachingModule > a:hover { text-decoration: underline; }
 .teachingModule > a:focus-visible { outline: 2px solid var(--foreground); outline-offset: -3px; }
-:global(html[data-platform-theme='cel']) .teachingModule {
-  --art-blue: var(--cel-blue); --art-green: var(--cel-green); --art-yellow: var(--cel-yellow);
-  border: 2px solid var(--cel-ink); border-radius: 0; box-shadow: var(--cel-shadow);
-}
-:global(html[data-platform-theme='cel']) .teachingModule > a { border-top: 2px solid var(--cel-ink); }
 :global(html[data-platform-theme='data-dense']) .teachingModules { gap: 12px; }
 :global(html[data-platform-theme='data-dense']) .teachingModule header { padding: 14px 16px 0; }
 :global(html[data-platform-theme='data-dense']) .teachingModule h2 { font-size: 19px; }
@@ -341,10 +292,6 @@
 .agendaEmpty { display: flex; flex-direction: column; min-height: 100%; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--muted-foreground); font-size: var(--ui-font-row-body); }
 .agendaEmpty strong { font-weight: 550; }
 .agendaEmpty svg { width: 25px; height: 25px; }
-:global(html[data-platform-theme='cel']) .agendaPanel { border: 2px solid var(--cel-ink); border-radius: 0; }
-:global(html[data-platform-theme='cel']) .eventHeading small { border-color: color-mix(in srgb, var(--primary) 75%, var(--card)); background: color-mix(in srgb, var(--primary) 14%, var(--card)); }
-:global(html[data-platform-theme='cel']) .weekStrip button { border-radius: 0; }
-:global(html[data-platform-theme='cel']) .weekStrip button[aria-pressed='true'] { border-color: var(--cel-ink); box-shadow: inset 0 0 0 1px var(--cel-ink); }
 :global(html[data-platform-theme='data-dense']) .agendaGrid { --agenda-panel-height: 23rem; gap: 16px; }
 :global(html[data-platform-theme='data-dense']) .agendaHeading { padding-top: 12px; min-height: 44px; }
 :global(html[data-platform-theme='data-dense']) .todayEvent { padding: 12px 0; }

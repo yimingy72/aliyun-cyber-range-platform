@@ -12,7 +12,7 @@ import { allowedTheoryPermission, directoryCachePrefix, readTheoryDirectory } fr
 import { adminMinuteFormatter } from '@/lib/admin-screen';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { canAccessAdminPath, parseAdminReturnTo } from '@/lib/admin-modules';
-import { contentListPathFromView, legacyContentPath, papersPath, questionsPath } from '@/lib/teaching-content-paths';
+import { papersPath, questionsPath } from '@/lib/teaching-content-paths';
 import { cn } from '@/lib/utils';
 import {
   AdminDataTable,
@@ -328,9 +328,5 @@ export { FixedPagePagination as Paging } from '../admin-pagination';
 
 export function returnPath(value: string | null, base: string) {
   const url = parseAdminReturnTo(value);
-  if (!url) return base;
-  if (url.pathname === base) return base + url.search;
-  if (url.pathname !== legacyContentPath || (base !== papersPath && base !== questionsPath)) return base;
-  const view = url.searchParams.get('view');
-  return !view || contentListPathFromView(view) === base ? base + url.search : base;
+  return url && url.pathname === base ? base + url.search : base;
 }

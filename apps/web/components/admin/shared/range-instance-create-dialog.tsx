@@ -34,10 +34,9 @@ type Props = {
   templateError?: string | null;
   onRetryTemplates?: () => void;
   error?: string | null;
-  tencentCloud?: boolean;
 };
 
-export function RangeInstanceCreateDialog({ open, pending, onOpenChange, onConfirm, name, expiresAt, onNameChange, onExpiryChange, quantity = '1', onQuantityChange, acceptedCount = 0, canCreate = true, canReplay = false, title = '创建实例', confirmLabel = '确认创建', initialFocusRef, templateId, templateOptions, onTemplateChange, loadingTemplates, templateError, onRetryTemplates, error, tencentCloud }: Props) {
+export function RangeInstanceCreateDialog({ open, pending, onOpenChange, onConfirm, name, expiresAt, onNameChange, onExpiryChange, quantity = '1', onQuantityChange, acceptedCount = 0, canCreate = true, canReplay = false, title = '创建实例', confirmLabel = '确认创建', initialFocusRef, templateId, templateOptions, onTemplateChange, loadingTemplates, templateError, onRetryTemplates, error }: Props) {
   const formId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const [templateQuery, setTemplateQuery] = useState('');
@@ -55,7 +54,7 @@ export function RangeInstanceCreateDialog({ open, pending, onOpenChange, onConfi
       </AdminFormField> : null}
       <AdminFormField label="实例名" htmlFor={`${formId}-name`} required><Input id={`${formId}-name`} aria-label="实例名" ref={initialFocusRef ?? nameRef} disabled={pending || canReplay} value={name} onChange={(event) => onNameChange(event.target.value)} required /></AdminFormField>
       {onQuantityChange ? <AdminFormField label="创建数量" htmlFor={`${formId}-quantity`} required hint="多套将自动追加编号。"><Input className="max-w-28" id={`${formId}-quantity`} aria-label="编排实例数量" type="number" min="1" max="99" step="1" disabled={pending || canReplay} value={quantity} onChange={(event) => onQuantityChange(event.target.value)} required /></AdminFormField> : null}
-      <AdminFormField label="到期时间" htmlFor={`${formId}-expiry`} required hint={tencentCloud ? '到期时间至少在 10 分钟后。' : undefined}><DateTimePicker id={`${formId}-expiry`} aria-label="到期时间" disabled={pending || canReplay} value={expiresAt} onValueChange={onExpiryChange} required /></AdminFormField>
+      <AdminFormField label="到期时间" htmlFor={`${formId}-expiry`} required><DateTimePicker id={`${formId}-expiry`} aria-label="到期时间" disabled={pending || canReplay} value={expiresAt} onValueChange={onExpiryChange} required /></AdminFormField>
       {Number(quantity) > 1 && (pending || acceptedCount > 0) ? <AdminNotice tone="info">已受理 {acceptedCount} / {quantity} 套。</AdminNotice> : null}
       {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
     </form>

@@ -1,4 +1,4 @@
-import { createAdminHeaders, readJson } from './admin-api';
+import { apiRequest, type QueryParams } from './api-client';
 import type { CloudWorkspaceView } from './admin-types';
 import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
 
@@ -111,47 +111,48 @@ export type RoleDeletionImpact = PageResult<{ id: string; loginUsername: string 
   blockedReason?: string | null;
 };
 
-async function request<T>(base: string, token: string, path: string, init: RequestInit = {}, signal?: AbortSignal, workspaceId?: string) {
+function request<T>(
+  base: string,
+  token: string,
+  path: string,
+  opts: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; query?: QueryParams; cache?: RequestCache } = {},
+  signal?: AbortSignal,
+  workspaceId?: string,
+) {
   const scoped = path.startsWith('identity/accounts') || path.startsWith('identity/operations') || path.startsWith('authorization/assignments');
   const current = workspaceId ?? (scoped ? readCloudWorkspaceSelection() : null);
-  return readJson<T>(await fetch(`${base}/admin/${path}`, { ...init, signal, headers: createAdminHeaders(token, current) }));
-}
-function queryString(query: Record<string, string | number | undefined>) {
-  const params = new URLSearchParams();
-  Object.entries(query).forEach(([key, value]) => { if (value !== undefined && value !== '') params.set(key, String(value)); });
-  return params.toString();
+  return apiRequest<T>(base, token, `/admin/${path}`, { ...opts, workspaceId: current, signal });
 }
 function post<T>(base: string, token: string, path: string, body: unknown, signal?: AbortSignal, workspaceId?: string) {
-  return request<T>(base, token, path, { method: 'POST', body: JSON.stringify(body) }, signal, workspaceId);
+  return request<T>(base, token, path, { method: 'POST', body }, signal, workspaceId);
 }
 
 export function fetchPlatformAccounts(base: string, token: string, query: AccountQuery, signal?: AbortSignal) {
-  return request<PageResult<PlatformAccount>>(base, token, `identity/accounts?${queryString(query)}`, {}, signal, query.workspaceId);
+  return request<PageResult<PlatformAccount>>(base, token, 'identity/accounts', { query }, signal, query.workspaceId);
 }
 export function fetchPlatformLearnerClasses(base: string, token: string, workspaceId: string, signal: AbortSignal) {
   return request<{ id: string; name: string; code: string }[]>(base, token, 'identity/accounts/filters/classes', {}, signal, workspaceId);
 }
 export function fetchPlatformAccount(base: string, token: string, id: string, signal?: AbortSignal, scope?: PlatformAccountScope) {
-  return request<PlatformAccountDetail>(base, token, `identity/accounts/${encodeURIComponent(id)}${scope ? `?${queryString(scope)}` : ''}`, {}, signal);
+  return request<PlatformAccountDetail>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { query: scope }, signal);
 }
 export function deletePlatformRole(base: string, token: string, id: string, expectedRevision: number, signal?: AbortSignal,
   options?: { impactToken?: string; workspaceId?: string }) {
   const impactToken = options?.impactToken;
-  return request<{ id: string; deleted: boolean }>(base, token,
-    `authorization/roles/${encodeURIComponent(id)}?${queryString({ expectedRevision, force: impactToken ? 'true' : undefined, impactToken })}`,
-    { method: 'DELETE' }, signal, options?.workspaceId);
+  return request<{ id: string; deleted: boolean }>(base, token, `authorization/roles/${encodeURIComponent(id)}`,
+    { method: 'DELETE', query: { expectedRevision, force: impactToken ? 'true' : undefined, impactToken } }, signal, options?.workspaceId);
 }
 export function createPlatformAccount(base: string, token: string, input: { operationId: string; username: string; displayName: string; password?: string; cloudWorkspaceId?: string; roles: AccountRoleInput[] }, signal?: AbortSignal, workspaceId?: string) {
   return post<IdentityOperation>(base, token, 'identity/accounts', input, signal, workspaceId);
 }
 export function previewPlatformIdentity(base: string, token: string, subject: string, signal?: AbortSignal) {
-  return request<IdentityPreview>(base, token, `identity/accounts/adopt/preview?${queryString({ subject })}`, {}, signal);
+  return request<IdentityPreview>(base, token, 'identity/accounts/adopt/preview', { query: { subject } }, signal);
 }
 export function adoptPlatformAccount(base: string, token: string, input: { operationId: string; subject: string; cloudWorkspaceId?: string; roles: AccountRoleInput[] }, signal?: AbortSignal, workspaceId?: string) {
   return post<IdentityOperation>(base, token, 'identity/accounts/adopt', input, signal, workspaceId);
 }
 export function updatePlatformAccount(base: string, token: string, id: string, input: { username?: string; displayName: string; expectedVersion?: number; operationId: string }, signal?: AbortSignal) {
-  return request<PlatformAccountDetail>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }, signal);
+  return request<PlatformAccountDetail>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: input }, signal);
 }
 export function deletePlatformAccount(base: string, token: string, id: string, signal?: AbortSignal) {
   return request<{ id: string; deleted: boolean }>(base, token, `identity/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }, signal);
@@ -160,12 +161,9 @@ export function updatePlatformAccountAccess(base: string, token: string, id: str
   roles?: AccountRoleInput[];
   permissionOverrides?: Array<{ permission: string; effect: 'grant' | 'deny' }>;
 }, signal?: AbortSignal) {
-  return request<{
-    userId: string;
-    roles: AccountRoleInput[];
-    permissionOverrides: AccountPermissionOverride[];
-    effectivePermissions: string[];
-  }>(base, token, `authorization/accounts/${encodeURIComponent(id)}/access`, { method: 'PUT', body: JSON.stringify(input) }, signal);
+  return request<{ userId: string; roles: AccountRoleInput[]; permissionOverrides: AccountPermissionOverride[]; effectivePermissions: string[] }>(
+    base, token, `authorization/accounts/${encodeURIComponent(id)}/access`, { method: 'PUT', body: input }, signal,
+  );
 }
 export function setPlatformAccountStatus(base: string, token: string, id: string, input: { operationId: string; status: 'active' | 'disabled'; confirmExternalDisabled?: boolean }, signal?: AbortSignal) {
   return post<IdentityOperation>(base, token, `identity/accounts/${encodeURIComponent(id)}/status`, input, signal);
@@ -183,17 +181,17 @@ export function reconcileIdentityOperation(base: string, token: string, id: stri
   return post<IdentityOperation>(base, token, `identity/operations/${encodeURIComponent(id)}/reconcile`, input, signal);
 }
 export function claimIdentityCredential(base: string, token: string, id: string, signal?: AbortSignal) {
-  return request<AccountCredential>(base, token, `identity/operations/${encodeURIComponent(id)}/credential`, { method: 'POST', cache: 'no-store', body: '{}' }, signal);
+  return request<AccountCredential>(base, token, `identity/operations/${encodeURIComponent(id)}/credential`, { method: 'POST', cache: 'no-store', body: {} }, signal);
 }
 export function fetchPlatformAudit(base: string, token: string, query: { search?: string; target?: string; action?: string; from?: string; to?: string; page: number; pageSize: number }, signal?: AbortSignal) {
-  return request<PageResult<PlatformAudit>>(base, token, `identity/audit?${queryString(query)}`, {}, signal);
+  return request<PageResult<PlatformAudit>>(base, token, 'identity/audit', { query }, signal);
 }
 export function fetchPlatformRoles(base: string, token: string, signal?: AbortSignal) {
   return request<PlatformRole[]>(base, token, 'authorization/roles', {}, signal);
 }
 export type RoleQuery = { search?: string; type?: 'all' | 'preset' | 'custom'; page: number; pageSize: number };
 export function fetchPlatformRolesPage(base: string, token: string, query: RoleQuery, signal?: AbortSignal) {
-  return request<PageResult<PlatformRole>>(base, token, `authorization/roles?${queryString(query)}`, {}, signal);
+  return request<PageResult<PlatformRole>>(base, token, 'authorization/roles', { query }, signal);
 }
 export function fetchPlatformRole(base: string, token: string, id: string, signal?: AbortSignal) {
   return request<PlatformRole>(base, token, `authorization/roles/${encodeURIComponent(id)}`, {}, signal);
@@ -206,14 +204,13 @@ export function fetchPermissionCatalog(base: string, token: string, signal?: Abo
   })));
 }
 export function fetchRoleImpact(base: string, token: string, id: string, page = 1, signal?: AbortSignal) {
-  return request<PageResult<RoleImpact> & { revision: number }>(base, token, `authorization/roles/${encodeURIComponent(id)}/impact?page=${page}&pageSize=20`, {}, signal);
+  return request<PageResult<RoleImpact> & { revision: number }>(base, token, `authorization/roles/${encodeURIComponent(id)}/impact`, { query: { page, pageSize: 20 } }, signal);
 }
 export function fetchRoleDeletionImpact(base: string, token: string, id: string, page: number, signal: AbortSignal, workspaceId?: string) {
-  return request<RoleDeletionImpact>(base, token, `authorization/roles/${encodeURIComponent(id)}/deletion-impact?page=${page}&pageSize=20`,
-    { cache: 'no-store' }, signal, workspaceId);
+  return request<RoleDeletionImpact>(base, token, `authorization/roles/${encodeURIComponent(id)}/deletion-impact`, { query: { page, pageSize: 20 }, cache: 'no-store' }, signal, workspaceId);
 }
 export function savePlatformRole(base: string, token: string, id: string | null, input: { name: string; description?: string; permissions: string[]; expectedVersion?: number; operationId?: string }, signal?: AbortSignal) {
-  return request<{ id: string }>(base, token, `authorization/roles${id ? `/${encodeURIComponent(id)}` : ''}`, { method: id ? 'PATCH' : 'POST', body: JSON.stringify(input) }, signal);
+  return request<{ id: string }>(base, token, `authorization/roles${id ? `/${encodeURIComponent(id)}` : ''}`, { method: id ? 'PATCH' : 'POST', body: input }, signal);
 }
 export function grantAccountRole(base: string, token: string, userId: string, role: AccountRoleInput, signal?: AbortSignal) {
   return post<{ id: string }>(base, token, 'authorization/assignments', { userId, ...role }, signal);
@@ -239,5 +236,5 @@ export function operationState(operation: Pick<IdentityOperation, 'status'>) {
 }
 
 export function readPlatformAccountPassword(base: string, token: string, id: string, signal?: AbortSignal) {
-  return request<AccountPasswordRecord>(base, token, `identity/accounts/${encodeURIComponent(id)}/password-record`, { method: 'POST', cache: 'no-store', body: '{}' }, signal);
+  return request<AccountPasswordRecord>(base, token, `identity/accounts/${encodeURIComponent(id)}/password-record`, { method: 'POST', cache: 'no-store', body: {} }, signal);
 }

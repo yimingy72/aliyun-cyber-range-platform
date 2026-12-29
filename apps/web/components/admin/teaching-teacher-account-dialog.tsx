@@ -7,16 +7,9 @@ import { Input } from '@/components/ui/input';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { operationState, type IdentityOperation } from '@/lib/platform-accounts-api';
 import { fetchTeachingTeacherOperation, retryTeachingTeacherOperation, submitTeachingTeacherAccount, type TeachingTeacherAccount } from '@/lib/teaching-api';
-import { AccountPasswordRecord } from './account-password-record';
 import { IdentityOperationPanel } from './identity-operation-panel';
-import { IdentityOperationReconcileDialog } from './identity-operation-reconcile-dialog';
-import {
-  PasswordResetFailureState,
-  PasswordResetInputField,
-  PasswordResetPendingState,
-  PasswordResetSuccessHeader,
-  validateCustomPassword,
-} from './password-reset-controls';
+import { PasswordResetInputField, validateCustomPassword } from './password-reset-controls';
+import { PasswordResetOperationView, useOperationPolling } from './shared/password-reset-operation-view';
 import { TeachingConfigSheet } from './teaching-config-sheet';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminFormField } from './shared/admin-form-field';
@@ -41,7 +34,6 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
   const [busy, setBusy] = useState(false);
   const [frozen, setFrozen] = useState<Parameters<typeof submitTeachingTeacherAccount>[2] | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const [poll, setPoll] = useState(0);
   const request = useRef<AbortController | null>(null);
   const operationId = action.kind === 'receipt' ? action.operationId : null;
   const isPasswordReset = action.kind === 'password';
@@ -77,24 +69,17 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
   const resetState = isPasswordReset && operation ? operationState(operation) : null;
   const resetTerminal = resetState?.terminal ?? true;
 
-  useEffect(() => {
-    if (!isPasswordReset || !operation || resetTerminal || busy || operation.errorCode || reconciling) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void fetchTeachingTeacherOperation(resolveAdminApiBaseUrl(), token, operation.id, { workspaceId, signal: controller.signal })
-        .then(result => {
-          if (controller.signal.aborted) return;
-          setOperation(result);
-          options.current.onUpdate();
-          setPoll(value => value + 1);
-          if (operationState(result).tone === 'success') options.current.onNotice('密码已重置。');
-        })
-        .catch(failure => {
-          if (!controller.signal.aborted) setError(message(failure));
-        });
-    }, 1500);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [isPasswordReset, operation?.id, operation?.status, operation?.updatedAt, operation?.errorCode, resetTerminal, busy, reconciling, token, workspaceId, poll]);
+  useOperationPolling(
+    isPasswordReset && Boolean(operation) && !resetTerminal && !busy && !operation?.errorCode && !reconciling,
+    operation ? `${operation.id}:${operation.status}:${operation.updatedAt ?? ''}` : null,
+    (signal) => fetchTeachingTeacherOperation(resolveAdminApiBaseUrl(), token, operation!.id, { workspaceId, signal }),
+    (result) => {
+      setOperation(result);
+      onUpdate();
+      if (operationState(result).tone === 'success') onNotice('密码已重置。');
+    },
+    (failure) => setError(message(failure)),
+  );
 
   async function retryResetOperation() {
     if (!operation || busy || request.current || !writable || !operation.allowedActions.includes('retry')) return;
@@ -169,87 +154,27 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
       disabled={busy || !writable || invalid}>{busy ? '正在提交…' : frozen ? '重试原操作' : action.kind === 'create' ? '创建账号' : isPasswordReset ? '确认重置' : '确认'}</Button></>;
 
   if (isPasswordReset) {
-    const canReadCredential = Boolean(operation?.credentialAvailable && operation.allowedActions.includes('credential'));
-    const resetBody = operation && resetState ? (
-      resetState.tone === 'success' ? (
-        <div className="grid gap-3.5">
-          <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)} />
-          {canReadCredential ? (
-            <AccountPasswordRecord
-              key={`${operation.id}:${writable}:${workspaceId}`}
-              kind="teacher-operation"
-              workspaceId={workspaceId}
-              id={operation.id}
-              token={token}
-              automatic
-              hideHeaderClose
-            />
-          ) : (
-            <p className="text-sm text-muted-foreground">密码已重置，当前账号无密码查看权限。</p>
-          )}
-        </div>
-      ) : !resetState.terminal && !operation.errorCode ? (
-        <div className="grid gap-3">
-          {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-          <PasswordResetPendingState busy={busy} onRefresh={() => void load(operation.id)} />
-        </div>
-      ) : (
-        <>
-          <PasswordResetFailureState
-            message={error || operation.errorMessage || operation.message || '密码重置未完成，请重试。'}
-            operationId={operation.id}
-            actions={
-              <>
-                {operation.status === 'failed' ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      setOperation(null);
-                      setError(null);
-                      setFrozen(null);
-                    }}
-                  >
-                    重新输入
-                  </Button>
-                ) : null}
-                {operation.retryable && operation.allowedActions.includes('retry') ? (
-                  <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={() => void retryResetOperation()}>
-                    重试
-                  </Button>
-                ) : null}
-                {!resetState.terminal ? (
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void load(operation.id)}>
-                    刷新状态
-                  </Button>
-                ) : null}
-                {operation.allowedActions.includes('reconcile') ? (
-                  <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={() => setReconciling(true)}>
-                    核验并继续
-                  </Button>
-                ) : null}
-              </>
-            }
-          />
-          {reconciling && writable && operation.allowedActions.includes('reconcile') ? (
-            <IdentityOperationReconcileDialog
-              key={`${operation.id}:${operation.reconciliation.expectedUpdatedAt}`}
-              operation={operation}
-              token={token}
-              writable={writable}
-              onClose={() => setReconciling(false)}
-              onComplete={value => {
-                setReconciling(false);
-                setOperation(value);
-                onUpdate();
-                onNotice('核验结果已提交，请查看重置结果。');
-              }}
-            />
-          ) : null}
-        </>
-      )
+    const resetBody = operation ? (
+      <PasswordResetOperationView
+        operation={operation}
+        token={token}
+        kind="teacher-operation"
+        workspaceId={workspaceId}
+        writable={writable}
+        busy={busy}
+        error={error}
+        reconciling={reconciling}
+        onReconcilingChange={setReconciling}
+        onRestart={() => { setOperation(null); setError(null); setFrozen(null); }}
+        onRefresh={() => void load(operation.id)}
+        onRetry={() => void retryResetOperation()}
+        onReconcileComplete={(value) => {
+          setReconciling(false);
+          setOperation(value);
+          onUpdate();
+          onNotice('核验结果已提交，请查看重置结果。');
+        }}
+      />
     ) : (
       <form id="teaching-teacher-command" className="grid gap-3.5" onSubmit={event => void submit(event)}>
         <PasswordResetInputField

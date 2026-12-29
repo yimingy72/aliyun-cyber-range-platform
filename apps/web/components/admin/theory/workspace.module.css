@@ -177,8 +177,6 @@ a.rowTitle:hover {
 .paperLink:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .briefNotes { border-top: 1px solid var(--border); padding: 8px 14px; font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .taskRosterHeading { margin-block: 2px -6px; }
-:global(html[data-platform-theme='cel']) .taskSummary { border: 2px solid var(--cel-ink); border-radius: 0; }
-:global(html[data-platform-theme='cel']) .taskWindow { background: var(--cel-paper); border-block-end: 2px solid var(--cel-ink); }
 @media (max-width: 1000px) {
   .taskFacts:not(.teacherTaskFacts) { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .taskFacts:not(.teacherTaskFacts) > div:nth-child(odd) { border-inline-start: 0; }
@@ -350,8 +348,6 @@ a.rowTitle:hover {
 .hostName { display: grid; justify-items: start; align-content: start; gap: 4px; overflow-wrap: anywhere; font-size: .875rem; }
 .entryPair { display: grid; grid-template-columns: minmax(7.4rem,1.6fr) minmax(3rem,1fr); gap: 8px; font-size: .8rem; }
 .entryPair dt { color: var(--muted-foreground); font-size: .72rem; } .entryPair dd { overflow-wrap: anywhere; }
-:global(html[data-platform-theme='cel']) :is(.questionPanel, .environment) { border: 2px solid var(--cel-ink); border-radius: 0; }
-:global(html[data-platform-theme='cel']) .envTools { background: var(--cel-paper); }
 :global(html[data-platform-theme='data-dense']) .hostLine:nth-child(even) { background: var(--muted); }
 :global(html[data-platform-theme='kontur-paper']) :is(.questionPanel, .environment, .taskSummary) { border: 1px solid var(--kontur-line); border-radius: 0; }
 :global(html[data-platform-theme='kontur-paper']) :is(.taskWindow, .answerClock, .envTools) { background: var(--kontur-table-head); border-color: var(--kontur-line); }

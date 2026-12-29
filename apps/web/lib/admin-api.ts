@@ -1,67 +1,55 @@
-import { buildAdminApiUrl, formatAdminApiUrl } from './admin-api-base-url';
-import { isKeycloakAuthMode, resolveRuntimePublicOrigin } from './runtime-config';
 import type {
+  AcrImageCatalog,
+  OpenStackGlanceHardwareProperties,
+  ResourceAlert,
+  ResourceAlertStatus,
+  ResourcePatrol,
+  ResourceReclaimPreview,
+  ResourceReclaimResult,
+} from '@aliyun-cyber-range/platform-api-client';
+import {
+  AdminApiError,
+  apiRequest,
+  confirmablePost,
+  createAdminHeaders,
+  isVncProxySessionEndpoint,
+  readJson,
+  resolveAllowedVncEmbedUrl,
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginProxyApiBaseUrl,
+  resolveSameOriginVncUrl,
+  type ConfirmableOperation,
+} from './api-client';
+import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
+import { isKeycloakAuthMode } from './runtime-config';
+import type {
+  AdminProfile,
   AdminUser,
-  BillingLaunchGroup,
-  BillingSummary,
-  BillingUserSummary,
-  PaginatedResult,
-  CollectImageCatalogItemInput,
-  CloudConfigSnapshot,
-  CreateAdminUserInput,
-  ImageCatalogScopePayload,
-  InstanceTypeAvailabilitySnapshot,
-  InstanceOwnerFilter,
-  InstanceSourceFilter,
-  PlatformImageAsset,
-  PlatformContainerImage,
-  PlatformImageAssetListPayload,
-  PlatformImageTag,
-  PlatformImageTagListPayload,
   CloudAccountContext,
-  CreateImageImportInput,
-  ImageImportJob,
-  PackedImageTask,
-  ImageImportUploadSession,
-  RangeInstanceNodeActionResult,
-  RangeNodeResetPreview,
-  ProvisionJob,
-  ProvisionJobStep,
-  RangeInstanceLaunchInput,
-  RangeTemplateView,
-  RangeInstance,
-  RangeInstanceDetail,
-  ResetAdminUserPasswordInput,
-  Scenario,
-  ScenarioCreateInput,
-  ScenarioUpdateInput,
-  SingleInstanceAction,
-  SingleInstanceListPayload,
-  SingleInstanceLaunchInput,
-  SingleInstanceLaunchResult,
-  PlatformImageView,
-  UpdateAdminUserRoleInput,
-  UpdateAdminUserStatusInput,
-} from './admin-types';
-import type {
+  CloudConfigSnapshot,
   CloudWorkspaceView,
+  CollectImageCatalogItemInput,
   ContainerExecTokenResponse,
   ContainerProxySessionResponse,
   CreateImageExportInput,
+  CreateImageImportInput,
   CreateOpenStackPricingVersionInput,
-  DeleteCloudAccountResult,
-  ImageExportTask,
-  LaunchOpenStackSingleContainerInput,
   CreatePlatformPortMappingInput,
+  DeleteCloudAccountResult,
+  ImageCatalogScopePayload,
+  ImageExportTask,
+  ImageImportJob,
+  ImageImportUploadSession,
+  InstanceOwnerFilter,
+  InstanceSourceFilter,
+  InstanceTypeAvailabilitySnapshot,
+  LaunchOpenStackSingleContainerInput,
   OpenStackBackupEntry,
   OpenStackConnectionTestInput,
   OpenStackConnectionTestResult,
   OpenStackContainerImage,
   OpenStackContainerImageListResponse,
   OpenStackContainerLease,
-  OpenStackTargetAccessMode,
-  PlatformAccessEntry,
-  PlatformPortMappingResourceType,
   OpenStackDiscoverInput,
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
@@ -70,148 +58,84 @@ import type {
   OpenStackRegistryTestResult,
   OpenStackSloSegmentsStatusPayload,
   OpenStackSloSegmentUrlPayload,
+  OpenStackTargetAccessMode,
+  PackedImageTask,
+  PlatformAccessEntry,
+  PlatformContainerImage,
+  PlatformImageAsset,
+  PlatformImageAssetListPayload,
   PlatformImageOpenStackPropertiesPayload,
+  PlatformImageTag,
+  PlatformImageTagListPayload,
+  PlatformImageView,
+  PlatformPortMappingResourceType,
+  ProvisionJob,
+  ProvisionJobStep,
+  RangeInstance,
   RangeInstanceChangePreview,
+  RangeInstanceDetail,
+  RangeInstanceLaunchInput,
+  RangeInstanceNodeActionResult,
   RangeInstanceTemplateCopy,
+  RangeNodeResetPreview,
+  RangeTemplateTopologySaveInput,
+  RangeTemplateView,
   RegisterOpenStackContainerImageInput,
   SaveCloudAccountInput,
+  Scenario,
+  ScenarioCreateInput,
+  ScenarioUpdateInput,
+  SingleInstanceAction,
+  SingleInstanceLaunchInput,
+  SingleInstanceLaunchResult,
+  SingleInstanceListPayload,
   SnapshotOpenStackContainerInput,
   UpdatePlatformImageOpenStackPropertiesInput,
 } from './admin-types';
-import { readCloudWorkspaceSelection } from './cloud-workspace-selection';
-import type { AcrImageCatalog, ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview, ResourceReclaimResult } from '@aliyun-cyber-range/platform-api-client';
 
-export async function fetchResourcePatrol(apiBaseUrl: string, token: string, signal?: AbortSignal) {
-  return readJson<ResourcePatrol>(await fetch(`${apiBaseUrl}/admin/resource-alerts/patrol`, { headers: createAdminHeaders(token), signal }));
-}
-
-export type MogongImageCatalog = {
-  capturedAt: string;
-  total: number;
-  containersCollectable: boolean;
-  syncAllowed: boolean;
-  items: Array<{ id: number; name: string; type: string; imageId: string | null; active: boolean; status: string; creator: string | null; containerReferenceStatus: 'recorded' | 'needs_review' | null; cloudImageAvailable: boolean | null }>;
+export {
+  AdminApiError,
+  createAdminHeaders,
+  isVncProxySessionEndpoint,
+  readJson,
+  resolveAllowedVncEmbedUrl,
+  resolveSameOriginContainerProxyUrl,
+  resolveSameOriginProxyApiBaseUrl,
+  resolveSameOriginVncUrl,
 };
-
-export async function fetchMogongImageCatalog(apiBaseUrl: string, token: string) {
-  return readJson<MogongImageCatalog>(await fetch(`${apiBaseUrl}/admin/image-catalog/mogong`, { headers: createAdminHeaders(token) }));
-}
-
-export async function syncMogongImages(apiBaseUrl: string, token: string) {
-  return readJson<{ total: number; capturedAt: string }>(await fetch(`${apiBaseUrl}/admin/image-catalog/mogong/sync`, {
-    method: 'POST', headers: createAdminHeaders(token),
-  }));
-}
-
-export async function collectMogongImage(apiBaseUrl: string, token: string, id: number) {
-  return readJson<PlatformImageAsset | PlatformContainerImage>(await fetch(`${apiBaseUrl}/admin/image-catalog/mogong/${id}/collect`, {
-    method: 'POST', headers: createAdminHeaders(token),
-  }));
-}
-
-export async function fetchAcrImageCatalog(apiBaseUrl: string, token: string, page: number, pageSize: number, search: string) {
-  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search: search.slice(0, 253) });
-  return readJson<AcrImageCatalog>(await fetch(`${apiBaseUrl}/admin/image-catalog/acr?${query}`, { headers: createAdminHeaders(token) }));
-}
-
-export async function syncAcrImageCatalog(apiBaseUrl: string, token: string) {
-  return readJson<{ state: 'running' }>(await fetch(`${apiBaseUrl}/admin/image-catalog/acr/sync`, {
-    method: 'POST', headers: createAdminHeaders(token),
-  }));
-}
-
-export async function fetchPlatformContainerImages(apiBaseUrl: string, token: string) {
-  return readJson<{ items: PlatformContainerImage[] }>(await fetch(`${apiBaseUrl}/admin/platform-container-images`, { headers: createAdminHeaders(token) }));
-}
-
-export async function removePlatformContainerImage(apiBaseUrl: string, token: string, id: string) {
-  return readJson<{ removed: boolean; id: string }>(await fetch(`${apiBaseUrl}/admin/platform-container-images/${encodeURIComponent(id)}`, {
-    method: 'DELETE', headers: createAdminHeaders(token),
-  }));
-}
-export async function setResourcePatrolManager(apiBaseUrl: string, token: string, managerUserId: string) {
-  return readJson<ResourcePatrol>(await fetch(`${apiBaseUrl}/admin/resource-alerts/patrol`,
-    { method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify({ managerUserId }) }));
-}
-export async function fetchResourceAlerts(apiBaseUrl: string, token: string, status?: ResourceAlertStatus, signal?: AbortSignal) {
-  return readJson<ResourceAlert[]>(await fetch(`${apiBaseUrl}/admin/resource-alerts${status ? `?status=${encodeURIComponent(status)}` : ''}`, { headers: createAdminHeaders(token), signal }));
-}
-export async function previewResourceReclaim(apiBaseUrl: string, token: string, id: string) {
-  return readJson<ResourceReclaimPreview>(await fetch(`${apiBaseUrl}/admin/resource-alerts/${encodeURIComponent(id)}/preview`, { headers: createAdminHeaders(token) }));
-}
-export async function reclaimResourceAlert(apiBaseUrl: string, token: string, preview: ResourceReclaimPreview,
-  workspaceId: string, operation: { idempotencyKey: string; confirmationId?: string }) {
-  const response = await readJson<ResourceReclaimResult | { result: ResourceReclaimResult }>(await fetch(`${apiBaseUrl}/admin/resource-alerts/${encodeURIComponent(preview.alertId)}/reclaim`, {
-    method: 'POST', headers: { ...createAdminHeaders(token, workspaceId), 'x-idempotency-key': operation.idempotencyKey,
-      ...(operation.confirmationId ? { 'x-confirmation-id': operation.confirmationId } : {}) },
-    body: JSON.stringify({ planDigest: preview.planDigest }),
-  }));
-  return 'result' in response ? response.result : response;
-}
-
 export type { AdminProfile, AdminSessionPayload } from './admin-types';
-export async function fetchAuthenticatedAdminProfile(apiBaseUrl: string, token: string) {
-  return readJson<import('./admin-types').AdminProfile>(await fetch(`${apiBaseUrl}/admin/session`, { headers: createAdminHeaders(token, null) }));
-}
 
-export class AdminApiError extends Error {
-  constructor(
-    readonly status: number,
-    message = `Admin API request failed with status ${status}`,
-    readonly details?: unknown,
-  ) {
-    super(message);
-    this.name = 'AdminApiError';
-  }
-}
+const enc = encodeURIComponent;
 
-export function packedImageTaskIdFromError(error: unknown): string | null {
-  const details = error instanceof AdminApiError ? error.details : null;
-  if (!details || typeof details !== 'object') return null;
-  const id = (details as Record<string, unknown>).packedImageArtifactId;
-  return typeof id === 'string' && id.trim() ? id : null;
-}
+// --- Session & Cloud Workspaces ---
+export const fetchAuthenticatedAdminProfile = (base: string, token: string) =>
+  apiRequest<AdminProfile>(base, token, '/admin/session', { workspaceId: null });
 
-export function isPackedImageSubmissionUnconfirmed(error: unknown) {
-  if (!(error instanceof AdminApiError)) return true;
-  const details = error.details;
-  return Boolean(packedImageTaskIdFromError(error)) && !(details && typeof details === 'object' && (details as Record<string, unknown>).submissionRejected === true);
-}
+export const fetchCloudWorkspaces = (base: string, token: string, signal?: AbortSignal) =>
+  apiRequest<CloudWorkspaceView[]>(base, token, '/admin/cloud-workspaces', { workspaceId: null, signal });
 
-export function createAdminHeaders(token: string, workspaceId: string | null = readCloudWorkspaceSelection()) {
-  return {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-    ...(workspaceId ? { 'x-cloud-workspace-id': workspaceId } : {}),
-  };
-}
+export const fetchCurrentCloudWorkspace = (base: string, token: string, cloudWorkspaceId: string | null = null) =>
+  apiRequest<CloudWorkspaceView | null>(base, token, '/admin/cloud-workspaces/current', { workspaceId: cloudWorkspaceId });
 
-export async function fetchPackedImageTasks(apiBaseUrl: string, token: string, sourceRangeInstanceId?: string) {
-  const query = sourceRangeInstanceId ? `?sourceRangeInstanceId=${encodeURIComponent(sourceRangeInstanceId)}` : '';
-  return readJson<PackedImageTask[]>(await fetch(`${apiBaseUrl}/admin/packed-images${query}`, { headers: createAdminHeaders(token) }));
-}
+export const switchCloudWorkspace = (base: string, token: string, workspaceId: string) =>
+  apiRequest<CloudWorkspaceView>(base, token, `/admin/cloud-workspaces/${enc(workspaceId)}/switch`, { method: 'POST', body: {} });
 
-export async function verifyPackedImageTask(apiBaseUrl: string, token: string, taskId: string) {
-  return readJson<PackedImageTask>(await fetch(`${apiBaseUrl}/admin/packed-images/${encodeURIComponent(taskId)}/verify`, {
-    method: 'POST', headers: createAdminHeaders(token), body: '{}',
-  }));
-}
+export const deleteCloudAccount = (base: string, token: string, workspaceId: string) =>
+  apiRequest<DeleteCloudAccountResult>(base, token, `/admin/cloud-workspaces/${enc(workspaceId)}`, { method: 'DELETE' });
 
-export async function fetchCloudWorkspaces(apiBaseUrl: string, token: string, signal?: AbortSignal) {
-  return readJson<CloudWorkspaceView[]>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces`, { signal, headers: createAdminHeaders(token, null) }));
-}
+export const saveCloudAccount = (base: string, token: string, input: SaveCloudAccountInput) =>
+  apiRequest<CloudAccountContext>(base, token, '/admin/cloud-contexts', { method: 'POST', body: input });
 
-export async function fetchCurrentCloudWorkspace(apiBaseUrl: string, token: string, cloudWorkspaceId: string | null = null) {
-  return readJson<CloudWorkspaceView | null>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces/current`, { headers: createAdminHeaders(token, cloudWorkspaceId) }));
-}
+export const fetchCloudAccountContexts = (base: string, token: string, includeInactive = false) =>
+  apiRequest<CloudAccountContext[]>(base, token, '/admin/cloud-contexts', { query: includeInactive ? { includeInactive: 'true' } : undefined });
 
-export async function switchCloudWorkspace(apiBaseUrl: string, token: string, workspaceId: string) {
-  return readJson<CloudWorkspaceView>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces/${encodeURIComponent(workspaceId)}/switch`, { method: 'POST', headers: createAdminHeaders(token), body: '{}' }));
-}
+export const saveCloudConfig = (base: string, token: string, payload: Partial<CloudConfigSnapshot>, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<CloudConfigSnapshot>(base, token, '/admin/system-config', { method: 'PATCH', workspaceId, body: payload });
 
-export async function saveCloudAccount(apiBaseUrl: string, token: string, input: SaveCloudAccountInput) {
-  return readJson<CloudAccountContext>(await fetch(`${apiBaseUrl}/admin/cloud-contexts`, { method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify(input) }));
-}
+export const fetchInstanceTypeAvailability = (base: string, token: string, cpu: number, memory: number, platformImageAssetId?: string) =>
+  apiRequest<InstanceTypeAvailabilitySnapshot>(base, token, '/admin/system-config/instance-type-availability', {
+    query: { cpu, memory, platformImageAssetId },
+  });
 
 export type PlatformBackupLocation = { bucket: string; regionId: string };
 export type PlatformBackupStatus = {
@@ -225,1525 +149,447 @@ export type PlatformBackupStatus = {
   backups?: OpenStackBackupEntry[];
 };
 
-export async function platformBackup(apiBaseUrl: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover' | 'bind', location?: PlatformBackupLocation) {
-  const path = `/admin/cloud-contexts/${encodeURIComponent(workspaceId)}/backup`;
-  return readJson<PlatformBackupStatus>(await fetch(`${apiBaseUrl}${path}${action === 'status' ? '' : '/' + action}`, {
-    method: action === 'status' ? 'GET' : 'POST', headers: createAdminHeaders(token, workspaceId), cache: 'no-store',
-    ...(action === 'bind' && { body: JSON.stringify(location) }),
-  }));
-}
+export const platformBackup = (base: string, token: string, workspaceId: string, action: 'status' | 'backup' | 'discover' | 'bind', location?: PlatformBackupLocation) =>
+  apiRequest<PlatformBackupStatus>(base, token, `/admin/cloud-contexts/${enc(workspaceId)}/backup${action === 'status' ? '' : `/${action}`}`, {
+    method: action === 'status' ? 'GET' : 'POST',
+    workspaceId,
+    cache: 'no-store',
+    ...(action === 'bind' ? { body: location } : {}),
+  });
 
-export async function deleteCloudAccount(apiBaseUrl: string, token: string, workspaceId: string) {
-  return readJson<DeleteCloudAccountResult>(await fetch(`${apiBaseUrl}/admin/cloud-workspaces/${encodeURIComponent(workspaceId)}`, {
-    method: 'DELETE', headers: createAdminHeaders(token),
-  }));
-}
+// --- Resource Alerts ---
+export const fetchResourcePatrol = (base: string, token: string, signal?: AbortSignal) =>
+  apiRequest<ResourcePatrol>(base, token, '/admin/resource-alerts/patrol', { signal });
 
-export async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    let details: unknown;
+export const setResourcePatrolManager = (base: string, token: string, managerUserId: string) =>
+  apiRequest<ResourcePatrol>(base, token, '/admin/resource-alerts/patrol', { method: 'POST', body: { managerUserId } });
 
-    try {
-      details = await response.json();
-    } catch {
-      details = null;
-    }
+export const fetchResourceAlerts = (base: string, token: string, status?: ResourceAlertStatus, signal?: AbortSignal) =>
+  apiRequest<ResourceAlert[]>(base, token, '/admin/resource-alerts', { query: { status }, signal });
 
-    const message =
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message?: unknown }).message === 'string'
-        ? (details as { message: string }).message
-        : `Admin API request failed with status ${response.status}`;
+export const previewResourceReclaim = (base: string, token: string, id: string) =>
+  apiRequest<ResourceReclaimPreview>(base, token, `/admin/resource-alerts/${enc(id)}/preview`);
 
-    throw new AdminApiError(response.status, message, details);
-  }
-
-  return (await response.json()) as T;
-}
-
-async function readText(response: Response): Promise<string> {
-  if (!response.ok) {
-    let details: unknown;
-
-    try {
-      details = await response.json();
-    } catch {
-      details = null;
-    }
-
-    const message =
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message?: unknown }).message === 'string'
-        ? (details as { message: string }).message
-        : `Admin API request failed with status ${response.status}`;
-
-    throw new AdminApiError(response.status, message, details);
-  }
-
-  return response.text();
-}
-
-export async function fetchRangeTemplates(
-  apiBaseUrl: string,
-  token: string,
-  view: RangeTemplateView,
-  options?: { creator?: 'me'; templateId?: string },
+export async function reclaimResourceAlert(
+  base: string, token: string, preview: ResourceReclaimPreview, workspaceId: string, operation: ConfirmableOperation,
 ) {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/scenarios');
-  url.searchParams.set('view', view);
-  if (options?.creator) url.searchParams.set('creator', options.creator);
-  if (options?.templateId) url.searchParams.set('templateId', options.templateId);
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<Scenario[]>(response);
+  const response = await apiRequest<ResourceReclaimResult | { result: ResourceReclaimResult }>(
+    base, token, `/admin/resource-alerts/${enc(preview.alertId)}/reclaim`,
+    {
+      method: 'POST', workspaceId, body: { planDigest: preview.planDigest },
+      headers: { 'x-idempotency-key': operation.idempotencyKey, 'x-confirmation-id': operation.confirmationId },
+    },
+  );
+  return 'result' in response ? response.result : response;
 }
 
-export async function fetchRangeTemplateById(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<Scenario>(response);
+// --- Packed Images & ACR ---
+export function packedImageTaskIdFromError(error: unknown): string | null {
+  const details = error instanceof AdminApiError ? error.details : null;
+  if (!details || typeof details !== 'object') return null;
+  const id = (details as Record<string, unknown>).packedImageArtifactId;
+  return typeof id === 'string' && id.trim() ? id : null;
 }
 
+export function isPackedImageSubmissionUnconfirmed(error: unknown) {
+  if (!(error instanceof AdminApiError)) return true;
+  const details = error.details;
+  return Boolean(packedImageTaskIdFromError(error)) && !(details && typeof details === 'object' && (details as Record<string, unknown>).submissionRejected === true);
+}
+
+export const fetchPackedImageTasks = (base: string, token: string, sourceRangeInstanceId?: string) =>
+  apiRequest<PackedImageTask[]>(base, token, '/admin/packed-images', { query: { sourceRangeInstanceId } });
+
+export const verifyPackedImageTask = (base: string, token: string, taskId: string) =>
+  apiRequest<PackedImageTask>(base, token, `/admin/packed-images/${enc(taskId)}/verify`, { method: 'POST', body: {} });
+
+export const fetchAcrImageCatalog = (base: string, token: string, page: number, pageSize: number, search: string) =>
+  apiRequest<AcrImageCatalog>(base, token, '/admin/image-catalog/acr', { query: { page, pageSize, search: search.slice(0, 253) } });
+
+export const syncAcrImageCatalog = (base: string, token: string) =>
+  apiRequest<{ state: 'running' }>(base, token, '/admin/image-catalog/acr/sync', { method: 'POST' });
+
+export const fetchPlatformContainerImages = (base: string, token: string) =>
+  apiRequest<{ items: PlatformContainerImage[] }>(base, token, '/admin/platform-container-images');
+
+export const removePlatformContainerImage = (base: string, token: string, id: string) =>
+  apiRequest<{ removed: boolean; id: string }>(base, token, `/admin/platform-container-images/${enc(id)}`, { method: 'DELETE' });
+
+// --- Scenarios / Range Templates ---
+export const fetchRangeTemplates = (base: string, token: string, view: RangeTemplateView, options?: { creator?: 'me'; templateId?: string }) =>
+  apiRequest<Scenario[]>(base, token, '/admin/scenarios', { query: { view, creator: options?.creator, templateId: options?.templateId } });
+
+export const fetchRangeTemplateById = (base: string, token: string, id: string) =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}`);
+
+export const createRangeTemplate = (base: string, token: string, payload: ScenarioCreateInput) =>
+  apiRequest<Scenario>(base, token, '/admin/scenarios', { method: 'POST', body: payload });
+
+export const cloneRangeTemplate = (base: string, token: string, id: string, view?: 'platform') =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}/clone`, { method: 'POST', query: { view } });
+
+export const updateRangeTemplate = (base: string, token: string, id: string, payload: ScenarioUpdateInput) =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}`, { method: 'PATCH', body: payload });
+
+export const shareRangeTemplate = (base: string, token: string, id: string, payload: { expectedRevision: number }) =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}/share`, { method: 'POST', body: payload });
+
+export const unshareRangeTemplate = (base: string, token: string, id: string, payload: { expectedRevision: number }) =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}/unshare`, { method: 'POST', body: payload });
+
+export const validateAndSaveRangeTemplate = (base: string, token: string, id: string, payload: RangeTemplateTopologySaveInput) =>
+  apiRequest<Scenario>(base, token, `/admin/scenarios/${id}/validate-and-save`, { method: 'POST', body: payload });
+
+export const deleteRangeTemplate = (base: string, token: string, id: string) =>
+  apiRequest<void>(base, token, `/admin/scenarios/${id}`, { method: 'DELETE', responseType: 'void' });
+
+// --- Range & Single Instances ---
 type InstanceListOptions = { view?: 'active' | 'history'; owner?: InstanceOwnerFilter; source?: InstanceSourceFilter; creator?: 'me'; instanceId?: string; historyJobs?: boolean };
 
-async function fetchInstanceDirectory<T>(apiBaseUrl: string, token: string, collection: 'ranges' | 'instances', options?: InstanceListOptions) {
-  const url = buildAdminApiUrl(apiBaseUrl, `/admin/${collection}`);
-  if (options?.view) url.searchParams.set('view', options.view);
-  if (options?.historyJobs) url.searchParams.set('historyJobs', 'true');
-  if (options?.owner) url.searchParams.set('owner', options.owner);
-  if (options?.source && options.source !== 'all') url.searchParams.set('source', options.source);
-  if (options?.creator) url.searchParams.set('creator', options.creator);
-  if (options?.instanceId) url.searchParams.set('instanceId', options.instanceId);
-  return readJson<T>(await fetch(formatAdminApiUrl(apiBaseUrl, url), { headers: createAdminHeaders(token) }));
-}
-
-export function fetchRangeInstances(apiBaseUrl: string, token: string, options?: InstanceListOptions) {
-  return fetchInstanceDirectory<RangeInstance[]>(apiBaseUrl, token, 'ranges', options);
-}
-
-export async function fetchRangeInstanceDetail(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${id}`, {
-    headers: createAdminHeaders(token),
+const fetchInstanceDirectory = <T,>(base: string, token: string, collection: 'ranges' | 'instances', options?: InstanceListOptions) =>
+  apiRequest<T>(base, token, `/admin/${collection}`, {
+    query: {
+      view: options?.view,
+      historyJobs: options?.historyJobs ? 'true' : undefined,
+      owner: options?.owner,
+      source: options?.source && options.source !== 'all' ? options.source : undefined,
+      creator: options?.creator,
+      instanceId: options?.instanceId,
+    },
   });
 
-  return readJson<RangeInstanceDetail>(response);
+export const fetchRangeInstances = (base: string, token: string, options?: InstanceListOptions) =>
+  fetchInstanceDirectory<RangeInstance[]>(base, token, 'ranges', options);
+
+export const fetchRangeInstanceDetail = (base: string, token: string, id: string) =>
+  apiRequest<RangeInstanceDetail>(base, token, `/admin/ranges/${id}`);
+
+export const fetchSingleInstances = (base: string, token: string, options?: InstanceListOptions) =>
+  fetchInstanceDirectory<RangeInstance[] | SingleInstanceListPayload>(base, token, 'instances', options);
+
+export const fetchProvisionJobs = (base: string, token: string, options?: { instanceMode?: 'single' | 'range' }) =>
+  apiRequest<ProvisionJob[]>(base, token, '/admin/provision-jobs', { query: { instanceMode: options?.instanceMode } });
+
+export async function fetchProvisionJobDetail(base: string, token: string, id: string) {
+  const [job, steps] = await Promise.all([
+    apiRequest<ProvisionJob>(base, token, `/admin/provision-jobs/${id}`),
+    apiRequest<ProvisionJobStep[]>(base, token, `/admin/provision-jobs/${id}/steps`),
+  ]);
+  return { job, steps };
 }
 
-export function fetchSingleInstances(apiBaseUrl: string, token: string, options?: InstanceListOptions) {
-  return fetchInstanceDirectory<RangeInstance[] | SingleInstanceListPayload>(apiBaseUrl, token, 'instances', options);
-}
-
-export async function fetchProvisionJobs(
-  apiBaseUrl: string,
-  token: string,
-  options?: { instanceMode?: 'single' | 'range' },
-) {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/provision-jobs');
-
-  if (options?.instanceMode) {
-    url.searchParams.set('instanceMode', options.instanceMode);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
+export const launchSingleInstances = (base: string, token: string, payload: SingleInstanceLaunchInput, idempotencyKey: string) =>
+  apiRequest<SingleInstanceLaunchResult>(base, token, '/admin/instances/launch', {
+    method: 'POST', body: payload, headers: { 'x-idempotency-key': idempotencyKey },
   });
 
-  return readJson<ProvisionJob[]>(response);
-}
+export const triggerSingleInstanceAction = (base: string, token: string, id: string, action: SingleInstanceAction, payload: Record<string, unknown>) =>
+  apiRequest<Record<string, unknown>>(
+    base, token,
+    action === 'destroy' || action === 'retry' ? `/admin/instances/${id}/${action}` : `/admin/instances/${id}/actions/${action}`,
+    {
+      method: 'POST',
+      body: payload,
+      sameOriginProxy: action === 'open-vnc',
+      credentials: action === 'open-vnc' ? 'include' : undefined,
+    },
+  );
 
-export async function launchSingleInstances(
-  apiBaseUrl: string,
-  token: string,
-  payload: SingleInstanceLaunchInput,
-  idempotencyKey: string,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/instances/launch`, {
-    method: 'POST',
-    headers: { ...createAdminHeaders(token), 'x-idempotency-key': idempotencyKey },
-    body: JSON.stringify(payload),
+export const destroySingleInstanceBatch = (base: string, token: string, id: string) =>
+  apiRequest<{ batchId: string; jobCount: number }>(base, token, `/admin/instances/batches/${id}/destroy-all`, { method: 'POST' });
+
+export const saveRangeInstanceDraft = (
+  base: string, token: string, id: string,
+  payload: { draftTopologyGraph: Record<string, unknown>; draftTopologySpec: Record<string, unknown>; draftScenarioTemplateSpec: Record<string, unknown>; draftCompiledProvisionSpec: Record<string, unknown>; expectedDraftRevision: number },
+) => apiRequest<RangeInstanceDetail>(base, token, `/admin/ranges/${id}/draft`, { method: 'PATCH', body: payload });
+
+export const applyRangeInstanceDraft = (base: string, token: string, id: string, expectedDraftRevision: number, previewToken: string) =>
+  apiRequest<ProvisionJob>(base, token, `/admin/ranges/${enc(id)}/apply`, { method: 'POST', body: { expectedDraftRevision, previewToken } });
+
+export const previewRangeInstanceDraft = (base: string, token: string, id: string, expectedDraftRevision: number) =>
+  apiRequest<RangeInstanceChangePreview>(base, token, `/admin/ranges/${enc(id)}/preview`, { method: 'POST', body: { expectedDraftRevision } });
+
+export const saveRangeInstanceAsTemplate = (base: string, token: string, id: string, input: { name: string; description?: string; expectedDraftRevision: number }, idempotencyKey: string) =>
+  apiRequest<RangeInstanceTemplateCopy>(base, token, `/admin/ranges/${enc(id)}/templates`, {
+    method: 'POST', body: input, headers: { 'x-idempotency-key': idempotencyKey },
   });
 
-  return readJson<SingleInstanceLaunchResult>(response);
-}
-
-export async function triggerSingleInstanceAction(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  action: SingleInstanceAction,
-  payload: Record<string, unknown>,
-) {
-  const effectiveApiBaseUrl =
-    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
-  const endpoint =
-    action === 'destroy' || action === 'retry'
-      ? `${effectiveApiBaseUrl}/admin/instances/${id}/${action}`
-      : `${effectiveApiBaseUrl}/admin/instances/${id}/actions/${action}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<Record<string, unknown>>(response);
-}
-
-export async function destroySingleInstanceBatch(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/instances/batches/${id}/destroy-all`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<{ batchId: string; jobCount: number }>(response);
-}
-
-export async function saveRangeInstanceDraft(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: {
-    draftTopologyGraph: Record<string, unknown>;
-    draftTopologySpec: Record<string, unknown>;
-    draftScenarioTemplateSpec: Record<string, unknown>;
-    draftCompiledProvisionSpec: Record<string, unknown>;
-    expectedDraftRevision: number;
-  },
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${id}/draft`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<RangeInstanceDetail>(response);
-}
-
-export async function applyRangeInstanceDraft(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  expectedDraftRevision: number,
-  previewToken: string,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/apply`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify({ expectedDraftRevision, previewToken }),
-  });
-
-  return readJson<ProvisionJob>(response);
-}
-
-export async function previewRangeInstanceDraft(apiBaseUrl: string, token: string, id: string, expectedDraftRevision: number) {
-  return readJson<RangeInstanceChangePreview>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/preview`, {
-    method: 'POST', headers: createAdminHeaders(token), body: JSON.stringify({ expectedDraftRevision }),
-  }));
-}
-
-export async function saveRangeInstanceAsTemplate(apiBaseUrl: string, token: string, id: string,
-  input: { name: string; description?: string; expectedDraftRevision: number }, idempotencyKey: string) {
-  return readJson<RangeInstanceTemplateCopy>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/templates`, {
-    method: 'POST', headers: { ...createAdminHeaders(token), 'x-idempotency-key': idempotencyKey }, body: JSON.stringify(input),
-  }));
-}
-
-export async function runRangeInstanceNodeAction(
-  apiBaseUrl: string,
-  token: string,
-  rangeInstanceId: string,
-  nodeId: string,
+export const runRangeInstanceNodeAction = (
+  base: string, token: string, rangeInstanceId: string, nodeId: string,
   action: 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns',
   payload: Record<string, string>,
-) {
-  const effectiveApiBaseUrl =
-    action === 'open-vnc' ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
-  const response = await fetch(`${effectiveApiBaseUrl}/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`, {
+) => apiRequest<RangeInstanceNodeActionResult>(
+  base, token, `/admin/ranges/${enc(rangeInstanceId)}/nodes/${enc(nodeId)}/actions/${action}`,
+  {
     method: 'POST',
-    headers: createAdminHeaders(token),
-    ...(action === 'open-vnc' ? { credentials: 'include' as const } : {}),
-    body: JSON.stringify(payload),
-    ...(action === 'verify-dns' ? { signal: AbortSignal.timeout(180_000) } : {}),
+    body: payload,
+    sameOriginProxy: action === 'open-vnc',
+    credentials: action === 'open-vnc' ? 'include' : undefined,
+    signal: action === 'verify-dns' ? AbortSignal.timeout(180_000) : undefined,
+  },
+);
+
+export const previewRangeInstanceNodeReset = (base: string, token: string, rangeId: string, nodeId: string, workspaceId: string) =>
+  apiRequest<RangeNodeResetPreview>(base, token, `/admin/ranges/${enc(rangeId)}/nodes/${enc(nodeId)}/reset-preview`, { workspaceId });
+
+export type RangeNodeResetOperation = ConfirmableOperation;
+
+export async function resetRangeInstanceNode(
+  base: string, token: string, preview: RangeNodeResetPreview, confirmedNodeName: string, workspaceId: string, operation: RangeNodeResetOperation,
+) {
+  if (confirmedNodeName !== preview.nodeName || !workspaceId || !operation.idempotencyKey) {
+    throw new Error('请核对当前配置并输入完整节点名称。');
+  }
+  const path = `/admin/ranges/${enc(preview.rangeInstanceId)}/nodes/${enc(preview.nodeId)}/actions/reset`;
+  const send = () => apiRequest<RangeInstanceNodeActionResult>(base, token, path, {
+    method: 'POST', workspaceId, body: { planDigest: preview.planDigest, confirmedNodeName },
+    headers: { 'x-idempotency-key': operation.idempotencyKey, 'x-confirmation-id': operation.confirmationId },
   });
-
-  return readJson<RangeInstanceNodeActionResult>(response);
-}
-
-export async function previewRangeInstanceNodeReset(apiBaseUrl:string,token:string,rangeId:string,nodeId:string,workspaceId:string) {
-  return readJson<RangeNodeResetPreview>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(rangeId)}/nodes/${encodeURIComponent(nodeId)}/reset-preview`,
-    {headers:createAdminHeaders(token,workspaceId)}));
-}
-
-export type RangeNodeResetOperation = {idempotencyKey:string;confirmationId?:string};
-// Called only after the user types the node name in the destructive confirmation dialog.
-// Retries reuse this same operation object, including after an uncertain network result.
-export async function resetRangeInstanceNode(apiBaseUrl:string,token:string,preview:RangeNodeResetPreview,
-  confirmedNodeName:string,workspaceId:string,operation:RangeNodeResetOperation) {
-  if(confirmedNodeName!==preview.nodeName||!workspaceId||!operation.idempotencyKey) throw new Error('请核对当前配置并输入完整节点名称。');
-  const url=`${apiBaseUrl}/admin/ranges/${encodeURIComponent(preview.rangeInstanceId)}/nodes/${encodeURIComponent(preview.nodeId)}/actions/reset`;
-  const body=JSON.stringify({planDigest:preview.planDigest,confirmedNodeName});
-  const send=()=>fetch(url,{method:'POST',headers:{...createAdminHeaders(token,workspaceId),'x-idempotency-key':operation.idempotencyKey,
-    ...(operation.confirmationId?{'x-confirmation-id':operation.confirmationId}:{})},body}).then(readJson<RangeInstanceNodeActionResult>);
-  try {return await send();} catch(error) {
-    if(!(error instanceof AdminApiError)||error.status!==409||operation.confirmationId) throw error;
-    const challenge=error.details as {code?:string;confirmationId?:string;idempotencyKey?:string;summary?:Record<string,unknown>}|undefined;
-    if(challenge?.code!=='CONFIRMATION_REQUIRED') throw error;
-    if(typeof challenge.confirmationId!=='string'||!challenge.confirmationId||challenge.idempotencyKey!==operation.idempotencyKey
-      ||!challenge.summary||challenge.summary.planDigest!==preview.planDigest||challenge.summary.nodeId!==preview.nodeId
-      ||challenge.summary.rangeInstanceId!==preview.rangeInstanceId||challenge.summary.instanceId!==preview.instanceId
-      ||challenge.summary.systemDiskId!==preview.systemDiskId||challenge.summary.nodeName!==confirmedNodeName
-      ||challenge.summary.systemDiskDataWillBeLost!==true||challenge.summary.dataDisksReset!==false)
+  try {
+    return await send();
+  } catch (error) {
+    if (!(error instanceof AdminApiError) || error.status !== 409 || operation.confirmationId) throw error;
+    const challenge = error.details as { code?: string; confirmationId?: string; idempotencyKey?: string; summary?: Record<string, unknown> } | undefined;
+    if (challenge?.code !== 'CONFIRMATION_REQUIRED') throw error;
+    if (
+      typeof challenge.confirmationId !== 'string' || !challenge.confirmationId || challenge.idempotencyKey !== operation.idempotencyKey
+      || !challenge.summary || challenge.summary.planDigest !== preview.planDigest || challenge.summary.nodeId !== preview.nodeId
+      || challenge.summary.rangeInstanceId !== preview.rangeInstanceId || challenge.summary.instanceId !== preview.instanceId
+      || challenge.summary.systemDiskId !== preview.systemDiskId || challenge.summary.nodeName !== confirmedNodeName
+      || challenge.summary.systemDiskDataWillBeLost !== true || challenge.summary.dataDisksReset !== false
+    ) {
       throw new Error('服务端确认目标与当前预览不符，未提交重置。请重新打开核验。');
-    operation.confirmationId=challenge.confirmationId;
+    }
+    operation.confirmationId = challenge.confirmationId;
     return send();
   }
 }
 
-export async function launchRangeInstance(
-  apiBaseUrl: string,
-  token: string,
-  payload: RangeInstanceLaunchInput,
-  idempotencyKey: string,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/launch`, {
-    method: 'POST',
-    headers: { ...createAdminHeaders(token), 'x-idempotency-key': idempotencyKey },
-    body: JSON.stringify(payload),
+export const launchRangeInstance = (base: string, token: string, payload: RangeInstanceLaunchInput, idempotencyKey: string) =>
+  apiRequest<RangeInstance>(base, token, '/admin/ranges/launch', {
+    method: 'POST', body: payload, headers: { 'x-idempotency-key': idempotencyKey },
   });
 
-  return readJson<RangeInstance>(response);
-}
+export const fetchRangeInstanceAccess = (base: string, token: string, id: string) =>
+  apiRequest<Pick<RangeInstance, 'id' | 'runtimeCredentials' | 'accessEntry'>>(base, token, `/admin/ranges/${enc(id)}/access`);
 
-export async function fetchRangeInstanceAccess(apiBaseUrl: string, token: string, id: string) {
-  return readJson<Pick<RangeInstance, 'id' | 'runtimeCredentials' | 'accessEntry'>>(await fetch(
-    `${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/access`, { headers: createAdminHeaders(token) },
-  ));
-}
-
-export async function fetchProvisionJobDetail(apiBaseUrl: string, token: string, id: string) {
-  const headers = createAdminHeaders(token);
-  const [jobResponse, stepsResponse] = await Promise.all([
-    fetch(`${apiBaseUrl}/admin/provision-jobs/${id}`, { headers }),
-    fetch(`${apiBaseUrl}/admin/provision-jobs/${id}/steps`, { headers }),
-  ]);
-
-  return {
-    job: await readJson<ProvisionJob>(jobResponse),
-    steps: await readJson<ProvisionJobStep[]>(stepsResponse),
-  };
-}
-
-export async function triggerRangeAction(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  action: 'create' | 'destroy' | 'retry',
-  idempotencyKey?: string,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/ranges/${id}/${action}`, {
-    method: 'POST',
-    headers: { ...createAdminHeaders(token), ...(idempotencyKey ? { 'x-idempotency-key': idempotencyKey } : {}) },
+export const triggerRangeAction = (base: string, token: string, id: string, action: 'create' | 'destroy' | 'retry', idempotencyKey?: string) =>
+  apiRequest<ProvisionJob>(base, token, `/admin/ranges/${id}/${action}`, {
+    method: 'POST', headers: { 'x-idempotency-key': idempotencyKey },
   });
-
-  return readJson<ProvisionJob>(response);
-}
 
 export type RangeRecoveryStatus = { state: 'unconfirmed' } | { state: 'accepted'; jobId: string } | { state: 'rejected'; errorCode: string | null };
 
-export async function fetchRangeRecoveryStatus(apiBaseUrl: string, token: string, id: string, trigger: 'retry' | 'destroy', key: string) {
-  return readJson<RangeRecoveryStatus>(await fetch(`${apiBaseUrl}/admin/ranges/${encodeURIComponent(id)}/recovery/${trigger}`, {
-    headers: { ...createAdminHeaders(token), 'x-idempotency-key': key },
-  }));
-}
+export const fetchRangeRecoveryStatus = (base: string, token: string, id: string, trigger: 'retry' | 'destroy', key: string) =>
+  apiRequest<RangeRecoveryStatus>(base, token, `/admin/ranges/${enc(id)}/recovery/${trigger}`, { headers: { 'x-idempotency-key': key } });
 
-export async function fetchBillingSummary(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-): Promise<BillingSummary> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/summary');
+// --- Billing Exports & Workspace Members ---
+export const exportPlatformBillingCsv = (base: string, token: string, options?: { startAt?: string; endAt?: string }, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<string>(base, token, '/admin/billing/export/platform.csv', { query: options, workspaceId, responseType: 'text' });
 
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
+export const exportBillingUsersCsv = (base: string, token: string, options?: { startAt?: string; endAt?: string }, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<string>(base, token, '/admin/billing/export/users.csv', { query: options, workspaceId, responseType: 'text' });
 
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
+export const exportBillingUserItemsCsv = (base: string, token: string, userId: string, options?: { startAt?: string; endAt?: string }, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<string>(base, token, `/admin/billing/export/users/${userId}.csv`, { query: options, workspaceId, responseType: 'text' });
 
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<BillingSummary>(response);
-}
-
-export async function fetchBillingUsers(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
-): Promise<PaginatedResult<BillingUserSummary>> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/users');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  if (options?.page) {
-    url.searchParams.set('page', String(options.page));
-  }
-
-  if (options?.pageSize) {
-    url.searchParams.set('pageSize', String(options.pageSize));
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PaginatedResult<BillingUserSummary>>(response);
-}
-
-export async function fetchBillingUserGroups(
-  apiBaseUrl: string,
-  token: string,
-  options?: { userId?: string; startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
-): Promise<PaginatedResult<BillingLaunchGroup>> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/user-groups');
-
-  if (options?.userId) {
-    url.searchParams.set('userId', options.userId);
-  }
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  if (options?.page) {
-    url.searchParams.set('page', String(options.page));
-  }
-
-  if (options?.pageSize) {
-    url.searchParams.set('pageSize', String(options.pageSize));
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PaginatedResult<BillingLaunchGroup>>(response);
-}
-
-export async function fetchPlatformBillingGroups(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string; page?: number; pageSize?: 20 | 50 | 100 },
-): Promise<PaginatedResult<BillingLaunchGroup>> {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/platform/groups');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  if (options?.page) {
-    url.searchParams.set('page', String(options.page));
-  }
-
-  if (options?.pageSize) {
-    url.searchParams.set('pageSize', String(options.pageSize));
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PaginatedResult<BillingLaunchGroup>>(response);
-}
-
-export async function triggerBillingSync(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/billing/sync`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(options ?? {}),
-  });
-
-  return readJson<{
-    syncInProgress?: boolean;
-    deferredDates?: string[];
-    syncedDays: number;
-    importedLineItems: number;
-    anomalyCount: number;
-    deferredCount: number;
-  }>(response);
-}
-
-export async function exportPlatformBillingCsv(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-) {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/export/platform.csv');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token, workspaceId),
-  });
-
-  return readText(response);
-}
-
-export async function exportBillingUsersCsv(
-  apiBaseUrl: string,
-  token: string,
-  options?: { startAt?: string; endAt?: string },
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-) {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/billing/export/users.csv');
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token, workspaceId),
-  });
-
-  return readText(response);
-}
-
-export async function exportBillingUserItemsCsv(
-  apiBaseUrl: string,
-  token: string,
-  userId: string,
-  options?: { startAt?: string; endAt?: string },
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-) {
-  const url = buildAdminApiUrl(apiBaseUrl, `/admin/billing/export/users/${userId}.csv`);
-
-  if (options?.startAt) {
-    url.searchParams.set('startAt', options.startAt);
-  }
-
-  if (options?.endAt) {
-    url.searchParams.set('endAt', options.endAt);
-  }
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token, workspaceId),
-  });
-
-  return readText(response);
-}
-
-export async function saveCloudConfig(
-  apiBaseUrl: string,
-  token: string,
-  payload: Partial<CloudConfigSnapshot>,
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-): Promise<CloudConfigSnapshot> {
-  const response = await fetch(`${apiBaseUrl}/admin/system-config`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token, workspaceId),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<CloudConfigSnapshot>(response);
-}
-
-export async function fetchAdminUsers(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()): Promise<AdminUser[]> {
+export async function fetchAdminUsers(base: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()): Promise<AdminUser[]> {
   const isKeycloak = isKeycloakAuthMode();
   const path = isKeycloak ? '/admin/billing/workspace-members' : '/admin/users';
-  const response = await fetch(`${apiBaseUrl}${path}`, {
-    headers: createAdminHeaders(token, workspaceId),
-  });
+  const response = await fetch(`${base}${path}`, { headers: createAdminHeaders(token, workspaceId) });
   if (!isKeycloak && (response.status === 403 || response.status === 404)) {
-    const fallback = await fetch(`${apiBaseUrl}/admin/billing/workspace-members`, {
-      headers: createAdminHeaders(token, workspaceId),
-    });
-    if (fallback.ok) {
-      return readJson<AdminUser[]>(fallback);
-    }
+    const fallback = await fetch(`${base}/admin/billing/workspace-members`, { headers: createAdminHeaders(token, workspaceId) });
+    if (fallback.ok) return readJson<AdminUser[]>(fallback, token);
   }
-
-  return readJson<AdminUser[]>(response);
+  return readJson<AdminUser[]>(response, token);
 }
 
-export async function createAdminUser(apiBaseUrl: string, token: string, payload: CreateAdminUserInput): Promise<AdminUser> {
-  const response = await fetch(`${apiBaseUrl}/admin/users`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+// --- Image Center ---
+export const fetchPublicImageCatalogScope = (base: string, token: string) =>
+  apiRequest<ImageCatalogScopePayload>(base, token, '/admin/image-catalog/public');
 
-  return readJson<AdminUser>(response);
-}
+export const fetchCustomImageCatalogScope = (base: string, token: string) =>
+  apiRequest<ImageCatalogScopePayload>(base, token, '/admin/image-catalog/custom');
 
-export async function updateAdminUserRole(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: UpdateAdminUserRoleInput,
-): Promise<AdminUser> {
-  const response = await fetch(`${apiBaseUrl}/admin/users/${id}/role`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const syncPublicImages = (base: string, token: string) =>
+  apiRequest<ImageCatalogScopePayload>(base, token, '/admin/image-catalog/public/sync', { method: 'POST' });
 
-  return readJson<AdminUser>(response);
-}
+export const syncCustomImages = (base: string, token: string) =>
+  apiRequest<ImageCatalogScopePayload>(base, token, '/admin/image-catalog/custom/sync', { method: 'POST' });
 
-export async function updateAdminUserStatus(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: UpdateAdminUserStatusInput,
-): Promise<AdminUser> {
-  const response = await fetch(`${apiBaseUrl}/admin/users/${id}/status`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const fetchPlatformImages = (base: string, token: string, view: PlatformImageView | 'selectable' = 'platform', options?: { creator?: 'me'; assetId?: string }) =>
+  apiRequest<PlatformImageAssetListPayload>(base, token, '/admin/platform-images', { query: { view, creator: options?.creator, assetId: options?.assetId } });
 
-  return readJson<AdminUser>(response);
-}
+export const fetchPlatformImageTags = (base: string, token: string) =>
+  apiRequest<PlatformImageTagListPayload>(base, token, '/admin/platform-image-tags');
 
-export async function resetAdminUserPassword(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: ResetAdminUserPasswordInput,
-): Promise<AdminUser> {
-  const response = await fetch(`${apiBaseUrl}/admin/users/${id}/reset-password`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const createPlatformImageTag = (base: string, token: string, name: string) =>
+  apiRequest<PlatformImageTag>(base, token, '/admin/platform-image-tags', { method: 'POST', body: { name } });
 
-  return readJson<AdminUser>(response);
-}
+export const deletePlatformImageTag = (base: string, token: string, id: string) =>
+  apiRequest<{ removed: boolean; platformImageTagId: string }>(base, token, `/admin/platform-image-tags/${enc(id)}`, { method: 'DELETE' });
 
-export async function fetchInstanceTypeAvailability(
-  apiBaseUrl: string,
-  token: string,
-  cpu: number,
-  memory: number,
-  platformImageAssetId?: string,
-): Promise<InstanceTypeAvailabilitySnapshot> {
-  const searchParams = new URLSearchParams({
-    cpu: String(cpu),
-    memory: String(memory),
-    ...(platformImageAssetId ? { platformImageAssetId } : {}),
-  });
-  const response = await fetch(`${apiBaseUrl}/admin/system-config/instance-type-availability?${searchParams}`, {
-    headers: createAdminHeaders(token),
-  });
+export const setPlatformImageTags = (base: string, token: string, id: string, tagIds: string[]) =>
+  apiRequest<PlatformImageAsset>(base, token, `/admin/platform-images/${enc(id)}/tags`, { method: 'PUT', body: { tagIds } });
 
-  return readJson<InstanceTypeAvailabilitySnapshot>(response);
-}
+export const fetchImageImportJobs = (base: string, token: string) =>
+  apiRequest<{ items: ImageImportJob[] }>(base, token, '/admin/image-imports');
 
-export async function createRangeTemplate(
-  apiBaseUrl: string,
-  token: string,
-  payload: ScenarioCreateInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const createImageImport = (base: string, token: string, payload: CreateImageImportInput) =>
+  apiRequest<ImageImportUploadSession>(base, token, '/admin/image-imports', { method: 'POST', body: payload });
 
-  return readJson<Scenario>(response);
-}
+export const completeImageImport = (base: string, token: string, id: string, workspaceId?: string) =>
+  apiRequest<ImageImportJob>(base, token, `/admin/image-imports/${enc(id)}/complete`, { method: 'POST', workspaceId: workspaceId ?? readCloudWorkspaceSelection() });
 
-export async function cloneRangeTemplate(apiBaseUrl: string, token: string, id: string, view?: 'platform') {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}/clone${view ? '?view=platform' : ''}`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
+export const retryImageImport = (base: string, token: string, id: string) =>
+  apiRequest<ImageImportJob>(base, token, `/admin/image-imports/${enc(id)}/retry`, { method: 'POST' });
 
-  return readJson<Scenario>(response);
-}
+export const collectPlatformImage = (base: string, token: string, payload: CollectImageCatalogItemInput) =>
+  apiRequest<PlatformImageAsset>(base, token, '/admin/platform-images', { method: 'POST', body: payload });
 
-export async function updateRangeTemplate(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: ScenarioUpdateInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const renamePlatformImage = (base: string, token: string, id: string, displayName: string) =>
+  apiRequest<PlatformImageAsset>(base, token, `/admin/platform-images/${id}`, { method: 'PATCH', body: { displayName } });
 
-  return readJson<Scenario>(response);
-}
+export const publishPlatformImage = (base: string, token: string, id: string) =>
+  apiRequest<PlatformImageAsset>(base, token, `/admin/platform-images/${id}/publish`, { method: 'POST' });
 
-export async function shareRangeTemplate(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: { expectedRevision: number },
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}/share`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const unpublishPlatformImage = (base: string, token: string, id: string) =>
+  apiRequest<PlatformImageAsset>(base, token, `/admin/platform-images/${id}/unpublish`, { method: 'POST' });
 
-  return readJson<Scenario>(response);
-}
+export const deleteOwnedPlatformImage = (base: string, token: string, id: string) =>
+  apiRequest<{ removed: boolean; snapshotId: string }>(base, token, `/admin/platform-images/${enc(id)}/cloud-image`, { method: 'DELETE' });
 
-export async function validateAndSaveRangeTemplate(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: import('./admin-types').RangeTemplateTopologySaveInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}/validate-and-save`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
+export const removePlatformImage = (base: string, token: string, id: string) =>
+  apiRequest<void>(base, token, `/admin/platform-images/${id}`, { method: 'DELETE', responseType: 'void' });
 
-  return readJson<Scenario>(response);
-}
-
-export async function unshareRangeTemplate(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: { expectedRevision: number },
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}/unshare`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<Scenario>(response);
-}
-
-export async function deleteRangeTemplate(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/scenarios/${id}`, {
-    method: 'DELETE',
-    headers: createAdminHeaders(token),
-  });
-
-  if (!response.ok) {
-    let details: unknown;
-
-    try {
-      details = await response.json();
-    } catch {
-      details = null;
-    }
-
-    const message =
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message?: unknown }).message === 'string'
-        ? (details as { message: string }).message
-        : `Admin API request failed with status ${response.status}`;
-
-      throw new AdminApiError(response.status, message, details);
-  }
-}
-
-export async function fetchPublicImageCatalogScope(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/public`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<ImageCatalogScopePayload>(response);
-}
-
-export async function fetchCustomImageCatalogScope(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/custom`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<ImageCatalogScopePayload>(response);
-}
-
-export async function syncPublicImages(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/public/sync`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<ImageCatalogScopePayload>(response);
-}
-
-export async function syncCustomImages(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/custom/sync`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<ImageCatalogScopePayload>(response);
-}
-
-export async function fetchPlatformImages(apiBaseUrl: string, token: string, view: PlatformImageView | 'selectable' = 'platform', options?: { creator?: 'me'; assetId?: string }) {
-  const url = buildAdminApiUrl(apiBaseUrl, '/admin/platform-images');
-  url.searchParams.set('view', view);
-  if (options?.creator) url.searchParams.set('creator', options.creator);
-  if (options?.assetId) url.searchParams.set('assetId', options.assetId);
-
-  const response = await fetch(formatAdminApiUrl(apiBaseUrl, url), {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PlatformImageAssetListPayload>(response);
-}
-
-export async function fetchPlatformImageTags(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-image-tags`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PlatformImageTagListPayload>(response);
-}
-
-export async function createPlatformImageTag(apiBaseUrl: string, token: string, name: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-image-tags`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify({ name }),
-  });
-
-  return readJson<PlatformImageTag>(response);
-}
-
-export async function deletePlatformImageTag(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-image-tags/${encodeURIComponent(id)}`, {
-    method: 'DELETE', headers: createAdminHeaders(token),
-  });
-  return readJson<{ removed: boolean; platformImageTagId: string }>(response);
-}
-
-export async function setPlatformImageTags(apiBaseUrl: string, token: string, id: string, tagIds: string[]) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(id)}/tags`, {
-    method: 'PUT',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify({ tagIds }),
-  });
-
-  return readJson<PlatformImageAsset>(response);
-}
-
-export async function fetchCloudAccountContexts(apiBaseUrl: string, token: string, includeInactive = false) {
-  const response = await fetch(`${apiBaseUrl}/admin/cloud-contexts${includeInactive ? '?includeInactive=true' : ''}`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<CloudAccountContext[]>(response);
-}
-
-export async function fetchImageImportJobs(apiBaseUrl: string, token: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-imports`, {
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<{ items: ImageImportJob[] }>(response);
-}
-
-export async function createImageImport(apiBaseUrl: string, token: string, payload: CreateImageImportInput) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-imports`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<ImageImportUploadSession>(response);
-}
-
-export async function completeImageImport(apiBaseUrl: string, token: string, id: string, workspaceId?: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(id)}/complete`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, workspaceId ?? readCloudWorkspaceSelection()),
-  });
-
-  return readJson<ImageImportJob>(response);
-}
-
-export async function retryImageImport(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(id)}/retry`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<ImageImportJob>(response);
-}
-
-export async function collectPlatformImage(
-  apiBaseUrl: string,
-  token: string,
-  payload: CollectImageCatalogItemInput,
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<PlatformImageAsset>(response);
-}
-
-async function updatePlatformImage(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-  payload: { displayName?: string },
-) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${id}`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  });
-
-  return readJson<PlatformImageAsset>(response);
-}
-
-export async function renamePlatformImage(apiBaseUrl: string, token: string, id: string, displayName: string) {
-  return updatePlatformImage(apiBaseUrl, token, id, { displayName });
-}
-
-export async function publishPlatformImage(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${id}/publish`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PlatformImageAsset>(response);
-}
-
-export async function unpublishPlatformImage(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${id}/unpublish`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<PlatformImageAsset>(response);
-}
-
-export async function deleteOwnedPlatformImage(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(id)}/cloud-image`, {
-    method: 'DELETE',
-    headers: createAdminHeaders(token),
-  });
-
-  return readJson<{ removed: boolean; snapshotId: string }>(response);
-}
-
-export async function removePlatformImage(apiBaseUrl: string, token: string, id: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/platform-images/${id}`, {
-    method: 'DELETE',
-    headers: createAdminHeaders(token),
-  });
-
-  if (!response.ok) {
-    let details: unknown;
-
-    try {
-      details = await response.json();
-    } catch {
-      details = null;
-    }
-
-    const message =
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message?: unknown }).message === 'string'
-        ? (details as { message: string }).message
-        : `Admin API request failed with status ${response.status}`;
-
-    throw new AdminApiError(response.status, message, details);
-  }
-}
-
-export async function deleteCustomImageSnapshot(apiBaseUrl: string, token: string, snapshotId: string, options: { deleteOwnedSnapshots: boolean } = { deleteOwnedSnapshots: false }) {
-  const query = options.deleteOwnedSnapshots ? '?deleteOwnedSnapshots=true' : '';
-  const response = await fetch(`${apiBaseUrl}/admin/image-catalog/custom/${snapshotId}${query}`, {
-    method: 'DELETE',
-    headers: createAdminHeaders(token),
-  });
-
-  if (!response.ok) {
-    let details: unknown;
-
-    try {
-      details = await response.json();
-    } catch {
-      details = null;
-    }
-
-    const message =
-      details &&
-      typeof details === 'object' &&
-      'message' in details &&
-      typeof (details as { message?: unknown }).message === 'string'
-        ? (details as { message: string }).message
-        : `Admin API request failed with status ${response.status}`;
-
-    throw new AdminApiError(response.status, message, details);
-  }
-  if (options.deleteOwnedSnapshots) {
-    const result = await response.json() as { removed?: boolean; status?: string };
-    if (result.removed !== true || result.status !== 'deleted') throw new AdminApiError(409, '镜像及快照回收尚未全部确认，请稍后继续回收。', result);
-  }
-}
-
-export async function testOpenStackConnection(apiBaseUrl: string, token: string, payload: OpenStackConnectionTestInput) {
-  return readJson<OpenStackConnectionTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-connection`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, null),
-    body: JSON.stringify(payload),
-  }));
-}
-
-export async function testOpenStackRegistryConnection(apiBaseUrl: string, token: string, payload: OpenStackRegistryTestInput) {
-  return readJson<OpenStackRegistryTestResult>(await fetch(`${apiBaseUrl}/admin/openstack/test-registry`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, null),
-    body: JSON.stringify(payload),
-  }));
-}
-
-export async function discoverOpenStackResources(apiBaseUrl: string, token: string, payload: OpenStackDiscoverInput) {
-  return readJson<OpenStackDiscoveryPayload>(await fetch(`${apiBaseUrl}/admin/openstack/discover`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, null),
-    body: JSON.stringify(payload),
-  }));
-}
-
-type OpenStackFlavorsResponsePayload =
-  | OpenStackDiscoveryPayload['flavors']
-  | {
-      provider?: string;
-      cloudAccountContextId?: string;
-      regionId?: string;
-      flavors?: OpenStackDiscoveryPayload['flavors'];
-      items?: OpenStackDiscoveryPayload['flavors'];
-    };
-
-function unwrapOpenStackFlavorsPayload(payload: OpenStackFlavorsResponsePayload): OpenStackDiscoveryPayload['flavors'] {
-  if (Array.isArray(payload)) return payload;
-  if (Array.isArray(payload?.flavors)) return payload.flavors;
-  if (Array.isArray(payload?.items)) return payload.items;
-  return [];
-}
-
-export async function fetchOpenStackFlavors(apiBaseUrl: string, token: string, contextId: string, regionId?: string) {
-  const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
-  const payload = await readJson<OpenStackFlavorsResponsePayload>(
-    await fetch(`${apiBaseUrl}/admin/openstack/contexts/${encodeURIComponent(contextId)}/flavors${query}`, {
-      headers: createAdminHeaders(token),
-    }),
-  );
-  return unwrapOpenStackFlavorsPayload(payload);
-}
-
-export async function fetchWorkspaceOpenStackFlavors(
-  apiBaseUrl: string,
-  token: string,
-  regionId?: string,
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-) {
-  const query = regionId ? `?regionId=${encodeURIComponent(regionId)}` : '';
-  const payload = await readJson<OpenStackFlavorsResponsePayload>(
-    await fetch(`${apiBaseUrl}/admin/openstack/flavors${query}`, {
-      headers: createAdminHeaders(token, workspaceId),
-    }),
-  );
-  return unwrapOpenStackFlavorsPayload(payload);
-}
-
-export async function fetchPlatformImageOpenStackProperties(apiBaseUrl: string, token: string, assetId: string) {
-  return readJson<PlatformImageOpenStackPropertiesPayload>(await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(assetId)}/openstack-properties`, {
-    headers: createAdminHeaders(token),
-  }));
-}
-
-export async function updatePlatformImageOpenStackProperties(
-  apiBaseUrl: string,
-  token: string,
-  assetId: string,
-  payload: UpdatePlatformImageOpenStackPropertiesInput,
-) {
-  return readJson<PlatformImageAsset & { glanceProperties?: import('@aliyun-cyber-range/platform-api-client').OpenStackGlanceHardwareProperties }>(
-    await fetch(`${apiBaseUrl}/admin/platform-images/${encodeURIComponent(assetId)}`, {
-      method: 'PATCH',
-      headers: createAdminHeaders(token),
-      body: JSON.stringify(payload),
-    }),
-  );
-}
-
-export async function signImageImportSloSegmentUrl(apiBaseUrl: string, token: string, jobId: string, partNumber: number, workspaceId?: string) {
-  return readJson<OpenStackSloSegmentUrlPayload>(await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(jobId)}/slo/segment-url`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, workspaceId ?? readCloudWorkspaceSelection()),
-    body: JSON.stringify({ partNumber }),
-  }));
-}
-
-export async function fetchImageImportSloSegments(apiBaseUrl: string, token: string, jobId: string, workspaceId?: string) {
-  return readJson<OpenStackSloSegmentsStatusPayload>(await fetch(`${apiBaseUrl}/admin/image-imports/${encodeURIComponent(jobId)}/slo/segments`, {
-    headers: createAdminHeaders(token, workspaceId ?? readCloudWorkspaceSelection()),
-  }));
-}
-
-export async function fetchImageExports(apiBaseUrl: string, token: string) {
-  const response = await readJson<ImageExportTask[] | { items: ImageExportTask[] }>(await fetch(`${apiBaseUrl}/admin/image-exports`, {
-    headers: createAdminHeaders(token),
-  }));
-  return Array.isArray(response) ? response : response.items ?? [];
-}
-
-export async function createImageExport(apiBaseUrl: string, token: string, payload: CreateImageExportInput) {
-  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  }));
-}
-
-export async function fetchImageExport(apiBaseUrl: string, token: string, exportId: string) {
-  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}`, {
-    headers: createAdminHeaders(token),
-  }));
-}
-
-export async function cancelImageExport(apiBaseUrl: string, token: string, exportId: string) {
-  return readJson<ImageExportTask>(await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}/cancel`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-  }));
-}
-
-export async function downloadImageExportStream(apiBaseUrl: string, token: string, exportId: string) {
-  const response = await fetch(`${apiBaseUrl}/admin/image-exports/${encodeURIComponent(exportId)}/download-stream`, {
-    headers: createAdminHeaders(token),
-  });
-  if (!response.ok) {
-    throw new AdminApiError(response.status, `镜像流式下载失败 (${response.status})`);
-  }
-  return response.blob();
-}
-
-export async function fetchOpenStackContainerImages(
-  apiBaseUrl: string,
-  token: string,
-  search?: string,
-  signal?: AbortSignal,
-) {
-  const query = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-  return readJson<OpenStackContainerImageListResponse>(await fetch(`${apiBaseUrl}/admin/openstack/container-images${query}`, {
-    headers: createAdminHeaders(token),
-    ...(signal ? { signal } : {}),
-  }));
-}
-
-export async function syncOpenStackContainerImages(apiBaseUrl: string, token: string, registryUrl?: string) {
-  return readJson<{ registryUrl: string; repositoriesScanned: number; syncedCount: number; items: OpenStackContainerImage[] }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/container-images/sync`, {
-      method: 'POST',
-      headers: createAdminHeaders(token),
-      body: JSON.stringify(registryUrl ? { registryUrl } : {}),
-    }),
-  );
-}
-
-export async function registerOpenStackContainerImage(apiBaseUrl: string, token: string, payload: RegisterOpenStackContainerImageInput) {
-  return readJson<OpenStackContainerImage>(await fetch(`${apiBaseUrl}/admin/openstack/container-images`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  }));
-}
-
-export async function deleteOpenStackContainerImage(apiBaseUrl: string, token: string, id: string, deleteFromRegistry = false) {
-  const query = deleteFromRegistry ? '?deleteFromRegistry=true' : '';
-  return readJson<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/container-images/${encodeURIComponent(id)}${query}`, {
+export async function deleteCustomImageSnapshot(base: string, token: string, snapshotId: string, options: { deleteOwnedSnapshots: boolean } = { deleteOwnedSnapshots: false }) {
+  const result = await apiRequest<{ removed?: boolean; status?: string } | void>(
+    base, token, `/admin/image-catalog/custom/${snapshotId}`,
+    {
       method: 'DELETE',
-      headers: createAdminHeaders(token),
-    }),
+      query: options.deleteOwnedSnapshots ? { deleteOwnedSnapshots: 'true' } : undefined,
+      responseType: options.deleteOwnedSnapshots ? 'json' : 'void',
+    },
   );
+  if (options.deleteOwnedSnapshots && (!result || result.removed !== true || result.status !== 'deleted')) {
+    throw new AdminApiError(409, '镜像及快照回收尚未全部确认，请稍后继续回收。', result);
+  }
 }
 
-export async function fetchOpenStackPricing(apiBaseUrl: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()) {
-  return readJson<OpenStackPricingListResponse>(await fetch(`${apiBaseUrl}/admin/billing/openstack-pricing`, {
-    headers: createAdminHeaders(token, workspaceId),
-  }));
-}
+// --- OpenStack Integration ---
+export const testOpenStackConnection = (base: string, token: string, payload: OpenStackConnectionTestInput) =>
+  apiRequest<OpenStackConnectionTestResult>(base, token, '/admin/openstack/test-connection', { method: 'POST', workspaceId: null, body: payload });
 
-export async function createOpenStackPricingVersion(
-  apiBaseUrl: string,
-  token: string,
-  payload: CreateOpenStackPricingVersionInput,
-  workspaceId: string | null = readCloudWorkspaceSelection(),
-) {
-  return readJson<OpenStackPricingVersion>(await fetch(`${apiBaseUrl}/admin/billing/openstack-pricing`, {
-    method: 'POST',
-    headers: createAdminHeaders(token, workspaceId),
-    body: JSON.stringify(payload),
-  }));
-}
+export const testOpenStackRegistryConnection = (base: string, token: string, payload: OpenStackRegistryTestInput) =>
+  apiRequest<OpenStackRegistryTestResult>(base, token, '/admin/openstack/test-registry', { method: 'POST', workspaceId: null, body: payload });
 
-export async function fetchOpenStackContainerLeases(apiBaseUrl: string, token: string, includeReleased = false) {
-  const query = includeReleased ? '?includeReleased=true' : '';
-  return readJson<{ targetAccessMode?: OpenStackTargetAccessMode; items: OpenStackContainerLease[] }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/leases${query}`, {
-    headers: createAdminHeaders(token),
-  }));
-}
+export const discoverOpenStackResources = (base: string, token: string, payload: OpenStackDiscoverInput) =>
+  apiRequest<OpenStackDiscoveryPayload>(base, token, '/admin/openstack/discover', { method: 'POST', workspaceId: null, body: payload });
 
-export async function fetchOpenStackPortMappings(
-  apiBaseUrl: string,
-  token: string,
-  query?: { resourceType?: PlatformPortMappingResourceType; resourceId?: string },
-) {
-  const params = new URLSearchParams();
-  if (query?.resourceType) params.set('resourceType', query.resourceType);
-  if (query?.resourceId) params.set('resourceId', query.resourceId);
-  const suffix = params.toString() ? `?${params.toString()}` : '';
-  return readJson<{ targetAccessMode: OpenStackTargetAccessMode; items: PlatformAccessEntry[] }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings${suffix}`, {
-      headers: createAdminHeaders(token),
-    }),
+type OpenStackFlavorsPayload = OpenStackDiscoveryPayload['flavors'] | { flavors?: OpenStackDiscoveryPayload['flavors']; items?: OpenStackDiscoveryPayload['flavors'] };
+const unwrapFlavors = (payload: OpenStackFlavorsPayload) =>
+  Array.isArray(payload) ? payload : Array.isArray(payload?.flavors) ? payload.flavors : Array.isArray(payload?.items) ? payload.items : [];
+
+export const fetchOpenStackFlavors = async (base: string, token: string, contextId: string, regionId?: string) =>
+  unwrapFlavors(await apiRequest<OpenStackFlavorsPayload>(base, token, `/admin/openstack/contexts/${enc(contextId)}/flavors`, { query: { regionId } }));
+
+export const fetchWorkspaceOpenStackFlavors = async (base: string, token: string, regionId?: string, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  unwrapFlavors(await apiRequest<OpenStackFlavorsPayload>(base, token, '/admin/openstack/flavors', { query: { regionId }, workspaceId }));
+
+export const fetchPlatformImageOpenStackProperties = (base: string, token: string, assetId: string) =>
+  apiRequest<PlatformImageOpenStackPropertiesPayload>(base, token, `/admin/platform-images/${enc(assetId)}/openstack-properties`);
+
+export const updatePlatformImageOpenStackProperties = (base: string, token: string, assetId: string, payload: UpdatePlatformImageOpenStackPropertiesInput) =>
+  apiRequest<PlatformImageAsset & { glanceProperties?: OpenStackGlanceHardwareProperties }>(base, token, `/admin/platform-images/${enc(assetId)}`, { method: 'PATCH', body: payload });
+
+export const signImageImportSloSegmentUrl = (base: string, token: string, jobId: string, partNumber: number, workspaceId?: string) =>
+  apiRequest<OpenStackSloSegmentUrlPayload>(base, token, `/admin/image-imports/${enc(jobId)}/slo/segment-url`, {
+    method: 'POST', workspaceId: workspaceId ?? readCloudWorkspaceSelection(), body: { partNumber },
+  });
+
+export const fetchImageImportSloSegments = (base: string, token: string, jobId: string, workspaceId?: string) =>
+  apiRequest<OpenStackSloSegmentsStatusPayload>(base, token, `/admin/image-imports/${enc(jobId)}/slo/segments`, {
+    workspaceId: workspaceId ?? readCloudWorkspaceSelection(),
+  });
+
+export const fetchImageExports = async (base: string, token: string) => {
+  const res = await apiRequest<ImageExportTask[] | { items: ImageExportTask[] }>(base, token, '/admin/image-exports');
+  return Array.isArray(res) ? res : res.items ?? [];
+};
+
+export const createImageExport = (base: string, token: string, payload: CreateImageExportInput) =>
+  apiRequest<ImageExportTask>(base, token, '/admin/image-exports', { method: 'POST', body: payload });
+
+export const fetchImageExport = (base: string, token: string, exportId: string) =>
+  apiRequest<ImageExportTask>(base, token, `/admin/image-exports/${enc(exportId)}`);
+
+export const cancelImageExport = (base: string, token: string, exportId: string) =>
+  apiRequest<ImageExportTask>(base, token, `/admin/image-exports/${enc(exportId)}/cancel`, { method: 'POST' });
+
+export const downloadImageExportStream = (base: string, token: string, exportId: string) =>
+  apiRequest<Blob>(base, token, `/admin/image-exports/${enc(exportId)}/download-stream`, { responseType: 'blob' });
+
+export const fetchOpenStackContainerImages = (base: string, token: string, search?: string, signal?: AbortSignal) =>
+  apiRequest<OpenStackContainerImageListResponse>(base, token, '/admin/openstack/container-images', { query: { search: search?.trim() }, signal });
+
+export const syncOpenStackContainerImages = (base: string, token: string, registryUrl?: string) =>
+  apiRequest<{ registryUrl: string; repositoriesScanned: number; syncedCount: number; items: OpenStackContainerImage[] }>(
+    base, token, '/admin/openstack/container-images/sync', { method: 'POST', body: registryUrl ? { registryUrl } : {} },
   );
-}
 
-export async function createOpenStackPortMapping(
-  apiBaseUrl: string,
-  token: string,
-  payload: CreatePlatformPortMappingInput,
-) {
-  return readJson<PlatformAccessEntry>(
-    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings`, {
-      method: 'POST',
-      headers: createAdminHeaders(token),
-      body: JSON.stringify(payload),
-    }),
+export const registerOpenStackContainerImage = (base: string, token: string, payload: RegisterOpenStackContainerImageInput) =>
+  apiRequest<OpenStackContainerImage>(base, token, '/admin/openstack/container-images', { method: 'POST', body: payload });
+
+export const deleteOpenStackContainerImage = (base: string, token: string, id: string, deleteFromRegistry = false) =>
+  apiRequest<{ removed: boolean; id: string; imageReference: string; deletedFromRegistry: boolean }>(
+    base, token, `/admin/openstack/container-images/${enc(id)}`, { method: 'DELETE', query: deleteFromRegistry ? { deleteFromRegistry: 'true' } : undefined },
   );
-}
 
-export async function deleteOpenStackPortMapping(
-  apiBaseUrl: string,
-  token: string,
-  id: string,
-) {
-  return readJson<{ ok: true; id: string; released: boolean }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/port-mappings/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: createAdminHeaders(token),
-    }),
+export const fetchOpenStackPricing = (base: string, token: string, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<OpenStackPricingListResponse>(base, token, '/admin/billing/openstack-pricing', { workspaceId });
+
+export const createOpenStackPricingVersion = (base: string, token: string, payload: CreateOpenStackPricingVersionInput, workspaceId: string | null = readCloudWorkspaceSelection()) =>
+  apiRequest<OpenStackPricingVersion>(base, token, '/admin/billing/openstack-pricing', { method: 'POST', workspaceId, body: payload });
+
+export const fetchOpenStackContainerLeases = (base: string, token: string, includeReleased = false) =>
+  apiRequest<{ targetAccessMode?: OpenStackTargetAccessMode; items: OpenStackContainerLease[] }>(
+    base, token, '/admin/openstack/containers/leases', { query: includeReleased ? { includeReleased: 'true' } : undefined },
   );
-}
 
-export async function launchOpenStackSingleContainer(apiBaseUrl: string, token: string, payload: LaunchOpenStackSingleContainerInput) {
-  return readJson<{
-    accepted?: boolean;
-    status?: string;
-    singleInstanceId?: string;
-    instanceId?: string;
-    leaseId?: string;
-    lease?: OpenStackContainerLease;
-    [key: string]: unknown;
-  }>(await fetch(`${apiBaseUrl}/admin/openstack/containers/single`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: JSON.stringify(payload),
-  }));
-}
+export const fetchOpenStackPortMappings = (base: string, token: string, query?: { resourceType?: PlatformPortMappingResourceType; resourceId?: string }) =>
+  apiRequest<{ targetAccessMode: OpenStackTargetAccessMode; items: PlatformAccessEntry[] }>(base, token, '/admin/openstack/port-mappings', { query });
 
-export async function runOpenStackContainerAction(
-  apiBaseUrl: string,
-  token: string,
-  instanceId: string,
-  action: 'start' | 'stop' | 'reset' | 'destroy',
-) {
-  return readJson<Record<string, unknown>>(await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/${action}`, {
-    method: 'POST',
-    headers: createAdminHeaders(token),
-    body: '{}',
-  }));
-}
+export const createOpenStackPortMapping = (base: string, token: string, payload: CreatePlatformPortMappingInput) =>
+  apiRequest<PlatformAccessEntry>(base, token, '/admin/openstack/port-mappings', { method: 'POST', body: payload });
 
-export async function snapshotOpenStackContainer(
-  apiBaseUrl: string,
-  token: string,
-  instanceId: string,
-  payload: SnapshotOpenStackContainerInput,
-) {
-  return readJson<{ instanceId: string; nodeKey: string; containerId: string; commitId: string; imageRef: string; digest?: string }>(
-    await fetch(`${apiBaseUrl}/admin/openstack/containers/${encodeURIComponent(instanceId)}/snapshot`, {
-      method: 'POST',
-      headers: createAdminHeaders(token),
-      body: JSON.stringify(payload),
-    }),
+export const deleteOpenStackPortMapping = (base: string, token: string, id: string) =>
+  apiRequest<{ ok: true; id: string; released: boolean }>(base, token, `/admin/openstack/port-mappings/${enc(id)}`, { method: 'DELETE' });
+
+export const launchOpenStackSingleContainer = (base: string, token: string, payload: LaunchOpenStackSingleContainerInput) =>
+  apiRequest<{ accepted?: boolean; status?: string; singleInstanceId?: string; instanceId?: string; leaseId?: string; lease?: OpenStackContainerLease; [key: string]: unknown }>(
+    base, token, '/admin/openstack/containers/single', { method: 'POST', body: payload },
   );
-}
 
-export async function issueOpenStackContainerExecToken(
-  apiBaseUrl: string,
-  token: string,
-  instanceId: string,
+export const runOpenStackContainerAction = (base: string, token: string, instanceId: string, action: 'start' | 'stop' | 'reset' | 'destroy') =>
+  apiRequest<Record<string, unknown>>(base, token, `/admin/openstack/containers/${enc(instanceId)}/${action}`, { method: 'POST', body: {} });
+
+export const snapshotOpenStackContainer = (base: string, token: string, instanceId: string, payload: SnapshotOpenStackContainerInput) =>
+  apiRequest<{ instanceId: string; nodeKey: string; containerId: string; commitId: string; imageRef: string; digest?: string }>(
+    base, token, `/admin/openstack/containers/${enc(instanceId)}/snapshot`, { method: 'POST', body: payload },
+  );
+
+export const issueOpenStackContainerExecToken = (
+  base: string, token: string, instanceId: string,
   payload: { nodeKey?: string; shell?: string[]; user?: string; ttlSeconds?: number } = {},
   execTokenPath?: string,
-) {
-  const targetPath = execTokenPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/exec-token`;
-  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
-  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
-  return readJson<ContainerExecTokenResponse>(
-    await fetch(`${effectiveApiBaseUrl}${normalizedPath}`, {
-      method: 'POST',
-      headers: createAdminHeaders(token),
-      body: JSON.stringify(payload),
-    }),
-  );
-}
+) => apiRequest<ContainerExecTokenResponse>(
+  base, token, execTokenPath ?? `/admin/openstack/containers/${enc(instanceId)}/exec-token`,
+  { method: 'POST', body: payload, sameOriginProxy: true },
+);
 
-/**
- * Keeps reverse-proxied `/api` session-cookie calls (`proxy-session`, `open-vnc`) on
- * `window.location.origin` when the page is opened via a host alias (e.g. `127.0.0.1:8443` vs
- * build-time `NEXT_PUBLIC_API_BASE_URL=https://localhost:8443/api`), so HttpOnly cookies are
- * planted on the exact origin the new tab will open.
- */
-export function resolveSameOriginProxyApiBaseUrl(apiBaseUrl: string): string {
-  const trimmed = apiBaseUrl.trim().replace(/\/+$/, '');
-  if (typeof window === 'undefined' || !window.location?.origin || !/^https?:\/\//i.test(window.location.origin)) {
-    return trimmed;
-  }
-  if (trimmed.startsWith('/')) {
-    return `${window.location.origin}${trimmed}`;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
-    if (normalizedPath === '/api' && parsed.origin !== window.location.origin) {
-      return `${window.location.origin}/api`;
-    }
-  } catch {
-    // Keep original apiBaseUrl when unparseable.
-  }
-  return trimmed;
-}
-
-/**
- * Validates a relative `/container-proxy/<id>/...` path and resolves it strictly against
- * `window.location.origin` so the browser never navigates cross-host and drops `cr_cproxy`.
- */
-export function resolveSameOriginContainerProxyUrl(proxyPath: string | null | undefined): string | null {
-  if (typeof proxyPath !== 'string') return null;
-  const trimmed = proxyPath.trim();
-  if (!trimmed.startsWith('/container-proxy/') || trimmed.startsWith('//') || /[\r\n\\]/.test(trimmed)) {
-    return null;
-  }
-  if (typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)) {
-    const resolved = new URL(trimmed, window.location.origin);
-    if (resolved.origin !== window.location.origin || !resolved.pathname.startsWith('/container-proxy/')) {
-      return null;
-    }
-    return resolved.toString();
-  }
-  return trimmed;
-}
-
-/**
- * Matches API endpoints that plant the same-origin `cr_vproxy` HttpOnly cookie
- * so callers route through `resolveSameOriginProxyApiBaseUrl` with `credentials: 'include'`.
- */
-export function isVncProxySessionEndpoint(path: string): boolean {
-  return /\/(?:open-vnc|class-hosts\/vnc)(?:$|\?)/.test(path);
-}
-
-/**
- * Aligns platform-hosted `/vnc-proxy/...` console URLs with `window.location.origin` when the
- * user accesses the same Caddy gateway via an alias host, preserving external VNC hosts untouched.
- */
-export function resolveSameOriginVncUrl(vncUrl: string | null | undefined, apiBaseUrl: string): string | null {
-  if (typeof vncUrl !== 'string') return null;
-  const trimmed = vncUrl.trim();
-  if (!trimmed) return null;
-  let parsedVnc: URL;
-  try {
-    parsedVnc = new URL(
-      trimmed,
-      typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
-        ? window.location.origin
-        : undefined,
-    );
-  } catch {
-    return null;
-  }
-  if (parsedVnc.protocol !== 'http:' && parsedVnc.protocol !== 'https:') {
-    return null;
-  }
-  if (
-    typeof window !== 'undefined' &&
-    window.location?.origin &&
-    /^https?:\/\//i.test(window.location.origin) &&
-    parsedVnc.pathname.startsWith('/vnc-proxy/')
-  ) {
-    try {
-      const parsedApi = new URL(apiBaseUrl, window.location.origin);
-      const isReverseProxyApi = parsedApi.pathname.replace(/\/+$/, '') === '/api';
-      if (isReverseProxyApi && parsedVnc.origin !== window.location.origin) {
-        const knownPlatformOrigins = new Set<string>();
-        if (/^https?:\/\//i.test(apiBaseUrl.trim())) {
-          knownPlatformOrigins.add(parsedApi.origin);
-        }
-        const runtimeOrigin = resolveRuntimePublicOrigin();
-        if (runtimeOrigin) {
-          knownPlatformOrigins.add(runtimeOrigin);
-        }
-        if (knownPlatformOrigins.has(parsedVnc.origin)) {
-          return new URL(`${parsedVnc.pathname}${parsedVnc.search}${parsedVnc.hash}`, window.location.origin).toString();
-        }
-      }
-    } catch {
-      // Keep parsedVnc as-is if apiBaseUrl is not a valid URL.
-    }
-  }
-  return parsedVnc.toString();
-}
-
-const HTTPS_ONLY_CLOUD_VNC_HOSTS = new Set(['g.alicdn.com', 'img.qcloud.com']);
-
-/**
- * Validates and normalizes a VNC console URL for safe `<iframe>` embedding or new-window handoff.
- * Rejects control characters, overbroad relative paths, non-http(s) protocols, embedded credentials,
- * and non-HTTPS cloud console hosts (including explicit ports or trailing dots).
- */
-export function resolveAllowedVncEmbedUrl(
-  rawUrl: string | null | undefined,
-  apiBaseUrl: string,
-): string | null {
-  if (typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
-    return null;
-  }
-
-  const isRelativeVncProxy = trimmed.startsWith('/vnc-proxy/');
-  const isAbsoluteHttp = /^https?:\/\//i.test(trimmed);
-  if (!isRelativeVncProxy && !isAbsoluteHttp) {
-    return null;
-  }
-
-  const browserOrigin =
-    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin ?? '')
-      ? window.location.origin
-      : undefined;
-
-  let rawParsed: URL;
-  try {
-    rawParsed = new URL(trimmed, isRelativeVncProxy ? browserOrigin : undefined);
-  } catch {
-    return null;
-  }
-  if (rawParsed.protocol !== 'http:' && rawParsed.protocol !== 'https:') {
-    return null;
-  }
-  if (!rawParsed.hostname || rawParsed.username || rawParsed.password) {
-    return null;
-  }
-  if (isRelativeVncProxy) {
-    if (!rawParsed.pathname.startsWith('/vnc-proxy/')) {
-      return null;
-    }
-    if (browserOrigin && rawParsed.origin !== browserOrigin) {
-      return null;
-    }
-  }
-
-  const aligned = resolveSameOriginVncUrl(trimmed, apiBaseUrl);
-  if (!aligned) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(aligned);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return null;
-  }
-  if (!parsed.hostname || parsed.username || parsed.password) {
-    return null;
-  }
-  if (isRelativeVncProxy && !parsed.pathname.startsWith('/vnc-proxy/')) {
-    return null;
-  }
-  const normalizedHostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-  if (HTTPS_ONLY_CLOUD_VNC_HOSTS.has(normalizedHostname) && parsed.protocol !== 'https:') {
-    return null;
-  }
-  return parsed.toString();
-}
-
-export async function issueOpenStackContainerProxySession(
-  apiBaseUrl: string,
-  token: string,
-  instanceId: string,
-  proxySessionPath?: string,
-  payload?: { nodeId?: string; nodeKey?: string },
-) {
-  const effectiveApiBaseUrl = resolveSameOriginProxyApiBaseUrl(apiBaseUrl);
-  const targetPath = proxySessionPath ?? `/admin/openstack/containers/${encodeURIComponent(instanceId)}/proxy-session`;
-  const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
-  return readJson<ContainerProxySessionResponse>(
-    await fetch(`${effectiveApiBaseUrl}${normalizedPath}`, {
-      method: 'POST',
-      headers: createAdminHeaders(token),
-      credentials: 'include',
-      body: JSON.stringify(payload ?? {}),
-    }),
-  );
-}
+export const issueOpenStackContainerProxySession = (
+  base: string, token: string, instanceId: string, proxySessionPath?: string, payload?: { nodeId?: string; nodeKey?: string },
+) => apiRequest<ContainerProxySessionResponse>(
+  base, token, proxySessionPath ?? `/admin/openstack/containers/${enc(instanceId)}/proxy-session`,
+  { method: 'POST', body: payload ?? {}, sameOriginProxy: true, credentials: 'include' },
+);

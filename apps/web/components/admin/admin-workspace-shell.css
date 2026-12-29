@@ -1,10 +1,4 @@
 @media (min-width: 1024px) {
-  html[data-platform-theme='cel'] .admin-workspace[data-module-shell] {
-    --module-sidebar-width: 212px;
-    --module-topbar-height: 66px;
-    --module-nav-border: var(--cel-outline);
-    --module-nav-shadow: 2px 2px 0 var(--cel-ink);
-  }
 
   html[data-platform-theme='data-dense'] .admin-workspace[data-module-shell] {
     --module-sidebar-width: 196px;
@@ -159,9 +153,6 @@ html[data-platform-theme] :is(.admin-module-nav a, [data-slot='admin-navigation-
 }
 
 @media (1024px <= width <= 1220px) {
-  html[data-platform-theme='cel'] .admin-workspace[data-module-shell] {
-    --module-sidebar-width: 188px;
-  }
 
   html[data-platform-theme] .admin-workspace[data-module-shell] {
     & [data-testid='admin-sidebar-brand'] { padding-inline: 14px; }

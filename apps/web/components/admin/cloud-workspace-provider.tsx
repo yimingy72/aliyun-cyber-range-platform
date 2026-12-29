@@ -26,9 +26,7 @@ type WorkspaceContext = {
 const CloudWorkspaceContext = createContext<WorkspaceContext | null>(null);
 export function useCloudWorkspace() { return useContext(CloudWorkspaceContext); }
 export function cloudProviderLabel(provider: CloudProvider) {
-  if (provider === 'tencent_cloud') return '腾讯云';
-  if (provider === 'openstack') return 'OpenStack';
-  return '阿里云';
+  return provider === 'openstack' ? 'OpenStack' : '阿里云';
 }
 
 function authorizationKey(profile: AdminProfile | null, verified: AdminProfile | null = null) {

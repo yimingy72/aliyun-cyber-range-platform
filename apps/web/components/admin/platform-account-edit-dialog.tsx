@@ -22,7 +22,7 @@ import {
 } from '@/lib/platform-accounts-api';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { accountDisplayUsername } from './platform-account-display';
-import { formatAccountTime } from './platform-audit-display';
+import { AccountClassesTable } from './shared/account-classes-table';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
 import { ContentActivity } from './shared/content-activity';
@@ -75,13 +75,6 @@ function serializeOverrides(grants: ReadonlySet<string>, denies: ReadonlySet<str
     ...[...denies].map((permission) => `d:${permission}`),
   ];
   return entries.sort().join('|');
-}
-
-function classStatus(expiresAt?: string | null) {
-  if (!expiresAt) return { label: '有效', tone: 'success' as const };
-  const date = new Date(expiresAt);
-  if (Number.isNaN(date.getTime()) || date.getTime() > Date.now()) return { label: '有效', tone: 'success' as const };
-  return { label: '已过期', tone: 'neutral' as const };
 }
 
 export function PlatformAccountEditDialog({
@@ -470,46 +463,7 @@ export function PlatformAccountEditDialog({
               </TabsContent>
 
               <TabsContent value="classes" className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden pt-1">
-                {account.classes.length ? (
-                  <div className="min-h-0 flex-1 overflow-y-auto border border-border">
-                    <table className="w-full border-collapse text-left text-sm" aria-label="关联班级">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
-                          <th className="px-3.5 py-2.5 font-medium">班级名称</th>
-                          <th className="px-3.5 py-2.5 font-medium">关系身份</th>
-                          <th className="px-3.5 py-2.5 font-medium">状态</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {account.classes.map((item) => {
-                          const state = classStatus(item.expiresAt);
-                          const relationLabel = item.relation === 'teacher' ? '任课老师' : item.relation === 'learner' ? '所属学员' : '关联班级';
-                          return (
-                            <tr key={`${item.id}:${item.relation ?? ''}`}>
-                              <td className="px-3.5 py-2.5">
-                                <div className="font-medium">{item.name}</div>
-                                {item.code ? <div className="font-mono text-xs text-muted-foreground">{item.code}</div> : null}
-                              </td>
-                              <td className="px-3.5 py-2.5 text-muted-foreground">{relationLabel}</td>
-                              <td className="px-3.5 py-2.5">
-                                <span className={`admin-pill admin-pill-${state.tone}`}>{state.label}</span>
-                                {item.expiresAt ? (
-                                  <span className="ml-2 font-mono text-xs text-muted-foreground tabular-nums">
-                                    {formatAccountTime(item.expiresAt)}
-                                  </span>
-                                ) : null}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="flex flex-1 items-center justify-center border border-border text-sm text-muted-foreground">
-                    暂无关联班级
-                  </div>
-                )}
+                <AccountClassesTable classes={account.classes} emptyLabel="暂无关联班级" rounded={false} />
               </TabsContent>
             </Tabs>
           </div>

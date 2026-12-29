@@ -17,14 +17,9 @@ import { fetchIdentityOperation, fetchPermissionCatalog, fetchPlatformAccount, f
   type AccountRoleInput, type IdentityOperation, type PlatformAccount, type PlatformAccountDetail, type PlatformAccountScope, type PlatformRole, type RoleScope } from '@/lib/platform-accounts-api';
 import { AccountPasswordRecord } from './account-password-record';
 import { IdentityOperationPanel } from './identity-operation-panel';
-import { IdentityOperationReconcileDialog } from './identity-operation-reconcile-dialog';
-import {
-  PasswordResetFailureState,
-  PasswordResetInputField,
-  PasswordResetPendingState,
-  PasswordResetSuccessHeader,
-  validateCustomPassword,
-} from './password-reset-controls';
+import { PasswordResetInputField, validateCustomPassword } from './password-reset-controls';
+import { AccountClassesTable } from './shared/account-classes-table';
+import { PasswordResetOperationView, useOperationPolling } from './shared/password-reset-operation-view';
 import { accountClassLabel, accountDisplayUsername, accountStatusLabel, accountTargetLabel } from './platform-account-display';
 import { auditActionLabel, formatAccountTime } from './platform-audit-display';
 import { AdminDialog } from './shared/admin-dialog';
@@ -58,13 +53,6 @@ function AccountRolePicker({ roles, account, classes, value, onChange, disabled 
 }
 
 export type AccountAction = 'edit' | 'password' | 'active' | 'disabled' | 'grant';
-
-function classRelationStatus(expiresAt?: string | null) {
-  if (!expiresAt) return { label: '有效', tone: 'success' as const };
-  const date = new Date(expiresAt);
-  if (Number.isNaN(date.getTime()) || date.getTime() > Date.now()) return { label: '有效', tone: 'success' as const };
-  return { label: '已过期', tone: 'neutral' as const };
-}
 
 export function PlatformAccountDetailDialog({ id, actorId, token, writable, roles, onEdit, onClose, onChanged, onNotice, presentation = 'dialog',
   scope, initialAction, returnFocusId }: {
@@ -232,44 +220,7 @@ export function PlatformAccountDetailDialog({ id, actorId, token, writable, role
             )}
           </TabsContent>
           <TabsContent value="classes" className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden pt-1">
-            {data.classes.length ? (
-              <div className="min-h-0 flex-1 overflow-y-auto rounded-[var(--radius)] border border-border bg-card">
-                <table className="w-full border-collapse text-left text-sm" aria-label="关联班级">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
-                      <th className="px-3.5 py-2.5 font-medium">班级名称</th>
-                      <th className="px-3.5 py-2.5 font-medium">关系身份</th>
-                      <th className="px-3.5 py-2.5 font-medium">状态</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {data.classes.map(item => {
-                      const state = classRelationStatus(item.expiresAt);
-                      const relationLabel = item.relation === 'teacher' ? '任课老师' : item.relation === 'learner' ? '所属学员' : '关联班级';
-                      return (
-                        <tr key={`${item.id}:${item.relation ?? ''}`}>
-                          <td className="px-3.5 py-2.5">
-                            <div className="font-medium text-foreground">{item.name}</div>
-                            {item.code ? <div className="font-mono text-xs text-muted-foreground">{item.code}</div> : null}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-muted-foreground">{relationLabel}</td>
-                          <td className="px-3.5 py-2.5">
-                            <span className={`admin-pill admin-pill-${state.tone}`}>{state.label}</span>
-                            {item.expiresAt ? (
-                              <span className="ml-2 font-mono text-xs text-muted-foreground tabular-nums">{formatAccountTime(item.expiresAt)}</span>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="flex flex-1 items-center justify-center rounded-[var(--radius)] border border-border bg-card/50 text-sm text-muted-foreground">
-                此账号尚未关联班级
-              </div>
-            )}
+            <AccountClassesTable classes={data.classes} />
           </TabsContent>
           <TabsContent value="operations" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-1">
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 rounded-[var(--radius)] border border-border bg-card p-3.5 text-sm sm:grid-cols-2">
@@ -377,7 +328,6 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   const [password, setPassword] = useState('');
   const [passwordOperation, setPasswordOperation] = useState<IdentityOperation | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const [poll, setPoll] = useState(0);
   const [confirmExternalDisabled, setConfirmExternalDisabled] = useState(false);
   const [grant, setGrant] = useState<AccountRoleInput | null>(null);
   const [confirmedGrant, setConfirmedGrant] = useState(false);
@@ -387,29 +337,17 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   const operationId = useRef<string | null>(null);
-  const operationUpdateRef = useRef(onOperationUpdate);
-  operationUpdateRef.current = onOperationUpdate;
   useEffect(() => () => request.current?.abort(), []);
   const passwordError = action === 'password' ? validateCustomPassword(password) : null;
   const resetState = action === 'password' && passwordOperation ? operationState(passwordOperation) : null;
   const resetTerminal = resetState?.terminal ?? true;
-  useEffect(() => {
-    if (action !== 'password' || !passwordOperation || resetTerminal || busy || passwordOperation.errorCode || reconciling) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void fetchIdentityOperation(resolveAdminApiBaseUrl(), token, passwordOperation.id, controller.signal)
-        .then(result => {
-          if (controller.signal.aborted) return;
-          setPasswordOperation(result);
-          operationUpdateRef.current?.(result);
-          setPoll(value => value + 1);
-        })
-        .catch(failure => {
-          if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '状态查询失败，请重试。');
-        });
-    }, 1500);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [action, passwordOperation?.id, passwordOperation?.status, passwordOperation?.updatedAt, passwordOperation?.errorCode, resetTerminal, busy, reconciling, token, poll]);
+  useOperationPolling(
+    action === 'password' && Boolean(passwordOperation) && !resetTerminal && !busy && !passwordOperation?.errorCode && !reconciling,
+    passwordOperation ? `${passwordOperation.id}:${passwordOperation.status}:${passwordOperation.updatedAt ?? ''}` : null,
+    (signal) => fetchIdentityOperation(resolveAdminApiBaseUrl(), token, passwordOperation!.id, signal),
+    (result) => { setPasswordOperation(result); onOperationUpdate?.(result); },
+    (failure) => setError(failure instanceof Error ? failure.message : '状态查询失败，请重试。'),
+  );
   const dirty = displayName !== (account.displayName ?? '') || Boolean(password || grant || confirmExternalDisabled);
   const draft = useAccountDraft(dirty && (action === 'grant' || !operationId.current) && !passwordOperation, onClose);
   const locked = busy || Boolean(error && operationId.current && action !== 'grant');
@@ -527,7 +465,6 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
   const changed = () => { operationId.current = null; setError(null); };
 
   if (action === 'password') {
-    const canReadCredential = Boolean(passwordOperation?.credentialAvailable && passwordOperation.allowedActions.includes('credential'));
     return <><AdminDialog
       open
       size="standard"
@@ -539,84 +476,21 @@ function AccountActionDialog({ action, account, token, roles, returnFocusId, onI
         ? <Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
         : <><Button type="button" variant="outline" disabled={busy} onClick={draft.close}>取消</Button><Button type="submit" form="platform-account-action" disabled={busy || !ready}>{busy ? '正在重置…' : error && operationId.current ? '重试本次操作' : '确认重置'}</Button></>}
     >
-      {passwordOperation && resetState ? (
-        resetState.tone === 'success' ? (
-          <div className="grid gap-3.5">
-            <PasswordResetSuccessHeader timestamp={canReadCredential ? undefined : (passwordOperation.passwordSetAt ?? passwordOperation.updatedAt ?? passwordOperation.createdAt)} />
-            {canReadCredential ? (
-              <AccountPasswordRecord
-                key={`${passwordOperation.id}`}
-                kind="identity-operation"
-                id={passwordOperation.id}
-                token={token}
-                automatic
-                hideHeaderClose
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">密码已重置，原会话已退出。当前账号无密码查看权限。</p>
-            )}
-          </div>
-        ) : !resetState.terminal && !passwordOperation.errorCode ? (
-          <div className="grid gap-3">
-            {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-            <PasswordResetPendingState busy={busy} onRefresh={() => void refreshOrRetryPassword('refresh')} />
-          </div>
-        ) : (
-          <>
-            <PasswordResetFailureState
-              message={error || passwordOperation.errorMessage || passwordOperation.message || '密码重置未完成，请重试。'}
-              operationId={passwordOperation.id}
-              actions={
-                <>
-                  {passwordOperation.status === 'failed' ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => {
-                        setPasswordOperation(null);
-                        operationId.current = null;
-                        setError(null);
-                      }}
-                    >
-                      重新输入
-                    </Button>
-                  ) : null}
-                  {passwordOperation.retryable && passwordOperation.allowedActions.includes('retry') ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void refreshOrRetryPassword('retry')}>
-                      重试
-                    </Button>
-                  ) : null}
-                  {!resetState.terminal ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void refreshOrRetryPassword('refresh')}>
-                      刷新状态
-                    </Button>
-                  ) : null}
-                  {passwordOperation.allowedActions.includes('reconcile') ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setReconciling(true)}>
-                      核验并继续
-                    </Button>
-                  ) : null}
-                </>
-              }
-            />
-            {reconciling && passwordOperation.allowedActions.includes('reconcile') ? (
-              <IdentityOperationReconcileDialog
-                key={`${passwordOperation.id}:${passwordOperation.reconciliation.expectedUpdatedAt}`}
-                operation={passwordOperation}
-                token={token}
-                writable={!busy}
-                onClose={() => setReconciling(false)}
-                onComplete={value => {
-                  setReconciling(false);
-                  setPasswordOperation(value);
-                  onOperationUpdate?.(value);
-                }}
-              />
-            ) : null}
-          </>
-        )
+      {passwordOperation ? (
+        <PasswordResetOperationView
+          operation={passwordOperation}
+          token={token}
+          kind="identity-operation"
+          busy={busy}
+          error={error}
+          reconciling={reconciling}
+          noPermissionMessage="密码已重置，原会话已退出。当前账号无密码查看权限。"
+          onReconcilingChange={setReconciling}
+          onRestart={() => { setPasswordOperation(null); operationId.current = null; setError(null); }}
+          onRefresh={() => void refreshOrRetryPassword('refresh')}
+          onRetry={() => void refreshOrRetryPassword('retry')}
+          onReconcileComplete={(value) => { setReconciling(false); setPasswordOperation(value); onOperationUpdate?.(value); }}
+        />
       ) : (
         <form id="platform-account-action" className="grid gap-3.5" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
