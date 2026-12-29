@@ -1,6 +1,5 @@
 import { rangeClassBillingPath, teachingBillingPath } from './teaching-billing';
-import { canonicalContentDetail, contentListPathFromView, legacyContentPath, papersPath, questionsPath } from './teaching-content-paths';
-import { isKeycloakAuthMode } from './runtime-config';
+import { papersPath, questionsPath } from './teaching-content-paths';
 
 export type WorkbenchModule = 'workbench' | 'range' | 'teaching' | 'assessment';
 export type AdminAreaTone = 'violet' | 'blue' | 'green' | 'amber';
@@ -30,24 +29,22 @@ type AdminPage = AdminNavItem & {
   platformManager?: boolean;
   teachingBilling?: boolean;
   legacyAdmin?: boolean;
-  legacyOnly?: boolean;
   needsWorkspace?: boolean;
 };
 
 // Navigation and deep links share the deployed pages and their initial API dependencies.
 const PAGES: readonly AdminPage[] = [
   { module: 'workbench', href: '/admin/workbench', label: '概览', shortLabel: '概览' },
-  { module: 'workbench', tone: 'green', href: '/admin/workbench/accounts', detail: /^\/admin\/workbench\/accounts\/[^/]+$/, label: '平台用户', shortLabel: '用户', platformManager: true, permissions: ['iam.user.read', 'iam.role.assign'] },
+  { module: 'workbench', tone: 'green', href: '/admin/workbench/accounts', label: '平台用户', shortLabel: '用户', platformManager: true, permissions: ['iam.user.read', 'iam.role.assign'] },
   { module: 'workbench', tone: 'green', href: '/admin/workbench/roles', detail: /^\/admin\/workbench\/roles\/[^/]+$/, label: '角色权限', shortLabel: '角色', platformManager: true, permissions: ['iam.role.assign'] },
   { module: 'workbench', href: '/admin/workbench/audit', label: '操作记录', shortLabel: '记录', platformManager: true, permissions: ['iam.user.read'] },
-  { module: 'workbench', href: '/admin/mcp', aliases: ['/admin/workbench/mcp'], label: 'MCP 管理', shortLabel: 'MCP', anyPermission: ['platform.mcp.use', 'platform.mcp.manage'] },
-  { module: 'workbench', href: '/admin/workbench/settings', aliases: ['/admin/settings/cloud'], label: '基础配置', shortLabel: '配置', platformManager: true, permissions: ['platform.settings.manage'] },
+  { module: 'workbench', href: '/admin/workbench/mcp', label: 'MCP 管理', shortLabel: 'MCP', anyPermission: ['platform.mcp.use', 'platform.mcp.manage'] },
+  { module: 'workbench', href: '/admin/workbench/settings', label: '基础配置', shortLabel: '配置', platformManager: true, permissions: ['platform.settings.manage'] },
   { module: 'range', href: '/admin/image-center', label: '镜像中心', shortLabel: '镜像', needsWorkspace: true, permissions: ['range.image.read'] },
   { module: 'range', href: '/admin/instances', label: '实例管理', shortLabel: '实例', needsWorkspace: true, permissions: ['range.instance.read'] },
   { module: 'range', href: '/admin/scenarios', detail: /^\/admin\/scenarios\/[^/]+$/, label: '编排中心', shortLabel: '编排', needsWorkspace: true, permissions: ['range.template.read'] },
   { module: 'range', href: '/admin/ranges', detail: /^\/admin\/ranges\/[^/]+$/, label: '编排实例', shortLabel: '实例', needsWorkspace: true, permissions: ['range.orchestration.read'] },
-  { module: 'range', href: '/admin/users', label: '用户管理', shortLabel: '用户', needsWorkspace: true, legacyAdmin: true, legacyOnly: true },
-  { module: 'range', href: '/admin/billing', aliases: ['/admin/resource-alerts'], label: '账单费用', shortLabel: '账单', needsWorkspace: true, legacyAdmin: true, platformManager: true, permissions: ['platform.settings.manage'] },
+  { module: 'range', href: '/admin/billing', label: '账单费用', shortLabel: '账单', needsWorkspace: true, legacyAdmin: true, platformManager: true, permissions: ['platform.settings.manage'] },
   { module: 'range', href: rangeClassBillingPath, label: '班级费用', shortLabel: '费用', needsWorkspace: true, teachingBilling: true },
   { module: 'teaching', href: '/admin/teaching/classes', detail: /^\/admin\/teaching\/classes\/[^/]+$/, label: '班级', shortLabel: '班级', permissions: ['teaching.class.read'] },
   { module: 'teaching', href: '/admin/teaching/learners', aliases: ['/admin/teaching/imports/new', '/admin/teaching/imports'], detail: /^\/admin\/teaching\/(?:learners|imports)\/[^/]+$/, label: '学员管理', shortLabel: '学员', permissions: ['teaching.class.read'] },
@@ -76,15 +73,13 @@ function pageFromPath(pathname: string) {
 
 export function adminAreaTone(href: string): AdminAreaTone {
   const pathname = href.split(/[?#]/, 1)[0]!;
-  if (pathname === legacyContentPath) return moduleTones.teaching;
-  const page = pageFromPath(canonicalContentDetail(pathname));
+  const page = pageFromPath(pathname);
   return page?.tone ?? moduleTones[page?.module ?? 'workbench'];
 }
 
 export function moduleFromPath(pathname: string): WorkbenchModule | null {
   if (pathname === '/admin/account') return 'workbench';
-  if (pathname === legacyContentPath) return 'teaching';
-  return pageFromPath(canonicalContentDetail(pathname))?.module ?? null;
+  return pageFromPath(pathname)?.module ?? null;
 }
 
 function effectiveWorkspace(profile: ModuleProfile, context: NavigationContext) {
@@ -115,8 +110,6 @@ function canAccessPage(profile: ModuleProfile, page: AdminPage, context: Navigat
     return profile.isPlatformManager === true || profile.permissionGrants?.some(grant => grant.scopeType === 'workspace'
       && grant.scopeId === workspaceId && grant.permissions.includes('teaching.billing.read')) === true;
   }
-  const keycloakMode = context.keycloakMode ?? isKeycloakAuthMode();
-  if (page.legacyOnly && (keycloakMode || profile.rbacMode === 'enforce')) return false;
   if (profile.rbacMode !== 'enforce') {
     if (page.module === 'teaching' || page.module === 'assessment') return false;
     if (page.platformManager && page.module === 'workbench') return profile.isPlatformManager === true;
@@ -164,7 +157,7 @@ export function moduleLinks(profile: ModuleProfile | null | undefined, context: 
 }
 
 export function allowsMissingWorkspace(pathname: string) {
-  const page = pageFromPath(canonicalContentDetail(pathname));
+  const page = pageFromPath(pathname);
   return pathname === '/admin' || pathname === '/admin/account' || Boolean(page && !page.needsWorkspace);
 }
 
@@ -188,24 +181,12 @@ export function adminLandingPath(profile: ModuleProfile | null | undefined, retu
   const fallback = defaultAdminPath(profile, context);
   const target = parseAdminReturnTo(returnTo);
   if (!profile || !target) return fallback;
-  let pathname = canonicalContentDetail(target.pathname);
-  if (pathname === legacyContentPath) {
-    const view = target.searchParams.get('view');
-    const list = view
-      ? contentListPathFromView(view)
-      : [papersPath, questionsPath].find(path => canAccessAdminPath(profile, path, context));
-    if (!list) return fallback;
-    pathname = list;
-  }
-  return canAccessAdminPath(profile, pathname, context) ? `${pathname}${target.search}${target.hash}` : fallback;
+  return canAccessAdminPath(profile, target.pathname, context) ? `${target.pathname}${target.search}${target.hash}` : fallback;
 }
 
 export function canAccessAdminPath(profile: ModuleProfile | null | undefined, path: string, context: NavigationContext = {}): boolean {
   if (!profile) return false;
-  if (path === legacyContentPath) {
-    return canAccessAdminPath(profile, papersPath, context) || canAccessAdminPath(profile, questionsPath, context);
-  }
-  const pathname = canonicalContentDetail(path);
+  const pathname = path;
   if (pathname === '/admin/account' || pathname === '/admin') return true;
   const page = pageFromPath(pathname);
   if (!page) return false;

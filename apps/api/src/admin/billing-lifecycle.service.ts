@@ -1,5 +1,8 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type BillingLedgerResourceRecord, type BillingLineItemRecord, type BillingSourceInstance, type BillingSourceJob } from './admin.repository';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { BillingLedgerResourceRecord, BillingLineItemRecord, BillingSourceInstance, BillingSourceJob, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { listBillingLineItemsQuery, listRangeLaunchReceiptsQuery, listVisibleCreatorUsernames } from '../database/admin-transactions.service';
+import { getPlatformImageAssetByIdQuery } from '../database/admin-queries';
 import { BillingReconciliationRepository, type BillingCoverageView } from './billing-reconciliation.repository';
 import { BILLING_REASONS, billingKey, billingDates, billingDateText, independentBillResource } from './billing-reconciliation-types';
 import { loadPlatformBillingProof, isPlatformCreatedLedger, type PlatformBillingProof } from './billing-platform-scope';
@@ -70,9 +73,7 @@ function coverageWindow(ledger: BillingLedgerResourceRecord, window: ReturnType<
 export class BillingLifecycleService {
     private readonly readCache = new Map<string, { loadedAt: number; value: Awaited<ReturnType<BillingLifecycleService['load']>> }>();
     private readonly pendingReads = new Map<string, ReturnType<BillingLifecycleService['load']>>();
-    constructor(
-    @Inject(ADMIN_REPOSITORY)
-    private readonly repository: AdminRepository, private readonly reconciliation: BillingReconciliationRepository) { }
+    constructor(private readonly prisma: PrismaService, private readonly reconciliation: BillingReconciliationRepository) { }
     private async failedBeforeResourceCreation(instance: BillingSourceInstance, jobs: BillingSourceJob[], accountUid?: string | null) {
         if (!['create_failed','destroyed'].includes(instance.status) || !accountUid) return false;
         try { if (patrolResourceIdentities(instance.resourceSummary).length) return false; } catch { return false; }
@@ -81,8 +82,9 @@ export class BillingLifecycleService {
             || job.jobType === 'retry' && !['create','destroy'].includes(job.topologySnapshot?.operation ?? ''))) return false;
         const attempts = ownJobs.filter(job => job.jobType === 'create' || job.jobType === 'retry' && job.topologySnapshot?.operation === 'create');
         if (!attempts.length || attempts.some(job => job.status !== 'failed' || !job.startedAt || !job.finishedAt)) return false;
+        const listSteps = (jobId: string) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>;
         if (instance.instanceMode === 'single') {
-            const evidence = await Promise.all(ownJobs.map(async job => ({ job, steps: (await this.repository.listProvisionJobStepLogs(job.id))
+            const evidence = await Promise.all(ownJobs.map(async job => ({ job, steps: (await listSteps(job.id))
                 .filter(step => step.jobId === job.id && step.cloudWorkspaceId === job.cloudWorkspaceId) })));
             const projections = evidence.map(({job,steps}) => buildProvisionJobEvidence(job,steps,ownJobs,[],instance));
             if (projections.some(row => row.invalidInventoryCount || row.inventories.some(item => Object.keys(item.resources).length))
@@ -91,7 +93,7 @@ export class BillingLifecycleService {
             return attempts.every(job => rejections.some(row => row.sourceProvisionJobId === job.id));
         }
         const proofs = await Promise.all(attempts.map(async job => {
-            const steps = (await this.repository.listProvisionJobStepLogs(job.id)).filter(step => step.jobId === job.id && step.cloudWorkspaceId === job.cloudWorkspaceId);
+            const steps = (await listSteps(job.id)).filter(step => step.jobId === job.id && step.cloudWorkspaceId === job.cloudWorkspaceId);
             // A failed render is before cloud creation. Empty ledgers or successful cleanup alone cannot establish this.
             if (!steps.some(step => step.stepName === 'render_template' && step.status === 'failed' && step.startedAt && step.finishedAt
                 && step.startedAt >= job.startedAt! && step.finishedAt <= job.finishedAt!)
@@ -113,7 +115,7 @@ export class BillingLifecycleService {
         const scope = getCurrentCloudWorkspaceScope(), workspace = requireCurrentCloudWorkspaceId();
         if (!scope || 'system' in scope)
             throw new BadRequestException('请选择已核验的云账号空间。');
-        const all = currentPlatformBillingProof(await loadPlatformBillingProof(this.repository, {display}), readPlatformBillingStartedAt());
+        const all = currentPlatformBillingProof(await loadPlatformBillingProof(this.prisma, {display}), readPlatformBillingStartedAt());
         const manager = scope.isPlatformManager === true || scope.isBillingWorker === true;
         const visible = (row: {
             cloudWorkspaceId?: string;
@@ -150,28 +152,29 @@ export class BillingLifecycleService {
         const compact = display && typeof this.reconciliation.displayQueryStatus === 'function';
         const billWindow = {startAt: window.startAt, endAt: window.endAt};
         const [{ all, scope, workspace, manager, ledgers, proof, visible }, users, allTasks, settings, prefetchedItems] = await Promise.all([
-            this.loadProof(compact), this.repository.listPlatformUsers(),
+            this.loadProof(compact), this.prisma.platformUser.findMany({ where: { isPlatformManager: false }, orderBy: { createdAt: 'desc' } }),
             compact ? [] : typeof this.reconciliation.taskSummaries === 'function' ? this.reconciliation.taskSummaries() : this.reconciliation.tasks(), this.reconciliation.settings(),
             // The scoped billing rows can arrive alongside provenance; they are still verified against it below.
-            compact ? this.repository.listBillingLineItems(billWindow) : null,
+            compact ? listBillingLineItemsQuery(this.prisma, billWindow) : null,
         ]);
-        const instances = all.sourceInstances ?? await this.repository.listRangeInstances();
+        const instances = all.sourceInstances ?? (await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[]);
         const list = instances.filter(visible);
         const lastComplete = new Date(Date.parse(billingDayText(new Date()) + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
         const bounds = new Map(ledgers.map(ledger => [ledger.id, coverageWindow(ledger, window, lastComplete)]));
         const ledgerIds = ledgers.map(row => row.id);
+        const batchIds = [...new Set(list.flatMap(row => row.singleInstanceBatchId ? [row.singleInstanceBatchId] : []))];
         const [batches, rawItems, jobs, units, receipts, queryStatus] = await Promise.all([
-            this.repository.listSingleInstanceBatchNames([...new Set(list.flatMap(row => row.singleInstanceBatchId ? [row.singleInstanceBatchId] : []))]),
-            prefetchedItems ?? this.repository.listBillingLineItems({ ...billWindow,
+            batchIds.length ? this.prisma.singleInstanceBatch.findMany({ where: { id: { in: batchIds } }, select: { id: true, name: true } }) : Promise.resolve([]),
+            prefetchedItems ?? listBillingLineItemsQuery(this.prisma, { ...billWindow,
                 // A new snapshot can still be billed through an older ECS source.
                 matchedLedgerIds: [...new Set([...ledgers.map(row => row.id),
                     ...(proof.snapshotParentProof?.ledgers.filter(row => row.cloudResourceType === 'ecs').map(row => row.id) ?? [])])] }),
-            all.sourceJobs ?? this.repository.listProvisionJobs(),
+            all.sourceJobs ?? (this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>),
             compact ? this.reconciliation.displayUnits([...bounds].flatMap(([ledgerId, range]) => {
                 const to = range.probe ? range.lastDay : range.to;
                 return range.from <= to ? [{ledgerId, from:range.from, to, probe:range.probe}] : [];
             }), ledgerIds) : this.reconciliation.units(ledgerIds, window.startAtText, window.endAtText),
-            this.repository.listRangeLaunchReceipts(list.filter(row => row.instanceMode === 'range').map(row => row.id)),
+            listRangeLaunchReceiptsQuery(this.prisma, list.filter(row => row.instanceMode === 'range').map(row => row.id)),
             compact ? this.reconciliation.displayQueryStatus(ledgerIds) : null,
         ]);
         const visibleIds=new Set(ledgers.map(row=>row.id));
@@ -242,7 +245,7 @@ export class BillingLifecycleService {
             const importId = ledger.tagsSnapshot.PlatformImageImportJobId;
             const key = ledger.cloudResourceType === 'oss_bucket' ? 'bucket:' + ledger.id : origin ? 'image-export:' + origin.id : importId ? 'image-import:' + importId : asset ? 'image:' + asset : 'resource:' + ledger.id;
             if (!entryResources.has(key)) {
-                const image = asset ? await this.repository.getPlatformImageAssetById(asset) : null;
+                const image = asset ? await getPlatformImageAssetByIdQuery(this.prisma, asset) : null;
                 const sourceName = instanceById.get(origin?.sourceRangeInstanceId ?? ledger.rangeInstanceId ?? '')?.name;
                 roots.push({ id: key, kind: ledger.cloudResourceType === 'oss_bucket' ? 'platform_bucket' : ['snapshot','image'].includes(ledger.cloudResourceType) ? 'platform_image' : 'resource', name: image?.displayName ?? (sourceName && ['snapshot','image'].includes(ledger.cloudResourceType) ? sourceName + ' · 镜像 / 快照' : ledger.cloudResourceId),
                     ownerUserId: null, batch: null, createdAt: ledger.billingStartAt, instanceStatus: origin?.status ?? null, plannedExpiresAt: null, instanceId: null,
@@ -258,7 +261,7 @@ export class BillingLifecycleService {
             const id = 'image-export:' + artifact.id;
             if (entryResources.has(id) || billingDayText(artifact.createdAt) < window.startAtText || billingDayText(artifact.createdAt) > window.endAtText) continue;
             const source = instanceById.get(artifact.sourceRangeInstanceId);
-            const asset = artifact.platformImageAssetId ? await this.repository.getPlatformImageAssetById(artifact.platformImageAssetId) : null;
+            const asset = artifact.platformImageAssetId ? await getPlatformImageAssetByIdQuery(this.prisma, artifact.platformImageAssetId) : null;
             roots.push({ id, kind: 'platform_image', name: asset?.displayName ?? (source?.name ? source.name + ' · 镜像导出' : '镜像导出'), ownerUserId: null,
                 batch: null, createdAt: artifact.createdAt, instanceStatus: artifact.status, plannedExpiresAt: null, instanceId: null,
                 sourceInstanceId: artifact.sourceRangeInstanceId, sourceInstanceName: source?.name ?? null, sourcePackedImageArtifactIds: [artifact.id] });
@@ -350,8 +353,8 @@ export class BillingLifecycleService {
         for (const row of items) if (row.matchedLedgerId) { const list = itemsByLedger.get(row.matchedLedgerId) ?? []; list.push(row); itemsByLedger.set(row.matchedLedgerId, list); }
         const entryInstanceIds = new Set(roots.flatMap(root => root.instanceId ? [root.instanceId] : []));
         const missingOwnerIds = [...new Set(roots.flatMap(root => root.ownerUserId && !names.has(root.ownerUserId) ? [root.ownerUserId] : []))];
-        if (missingOwnerIds.length && typeof this.repository.listCreatorUsernames === 'function') {
-            for (const user of await this.repository.listCreatorUsernames(missingOwnerIds)) names.set(user.id, user.username);
+        if (missingOwnerIds.length) {
+            for (const user of await listVisibleCreatorUsernames(this.prisma, missingOwnerIds)) names.set(user.id, user.username);
         }
         const ledgerInstances = new Set(all.ledgers.map(row => row.rangeInstanceId));
         const failedCreates = new Set(jobs.filter(job => ['create', 'retry', 'update'].includes(job.jobType) && job.status === 'failed').map(job => job.rangeInstanceId));

@@ -1,51 +1,21 @@
-import type {
-  McpManagementConfigView,
-  McpServiceHealthStatus,
-  UpdateMcpConfigInput,
-} from '@aliyun-cyber-range/platform-api-client';
+import type { McpManagementConfigView, McpServiceHealthStatus, UpdateMcpConfigInput } from '@aliyun-cyber-range/platform-api-client';
 import { renderMcpAgentPrompt } from '@aliyun-cyber-range/scenario-runtime';
+import { apiRequest } from './api-client';
 
-import { createAdminHeaders, readJson } from './admin-api';
+export type { McpManagementConfigView, McpServiceHealthStatus, UpdateMcpConfigInput };
 
-export type {
-  McpManagementConfigView,
-  McpServiceHealthStatus,
-  UpdateMcpConfigInput,
-};
-
-export async function fetchMcpManagementConfig(
-  apiBaseUrl: string,
-  token: string,
-  signal?: AbortSignal,
-): Promise<McpManagementConfigView> {
-  const response = await fetch(`${apiBaseUrl}/admin/mcp/config`, {
-    headers: createAdminHeaders(token, null),
-    cache: 'no-store',
-    signal,
-  });
-  return readJson<McpManagementConfigView>(response);
+export function fetchMcpManagementConfig(apiBaseUrl: string, token: string, signal?: AbortSignal) {
+  return apiRequest<McpManagementConfigView>(apiBaseUrl, token, '/admin/mcp/config', { workspaceId: null, cache: 'no-store', signal });
 }
 
-export async function updateMcpManagementConfig(
-  apiBaseUrl: string,
-  token: string,
-  payload: UpdateMcpConfigInput,
-): Promise<McpManagementConfigView> {
-  const response = await fetch(`${apiBaseUrl}/admin/mcp/config`, {
-    method: 'PATCH',
-    headers: createAdminHeaders(token, null),
-    body: JSON.stringify(payload),
-  });
-  return readJson<McpManagementConfigView>(response);
+export function updateMcpManagementConfig(apiBaseUrl: string, token: string, payload: UpdateMcpConfigInput) {
+  return apiRequest<McpManagementConfigView>(apiBaseUrl, token, '/admin/mcp/config', { method: 'PATCH', workspaceId: null, body: payload });
 }
 
 export function resolveMcpEndpointUrl(mcpPublicUrl: string | null | undefined): string {
   const configured = mcpPublicUrl?.trim();
   if (configured) return configured;
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/mcp`;
-  }
-  return 'http://localhost:8787/mcp';
+  return typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}/mcp` : 'http://localhost:8787/mcp';
 }
 
 export function buildRenderedAgentPrompt(
@@ -55,43 +25,16 @@ export function buildRenderedAgentPrompt(
   return renderMcpAgentPrompt(template, options);
 }
 
-export type McpCliCommandItem = {
-  id: 'claude' | 'codex' | 'orca';
-  label: string;
-  command: string;
-};
+export type McpCliCommandItem = { id: 'claude' | 'codex' | 'orca'; label: string; command: string };
 
 export function buildMcpCliCommands(mcpUrl: string): readonly McpCliCommandItem[] {
   return [
-    {
-      id: 'claude',
-      label: 'Claude Code',
-      command: `claude mcp add --transport http aliyun-cyber-range ${mcpUrl}`,
-    },
-    {
-      id: 'codex',
-      label: 'Codex CLI',
-      command: `codex mcp add aliyun-cyber-range --url ${mcpUrl}`,
-    },
-    {
-      id: 'orca',
-      label: '通用 / Orca',
-      command: `mcp add --name aliyun-cyber-range --transport http --url ${mcpUrl}`,
-    },
+    { id: 'claude', label: 'Claude Code', command: `claude mcp add --transport http aliyun-cyber-range ${mcpUrl}` },
+    { id: 'codex', label: 'Codex CLI', command: `codex mcp add aliyun-cyber-range --url ${mcpUrl}` },
+    { id: 'orca', label: '通用 / Orca', command: `mcp add --name aliyun-cyber-range --transport http --url ${mcpUrl}` },
   ];
 }
 
 export function buildMcpClientJson(mcpUrl: string): string {
-  return JSON.stringify(
-    {
-      mcpServers: {
-        'aliyun-cyber-range': {
-          type: 'http',
-          url: mcpUrl,
-        },
-      },
-    },
-    null,
-    2,
-  );
+  return JSON.stringify({ mcpServers: { 'aliyun-cyber-range': { type: 'http', url: mcpUrl } } }, null, 2);
 }

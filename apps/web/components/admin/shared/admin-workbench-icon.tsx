@@ -8,7 +8,7 @@ export type WorkbenchIconProps = {
 export const imageSourceIcons = {
   platform: { icon: Layers, tone: 'green' },
   mine: { icon: Users, tone: 'blue' },
-  mogong: { icon: Boxes, tone: 'red' },
+  containers: { icon: Boxes, tone: 'red' },
   cloud: { icon: Cloud, tone: 'yellow' },
 } as const satisfies Record<string, WorkbenchIconProps>;
 

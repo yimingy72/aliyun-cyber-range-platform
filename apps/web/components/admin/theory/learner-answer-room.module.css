@@ -33,7 +33,6 @@
 .flagEntry { display: grid; gap: 8px; min-width: 0; }
 :global(html[data-platform-theme]) .flagEntry textarea { min-height: 2.5rem; max-height: 12rem; overflow-y: auto; font-family: var(--font-mono, monospace); caret-color: var(--primary); }
 .flagEntry .answerControls { justify-content: flex-end; }
-:global(html[data-platform-theme='cel']) .flagEntry .answerControls button:disabled { opacity: 1; background: #e5e7eb; color: #374151; border-color: #6b7280; }
 .flagEntry .verdict { margin-inline-end: auto; }
 .options { display: grid; gap: 8px; }
 .answerOption { display: grid; grid-template-columns: auto auto minmax(0,1fr); gap: 8px; align-items: baseline; min-height: 2.75rem; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
@@ -62,14 +61,13 @@
 .cardLegend span { display: inline-flex; align-items: center; gap: 4px; }
 .cardLegend svg { width: .75rem; height: .75rem; }
 .answerCard [data-progress='empty'] { background: var(--card); }
-.answerCard [data-progress='partial'] { color: var(--dense-warning-text, var(--cel-ink)); background: var(--dense-warning, var(--cel-yellow)); border-color: currentColor; }
-.answerCard [data-progress='complete'] { color: var(--dense-info-text, var(--cel-ink)); background: var(--dense-info, var(--cel-blue)); border-color: currentColor; }
+.answerCard [data-progress='partial'] { color: var(--dense-warning-text, #854d0e); background: var(--dense-warning, #fefce8); border-color: currentColor; }
+.answerCard [data-progress='complete'] { color: var(--dense-info-text, #1d4ed8); background: var(--dense-info, #eff6ff); border-color: currentColor; }
 .cardKeys button[aria-current] { outline: 2px solid var(--ring); outline-offset: 1px; font-weight: 700; }
 .cardKeys button:focus-visible { box-shadow: inset 0 -3px var(--ring); }
 .submitSummary { display: grid; gap: 12px; font-size: .875rem; }
 .submitSummary p { overflow-wrap: anywhere; }
 .submitWarning { padding: 10px 12px; border: 1px solid var(--border); background: var(--muted); }
-:global(html[data-platform-theme='cel']) :is(.answerToolbar, .answerCard, .questionPanel) { border: 2px solid var(--cel-ink); border-radius: 0; }
 :global(html[data-platform-theme='kontur-paper']) :is(.answerToolbar, .answerCard, .questionPanel) { border: 1px solid var(--kontur-line); border-radius: 0; }
 :global(html[data-platform-theme='kontur-paper']) .cardHeading { background: var(--kontur-table-head); }
 :global(html[data-platform-theme='kontur-paper']) .answerCard [data-progress='partial'] { color: var(--kontur-amber-text); background: var(--kontur-amber-tint); border-color: var(--kontur-amber); }

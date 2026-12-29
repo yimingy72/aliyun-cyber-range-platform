@@ -1,7 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, SingleInstanceNetworkProfileRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { getCurrentCloudWorkspaceScope, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { ResourcePatrolRepository } from './resource-patrol.repository';
@@ -41,7 +42,7 @@ const safeError = (error: unknown) => error instanceof CloudPatrolReadError && /
 @Injectable()
 export class ResourceAlertsService {
   private readonly logger = new Logger(ResourceAlertsService.name);
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
+  constructor(private readonly prisma: PrismaService,
     private readonly systemConfig: SystemConfigService, private readonly store: ResourcePatrolRepository,
     private readonly cloud: ResourcePatrolCloudClient,
     @Optional() private readonly containerPool?: ContainerHostPoolService,
@@ -315,10 +316,16 @@ export class ResourceAlertsService {
 
   private async inventoryData(accountUid: string, provider: string) {
     const cloudWorkspaceId = requireCurrentCloudWorkspaceId();
-    const [instances,jobs,ledgers,profiles] = await Promise.all([this.repository.listRangeInstances(), this.repository.listProvisionJobs(),
-      this.repository.listBillingLedgerResources(), this.repository.listSingleInstanceNetworkProfiles()]);
-    const inventories = await readPatrolInventories(this.repository,instances,jobs,{ accountUid,provider,cloudWorkspaceId });
-    return { instances,jobs,ledgers,profiles,inventories };
+    const [instances, jobs, ledgers, profiles] = await Promise.all([
+      this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+      this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+      this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<BillingLedgerResourceRecord[]>,
+      this.prisma.singleInstanceNetworkProfile.findMany() as unknown as Promise<SingleInstanceNetworkProfileRecord[]>,
+    ]);
+    const inventories = await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, instances, jobs, { accountUid, provider, cloudWorkspaceId });
+    return { instances, jobs, ledgers, profiles, inventories };
   }
 
   private async observeRegion(account: SystemCloudAccountContext, data: Awaited<ReturnType<ResourceAlertsService['inventoryData']>>,
@@ -493,9 +500,9 @@ export class ResourceAlertsService {
   }
 
   private async unchangedInactive(observed: RangeInstanceRecord) {
-    const current = await this.repository.getRangeInstanceById(observed.id);
+    const current = await this.prisma.rangeInstance.findUnique({ where: { id: observed.id } }) as unknown as RangeInstanceRecord | null;
     if (!current || !inactive.has(current.status) || current.updatedAt.getTime() !== observed.updatedAt.getTime()) return false;
-    const job = current.lastJobId ? await this.repository.getProvisionJobById(current.lastJobId) : null;
+    const job = current.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: current.lastJobId } }) : null;
     return !job || !['pending','running'].includes(job.status);
   }
 

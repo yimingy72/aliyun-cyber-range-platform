@@ -33,8 +33,6 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'PUT', path: /^\/admin\/platform-images\/[^/]+\/tags$/, all: ['range.image.write'] },
   { method: 'POST', path: /^\/admin\/platform-images\/[^/]+\/(?:publish|unpublish)$/, all: ['range.image.publish'] },
   { method: 'DELETE', path: /^\/admin\/platform-images\/[^/]+(?:\/cloud-image)?$/, all: ['range.image.delete'] },
-  { method: 'GET', path: /^\/admin\/image-catalog\/mogong$/, all: ['range.image.read'] },
-  { method: 'POST', path: /^\/admin\/image-catalog\/mogong\/\d+\/collect$/, all: ['range.image.write'] },
   { method: 'DELETE', path: /^\/admin\/image-catalog\/custom\/[^/]+$/, all: ['range.image.delete'] },
   { method: 'GET', path: /^\/admin\/image-imports(?:\/[^/]+(?:\/slo\/segments)?)?$/, all: ['range.image.private.read'] },
   { method: 'POST', path: /^\/admin\/image-imports(?:\/[^/]+\/(?:complete|retry|slo\/segment-url))?$/, all: ['range.image.write'] },
@@ -43,7 +41,6 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   { method: 'POST', path: /^\/admin\/image-exports(?:\/[^/]+\/cancel)?$/, all: ['range.image.write'] },
   { method: 'GET', path: /^\/admin\/packed-images(?:\/[^/]+)?$/, all: ['range.image.private.read'] },
   { method: 'POST', path: /^\/admin\/packed-images\/[^/]+\/verify$/, all: ['range.image.write'] },
-  { method: 'GET', path: /^\/admin\/scenarios\/mogong-archive(?:\/\d+)?$/, all: ['range.template.write'] },
   { method: 'GET', path: /^\/admin\/scenarios(?:\/[^/]+)?$/, all: ['range.template.read'] },
   { method: 'POST', path: /^\/admin\/scenarios(?:\/[^/]+\/(?:clone|validate-and-save))?$/, all: ['range.template.write'] },
   { method: 'PATCH', path: /^\/admin\/scenarios\/[^/]+$/, all: ['range.template.write'] },
@@ -102,7 +99,7 @@ export const API_PERMISSION_RULES: readonly ApiPermissionRule[] = [
   }),
   // Existing administrative services still apply their ownership and resource-state checks.
   ...['GET', 'POST', 'PATCH', 'DELETE'].map((method): ApiPermissionRule => ({ method,
-    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|tencent-cloud|openstack|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
+    path: /^\/admin\/(?:system-config|cloud-contexts|cloud-workspaces|openstack|resource-alerts|billing|image-catalog|platform-container-images|platform-image-tags)(?:\/.*)?$/,
     all: ['platform.settings.manage'], platform: true })),
 ];
 

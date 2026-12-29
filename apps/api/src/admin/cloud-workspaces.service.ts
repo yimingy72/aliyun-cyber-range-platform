@@ -7,7 +7,7 @@ import { platformRbacMode } from '../authorization/permission-catalog';
 import { lockAuthorization } from '../authorization/authorization-invariants';
 import { hasPermission, isPlatformAdmin, type AccessGrant } from '../authorization/platform-access';
 import { PlatformAccessService } from '../authorization/platform-access.service';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CloudAccountContextsService } from './cloud-account-contexts.service';
 import { decryptCloudCredential } from './cloud-credential-encryption';
 import { probeOpenStackObjectStorage } from './openstack-swift-client';
@@ -352,7 +352,6 @@ export class CloudWorkspacesService {
       && context.provider === space.provider && context.accountUid === space.accountUid);
     const activeReady = !space.isReadOnly && Boolean(active);
     const isAlibaba = space.provider === 'alibaba_cloud';
-    const isTencent = space.provider === 'tencent_cloud';
     const isOpenStack = space.provider === 'openstack';
     return {
       ...(discloseDetails ? space : { id: space.id, provider: space.provider, displayName: space.displayName, isReadOnly: space.isReadOnly, accountUid: null, activeCloudAccountContextId: null }),
@@ -372,14 +371,13 @@ export class CloudWorkspacesService {
       }) : [],
       capabilities: {
         provisioning: activeReady,
-        rangeProvisioning: activeReady
-          && (isAlibaba || isOpenStack || (isTencent && process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1')),
-        imageImport: activeReady && (isTencent || isOpenStack
+        rangeProvisioning: activeReady && (isAlibaba || isOpenStack),
+        imageImport: activeReady && (isOpenStack
           || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
         imageExport: activeReady && isOpenStack,
         objectStorage: activeReady && (isOpenStack
           ? openStackObjectStorage
-          : isTencent || Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
+          : Boolean(active?.imageImportBucket && active.bucketStatus === 'ready')),
         billingSync: activeReady,
         powerControl: activeReady,
         nodeReset: activeReady,

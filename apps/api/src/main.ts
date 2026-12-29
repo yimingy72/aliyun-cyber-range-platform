@@ -6,7 +6,6 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { configureApp } from './bootstrap/configure-app';
 import { RecoveryStandbyGuard } from './bootstrap/recovery-standby.guard';
-import { OidcAdminBootstrapService } from './oidc-admin-bootstrap.service';
 
 async function bootstrap() {
   readRecoveredKeys();
@@ -14,7 +13,6 @@ async function bootstrap() {
   if (cloudExecutionHeld()) app.useGlobalGuards(new RecoveryStandbyGuard());
   configureApp(app);
   await app.init();
-  if (process.env.PLATFORM_AUTH_MODE !== 'keycloak') await app.get(OidcAdminBootstrapService).initialize();
   await app.listen(process.env.API_PORT ?? 3001);
 }
 

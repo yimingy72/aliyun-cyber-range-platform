@@ -26,7 +26,7 @@ const API_PATTERNS = [
   /^scripts\/openstack\/tunnel\//,
   /^scripts\/dev\/start-postgres\.sh$/,
   /^scripts\/dev\/stop-postgres\.sh$/,
-  /^deploy\/current-system\/Caddyfile\.openstack/,
+  /^deploy\/current-system\/Caddyfile\.(?:openstack|routes\.inc)/,
   /^deploy\/current-system\/docker-compose\.openstack\.yml$/,
   /^docs\/openstack-production-deployment\.md$/,
   /^docs\/product\/training-platform-plan\/templates\/学员批量创建模板\.xlsx$/,
@@ -49,6 +49,7 @@ const MCP_PATTERNS = [
 
 const SCRIPTS_DEPLOY_PATTERNS = [
   /^scripts\//,
+  /^skills\//,
   /^deploy\//,
   /^docker-compose[^/]*\.ya?ml$/,
   /^infra\/keycloak(?:-unified)?\//,
@@ -70,13 +71,9 @@ const OPENTOFU_PATTERNS = [
   /^infra\/terraform\//,
   /^scripts\/provider\//,
   /^scripts\/dev\/validate-opentofu-example\.sh$/,
-  /^scripts\/dev\/validate-tencentcloud-opentofu\.sh$/,
-  /^scripts\/dev\/download-[^/]+-provider\.sh$/,
+  /^scripts\/dev\/download-(?:[^/]+-)?provider\.sh$/,
   /^scripts\/docker\/seed-provider-mirror\.sh$/,
-  /^scripts\/docker\/tencentcloud-iac\.Dockerfile$/,
-  /^scripts\/docker\/check-tencentcloud-[^/]+\.cjs$/,
   /^scripts\/openstack\//,
-  /^deploy\/current-system\/scripts\/docker\/seed-provider-mirror\.sh$/,
   /^packages\/iac-runner\//,
   /^apps\/api\/src\/provisioning\//,
   /^apps\/api\/src\/admin\/single-instance-opentofu-execution\.service\.ts$/,
@@ -125,7 +122,6 @@ export function classifyChangedFiles(rawFiles, context = {}) {
   const runAll = forceFull || globalChanged;
 
   const providerAlicloudRebuild = files.some((file) => /^scripts\/provider\/alicloud-fast-wait\//.test(file));
-  const providerTencentRebuild = files.some((file) => /^scripts\/provider\/tencentcloud-idempotency\//.test(file));
 
   const api = runAll || files.some((file) => matchAny(file, API_PATTERNS) || isUnknownSharedPackage(file));
   const web = runAll || files.some((file) => matchAny(file, WEB_PATTERNS) || isUnknownSharedPackage(file));
@@ -142,7 +138,6 @@ export function classifyChangedFiles(rawFiles, context = {}) {
     scripts_deploy: scriptsDeploy,
     opentofu,
     provider_alicloud_rebuild: providerAlicloudRebuild,
-    provider_tencent_rebuild: providerTencentRebuild,
     docker_build: dockerBuild,
   };
 }

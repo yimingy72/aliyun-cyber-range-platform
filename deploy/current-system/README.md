@@ -25,7 +25,7 @@
 - [apps/api/Dockerfile](./apps/api/Dockerfile)
 - [apps/web/Dockerfile](./apps/web/Dockerfile)
 - [apps/mcp/Dockerfile](./apps/mcp/Dockerfile)
-- [scripts/docker/seed-provider-mirror.sh](./scripts/docker/seed-provider-mirror.sh)
+- [scripts/docker/seed-provider-mirror.sh](../../scripts/docker/seed-provider-mirror.sh)
 - [.env.example](./.env.example)
 - `images/image-manifest.txt`
 

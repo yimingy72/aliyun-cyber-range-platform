@@ -63,13 +63,8 @@ locals {
     },
   ]
 
-  network_zone_map = {
-    for zone in local.normalized_network_zones : zone.key => zone
-  }
-
-  host_map = {
-    for host in local.normalized_hosts : host.key => host
-  }
+  network_zone_map = { for zone in local.normalized_network_zones : zone.key => zone }
+  host_map         = { for host in local.normalized_hosts : host.key => host }
 
   normalized_host_network_interfaces = [
     for attachment in var.host_network_interfaces : {
@@ -116,19 +111,9 @@ locals {
     if network_interface.device_index > 1
   }
 
-  nat_gateway_map = {
-    for nat_gateway in var.nat_gateways : nat_gateway.key => nat_gateway
-  }
-
-  normalized_eips = var.eips
-
-  eip_map = {
-    for eip in local.normalized_eips : eip.key => eip
-  }
-
-  security_group_rule_map = {
-    for rule in var.security_group_rules : rule.key => rule
-  }
+  nat_gateway_map         = { for nat_gateway in var.nat_gateways : nat_gateway.key => nat_gateway }
+  eip_map                 = { for eip in var.eips : eip.key => eip }
+  security_group_rule_map = { for rule in var.security_group_rules : rule.key => rule }
 
   # Legacy snapshots without NIC IDs retain their original host security group.
   secondary_security_group_map = {
@@ -154,13 +139,8 @@ locals {
     }
   }
 
-  snat_entry_map = {
-    for entry in var.snat_entries : entry.key => entry
-  }
-
-  dnat_entry_map = {
-    for entry in var.dnat_entries : entry.key => entry
-  }
+  snat_entry_map = { for entry in var.snat_entries : entry.key => entry }
+  dnat_entry_map = { for entry in var.dnat_entries : entry.key => entry }
 
   bootstrap_script_target_records = flatten([
     for script in var.bootstrap_scripts : [
@@ -203,7 +183,7 @@ locals {
   )
 
   entry_direct_eip_keys = [
-    for eip in local.normalized_eips : eip.key if eip.bind_target_type == "host" && eip.bind_target_key == local.resolved_entry_host_key
+    for eip in var.eips : eip.key if eip.bind_target_type == "host" && eip.bind_target_key == local.resolved_entry_host_key
   ]
 
   entry_dnat_eip_keys = distinct([
@@ -250,7 +230,7 @@ check "nat_gateway_zone_exists" {
 check "eip_target_exists" {
   assert {
     condition = alltrue([
-      for eip in local.normalized_eips : (
+      for eip in var.eips : (
         eip.bind_target_type == "host"
         ? contains(keys(local.host_map), eip.bind_target_key)
         : eip.bind_target_type == "nat_gateway"

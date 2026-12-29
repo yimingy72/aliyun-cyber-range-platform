@@ -1,30 +1,42 @@
 # MCP Gateway
 
-`apps/mcp` 为阿里云、腾讯云综合靶场平台提供 Streamable HTTP MCP。入站使用 OIDC access token，下游通过 Token Exchange 保持同一用户身份；不使用静态 Bearer 或共用平台 API token。
+`apps/mcp` 为综合靶场平台（阿里云 / OpenStack）提供基于 DWS 托管框架哲学的 Streamable HTTP MCP 网关。入站使用 OIDC access token，下游通过 Token Exchange 保持同一用户身份；不使用静态 Bearer 或共用平台 API token。
 
-客户端接入与排错见 [MCP 客户端接入手册](../../docs/product/2026-07-15-MCP客户端接入示例.md)。产品操作和参数通过当前会话的 `tools/list` 与 schema 查询。
+配套渐进披露 MultiSkill 套件见 [skills/README.md](../../skills/README.md)。客户端接入与排错见 [MCP 客户端接入手册](../../docs/product/2026-07-15-MCP客户端接入示例.md)。
 
-## 服务端点
+## 服务端点与 MCP Resources
 
-| 路径 | 方法 | 用途 |
+| 路径 / URI | 方法 / 类型 | 用途 |
 |---|---|---|
 | `/mcp` | `POST` | Streamable HTTP MCP 请求；必须带 OIDC Bearer。 |
-| `/healthz` | `GET` | 无认证健康检查，返回 `{"ok":true}`。 |
+| `/healthz` | `GET` | 无认证健康检查，返回 `{"ok":true,"service":"mcp","mcpEnabled":...}`。 |
+| `cyber-range://schema` | MCP Resource | Level 1：5 个业务领域概览与所属 Skill 清单。 |
+| `cyber-range://schema/domains/{domain}` | MCP Resource | Level 2：单域精简工具清单（`cloud`/`instances`/`topology`/`teaching`/`platform`）。 |
+| `cyber-range://schema/groups/{group}` | MCP Resource | Level 3：按分组 ID 或工具前缀筛选的精简工具清单。 |
+| `cyber-range://schema/tools/{toolName}` | MCP Resource | Level 4：单工具完整叶契约（参数、约束、风险、确认语义与 annotations）。 |
 
-本地 Compose 默认地址为 `http://localhost:8787/mcp`，Gateway 内部访问 `http://api:3001`。MCP 是协议接口，不接受平台浏览器 session token，也不提供绕过工具鉴权的业务 REST 入口。
+## 渐进式 Schema CLI（零 `dist/` 直接运行）
 
-## 认证、scope 与空间
+```bash
+# Level 1: 领域概览
+pnpm --filter @aliyun-cyber-range/mcp exec tsx src/main.ts schema --compact
 
-1. Gateway 校验 issuer、签名、有效期与 `MCP_OIDC_AUDIENCE`。
-2. 使用 confidential client 交换 `PLATFORM_API_AUDIENCE` token，绑定原 subject，不接受共用身份 fallback。
-3. 每次请求重新验证平台用户状态/角色，并创建独立 API client/空间上下文，不共享用户 session token。工具 scope、平台角色/启用状态、资源 owner/visibility、云账号工作空间分别校验；scope 不授予管理员身份，客户端 admin 统一包含平台级管理权限。
-4. `tools/list` 只反映当前权限下可调用的集合；调用时仍重新校验。工具 annotations 是客户端提示，不代替授权。
+# Level 2 / 3: 单域或前缀筛选
+pnpm --filter @aliyun-cyber-range/mcp exec tsx src/main.ts schema topology --compact
+pnpm --filter @aliyun-cyber-range/mcp exec tsx src/main.ts schema openstack --compact
 
-兼容只有身份 scope 的旧 OAuth token，业务权限仍受当前角色限制；token 一旦声明业务 scope，则只使用其与当前角色权限的交集，未知 scope 不授予权限，Token Exchange 不能扩权。
+# Level 4: 精确工具 + 窄字段投影
+pnpm --filter @aliyun-cyber-range/mcp exec tsx src/main.ts schema range_instance_node_reset --compact --fields effect,risk,confirmation,parameters,constraints
 
-显式 `x-cloud-workspace-id` 优先于用户默认空间。`cloud_workspace_switch` 改变默认选择，不能覆盖固定请求头；切换后重新核对工具和数据空间。已受理任务冻结原厂商、主账号与地域，不随默认空间切换。不可访问 ID 不回落到其它账号。
+# 仅限 CI / 离线契约审计的全量导出
+pnpm --filter @aliyun-cyber-range/mcp exec tsx src/main.ts schema --all
+```
 
-工具响应为 `structuredContent: { result: ... }`。平台失败与 `CONFIRMATION_REQUIRED` 挑战使用 `{ result: { error: ... } }` 并设置 `isError: true`；检查错误码后再解释业务结果。确认摘要属于已有用户授权时，保持业务参数并回传服务端确认 ID/幂等键，无需额外重复人工确认。
+## 托管工具框架与统一契约
+
+1. **单一事实源**：所有 117 个受管工具均通过 `defineTool(...)` 直接绑定 `@aliyun-cyber-range/scenario-runtime` 中的 `MCP_TOOL_CATALOG`，自动同步 `title`、`adminOnly`、`annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）与 `effect`/`risk`/`confirmation`/`domain`/`skill`。
+2. **结构化错误与完整性元数据**：工具返回保持 `structuredContent: { result: ... }` 兼容；平台错误在 `{ result: { error: ... } }` 中执行严格凭据脱敏，并在 `_meta.errorClassification` 附加 DWS 风格分类（`validation`、`auth`、`permission`、`confirmation_required`、`not_found`、`conflict`、`rate_limit`、`upstream` 及 `retryable`/`hint`/`suggestions`）；列表与分页返回在 `_meta.completeness` 附加完整性证据（`total`/`count`/`page`/`pageSize`/`complete`/`hasMore`）。
+3. **鉴权与工作空间隔离**：每次请求重新校验 OIDC 身份、RBAC 权限与运行时开关/禁用工具策略；显式 `x-cloud-workspace-id` 优先于默认工作空间，已受理异步任务冻结原云厂商、主账号与地域。
 
 ## 运行配置
 
@@ -32,29 +44,12 @@
 |---|---|
 | `MCP_HOST` / `MCP_PORT` | 监听地址与端口；Compose 为 `0.0.0.0:8787`。 |
 | `PLATFORM_API_BASE_URL` | 下游平台 API 地址。 |
-| `OIDC_ISSUER` | token 中的公开 issuer。 |
-| `OIDC_JWKS_URL` | Gateway 验签密钥地址，可为容器内部 Keycloak。 |
-| `OIDC_TOKEN_ENDPOINT` | Token Exchange 地址，可为容器内部 Keycloak。 |
+| `OIDC_ISSUER` / `OIDC_JWKS_URL` / `OIDC_TOKEN_ENDPOINT` | OIDC 签发者、验签 JWKS 与 Token Exchange 地址。 |
 | `MCP_OIDC_CLIENT_ID` / `MCP_OIDC_CLIENT_SECRET` | Gateway confidential client 凭据，禁止写入日志或客户端配置。 |
-| `MCP_OIDC_AUDIENCE` | 入站 MCP audience。 |
-| `PLATFORM_API_AUDIENCE` | 下游 Token Exchange audience。 |
-| `MCP_PUBLIC_URL` | 客户端公开 `/mcp` 地址，也是公开 Host/Origin 允许列表来源。 |
-| `MCP_ALLOWED_HOSTS` | 额外允许的 `host:port`，逗号分隔、精确匹配。 |
-| `MCP_ALLOWED_ORIGINS` | 额外允许的 `scheme://host:port`，逗号分隔、精确匹配。 |
-
-默认允许精确本机 loopback 与已配置公开地址；容器内部服务名如 `mcp:8787` 须加入 `MCP_ALLOWED_HOSTS`。浏览器 Origin 和请求 Host 使用允许列表；不信任任意 `Forwarded`/`X-Forwarded-Host`，不配置通配 CORS。代理部署须显式配置实际公开地址及必要 Host/Origin，而非扩大到任意域名。废弃的 `MCP_STATIC_BEARER_TOKEN`、`MCP_STATIC_SCOPES`、`PLATFORM_API_TOKEN` 不能作为认证方案。
-
-## 功能合同
-
-- 运行拓扑先保存完整草稿，再预览准确版本，应用原版本和短期 preview token。worker 的实际 OpenTofu plan 继续保护既有主机；失败不自动创建替代实例。
-- 另存草稿使用稳定幂等键，新建私有模板，原模板和云资源不变。
-- DNS 是主机 `dns` 结构化配置；内部脚本与用户 `initScript` 分开。核验/重新下发工具不接受任意命令，失败不重建。
-- 删除账号绑定只清除保存凭据、保留业务与账单历史；未回收资源或清理任务阻止删除。
-- 账单只统计有平台创建来源证明的官方费用。`provisional`、待核对资源和延期日期不表示零费用；未实现的生命周期账单 UI 不属于当前工具能力。
+| `MCP_OIDC_AUDIENCE` / `PLATFORM_API_AUDIENCE` | 入站 MCP 与下游 Token Exchange audience。 |
+| `MCP_PUBLIC_URL` / `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | 公开 `/mcp` 地址及严格 Host/Origin 允许列表。 |
 
 ## 容器化验证
-
-从仓库根目录重建并启动相关服务：
 
 ```bash
 COMPOSE_BAKE=false docker compose build mcp
@@ -62,4 +57,4 @@ docker compose up -d mcp
 curl -fsS http://127.0.0.1:8787/healthz
 ```
 
-协议 smoke 仅消费已有启用用户的 `MCP_BEARER_TOKEN`，在现有容器内使用 loopback 请求网关；不自动登录、启动服务、创建或提升账号。默认查询平台模板，只允许非凭据/VNC 的 `readOnlyHint: true` 工具，输出仅含工具列表和成功标志。按 [客户端手册](../../docs/product/2026-07-15-MCP客户端接入示例.md) 在 Docker 中运行项目 SDK 脚本。不在本机起开发进程代替容器验证，不调用付费云操作作为普通网关回归。
+协议 smoke 仅消费已有启用用户的 `MCP_BEARER_TOKEN`，默认查询只读平台模板，不自动登录、不创建付费云资源。

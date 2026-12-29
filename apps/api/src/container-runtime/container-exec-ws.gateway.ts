@@ -1,21 +1,19 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
-
-import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
+import { accountAccessInclude } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
-
 import { runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import { platformRbacMode } from '../authorization/permission-catalog';
-import { isPlatformAdmin } from '../authorization/platform-access';
 import { PlatformAccessService } from '../authorization/platform-access.service';
-import {
-  ensureSelectiveHttpUpgradePolicy,
-  isWebSocketUpgradeRequest,
-} from '../bootstrap/http-upgrade-policy';
+import { ensureSelectiveHttpUpgradePolicy, isWebSocketUpgradeRequest } from '../bootstrap/http-upgrade-policy';
 import { PrismaService } from '../database/prisma.service';
 import { ContainerExecTerminalService } from './container-exec-terminal.service';
+import {
+  assertLiveInstanceAndAttemptAccess,
+  isPlatformUserActiveRecord,
+  resolveEffectivePlatformAdmin,
+} from './container-host-bootstrap.controller';
 import { ContainerHostPoolPersistenceService } from './container-host-pool-persistence.service';
 import { ContainerHostPoolService } from './container-host-pool.service';
 import type { ContainerExecBridgeTransport } from './container-runtime.types';
@@ -25,9 +23,7 @@ const MAX_WS_FRAME_BYTES = 64 * 1024;
 const WS_PATH_REGEX = /^\/ws\/openstack\/containers\/([^/]+)\/exec(?:\?.*)?$/;
 const PROTOCOL_TOKEN_PREFIX = 'cexec-token.';
 
-export function isContainerExecWebSocketUpgradeRequest(
-  req: Pick<IncomingMessage, 'method' | 'url' | 'headers'>,
-): boolean {
+export function isContainerExecWebSocketUpgradeRequest(req: Pick<IncomingMessage, 'method' | 'url' | 'headers'>): boolean {
   return isWebSocketUpgradeRequest(req) && WS_PATH_REGEX.test(req.url ?? '');
 }
 
@@ -35,9 +31,7 @@ function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
   let header: Buffer;
   if (len < 126) {
-    header = Buffer.alloc(2);
-    header[0] = 0x80 | opcode;
-    header[1] = len;
+    header = Buffer.from([0x80 | opcode, len]);
   } else if (len < 65536) {
     header = Buffer.alloc(4);
     header[0] = 0x80 | opcode;
@@ -60,27 +54,19 @@ function encodeCloseFrame(code: number, reason = ''): Buffer {
   return encodeWsFrame(0x8, body);
 }
 
-export function resolveAllowedContainerWsOrigins(
-  req: Pick<IncomingMessage, 'headers'>,
-  env: NodeJS.ProcessEnv = process.env,
-): Set<string> {
+export function resolveAllowedContainerWsOrigins(req: Pick<IncomingMessage, 'headers'>, env: NodeJS.ProcessEnv = process.env): Set<string> {
   const allowed = new Set<string>();
   const addOrigin = (raw: string | undefined) => {
     const trimmed = (raw ?? '').trim();
     if (!trimmed) return;
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        allowed.add(parsed.origin.toLowerCase());
-      }
-    } catch {
-      // Ignore invalid origin strings.
-    }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') allowed.add(parsed.origin.toLowerCase());
+    } catch { /* ignore invalid origin */ }
   };
-
-  for (const raw of (env.IMAGE_IMPORT_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
-  for (const raw of (env.CONTAINER_EXEC_ALLOWED_ORIGINS ?? '').split(',')) addOrigin(raw);
-  for (const raw of (env.CORS_ORIGINS ?? '').split(',')) addOrigin(raw);
+  for (const list of [env.IMAGE_IMPORT_ALLOWED_ORIGINS, env.CONTAINER_EXEC_ALLOWED_ORIGINS, env.CORS_ORIGINS]) {
+    for (const raw of (list ?? '').split(',')) addOrigin(raw);
+  }
   addOrigin(env.PLATFORM_PUBLIC_URL);
   addOrigin(env.WEB_PUBLIC_URL);
   addOrigin(env.NEXT_PUBLIC_API_BASE_URL);
@@ -90,13 +76,11 @@ export function resolveAllowedContainerWsOrigins(
     allowed.add(`https://${publicHost}`.toLowerCase());
     allowed.add(`http://${publicHost}`.toLowerCase());
   }
-
   const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
   if (hostHeader) {
     allowed.add(`https://${hostHeader}`.toLowerCase());
     allowed.add(`http://${hostHeader}`.toLowerCase());
   }
-
   return allowed;
 }
 
@@ -116,11 +100,10 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
       try {
         listener();
       } catch {
-        // Ignore close listener errors.
+        /* ignore */
       }
     }
   };
-
   const failProtocol = (code: number, reason: string) => {
     if (!socket.destroyed) {
       socket.end(encodeCloseFrame(code, reason));
@@ -135,22 +118,18 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
       const b0 = buffer[0]!;
       const b1 = buffer[1]!;
       const fin = (b0 & 0x80) !== 0;
-      const rsv = b0 & 0x70;
       const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
       let payloadLen = b1 & 0x7f;
       let offset = 2;
 
-      if (rsv !== 0) {
+      if ((b0 & 0x70) !== 0) {
         failProtocol(1002, 'Unsupported RSV bits');
         return;
       }
-      // RFC 6455 §5.1: All client-to-server frames MUST be masked.
-      if (!masked) {
+      if ((b1 & 0x80) === 0) {
         failProtocol(1002, 'Unmasked client frame rejected');
         return;
       }
-
       if (payloadLen === 126) {
         if (buffer.length < 4) return;
         payloadLen = buffer.readUInt16BE(2);
@@ -165,23 +144,17 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
         payloadLen = Number(bigLen);
         offset = 10;
       }
-
       if (payloadLen > MAX_WS_FRAME_BYTES) {
         failProtocol(1009, 'Frame too large');
         return;
       }
-
       if (buffer.length < offset + 4 + payloadLen) return;
 
       const maskKey = buffer.subarray(offset, offset + 4);
       const rawPayload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + payloadLen));
       buffer = buffer.subarray(offset + 4 + payloadLen);
+      for (let i = 0; i < rawPayload.length; i += 1) rawPayload[i] = rawPayload[i]! ^ maskKey[i % 4]!;
 
-      for (let i = 0; i < rawPayload.length; i += 1) {
-        rawPayload[i] = rawPayload[i]! ^ maskKey[i % 4]!;
-      }
-
-      // Control frames (0x8..0xF) must not be fragmented and <= 125 bytes.
       if (opcode >= 0x8) {
         if (!fin || payloadLen > 125) {
           failProtocol(1002, 'Invalid control frame');
@@ -196,14 +169,11 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
           socket.write(encodeWsFrame(0x0a, rawPayload));
           continue;
         }
-        if (opcode === 0x0a) {
-          continue;
-        }
+        if (opcode === 0x0a) continue;
         failProtocol(1002, 'Unsupported control opcode');
         return;
       }
 
-      // Data & continuation frames with full RFC 6455 fragmentation reassembly.
       if (opcode === 0x0) {
         if (fragmentOpcode === null) {
           failProtocol(1002, 'Unexpected continuation frame');
@@ -216,14 +186,11 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
         }
         fragmentChunks.push(rawPayload);
         if (fin) {
-          const full = Buffer.concat(fragmentChunks);
+          const text = Buffer.concat(fragmentChunks).toString('utf8');
           fragmentOpcode = null;
           fragmentChunks = [];
           fragmentTotalBytes = 0;
-          const text = full.toString('utf8');
-          for (const listener of messageListeners) {
-            listener(text);
-          }
+          for (const listener of messageListeners) listener(text);
         }
       } else if (opcode === 0x1 || opcode === 0x2) {
         if (fragmentOpcode !== null) {
@@ -236,9 +203,7 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
           fragmentTotalBytes = rawPayload.length;
         } else {
           const text = rawPayload.toString('utf8');
-          for (const listener of messageListeners) {
-            listener(text);
-          }
+          for (const listener of messageListeners) listener(text);
         }
       } else {
         failProtocol(1002, 'Unsupported data opcode');
@@ -249,17 +214,13 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
 
   socket.on('close', notifyClose);
   socket.on('error', notifyClose);
-
   return {
     send(payload: string) {
-      if (closed || socket.destroyed) return;
-      socket.write(encodeWsFrame(0x1, Buffer.from(payload, 'utf8')));
+      if (!closed && !socket.destroyed) socket.write(encodeWsFrame(0x1, Buffer.from(payload, 'utf8')));
     },
     close(code = 1000, reason = '') {
       if (closed) return;
-      if (!socket.destroyed) {
-        socket.end(encodeCloseFrame(code, reason));
-      }
+      if (!socket.destroyed) socket.end(encodeCloseFrame(code, reason));
       notifyClose();
     },
     onMessage(listener) {
@@ -273,15 +234,11 @@ export function createRfc6455Transport(socket: Duplex): ContainerExecBridgeTrans
 
 function extractContainerIdsFromLease(details: Record<string, unknown>): Set<string> {
   const ids = new Set<string>();
-  if (typeof details.containerId === 'string' && details.containerId.trim()) {
-    ids.add(details.containerId.trim());
-  }
-  if (Array.isArray(details.deployments)) {
-    for (const item of details.deployments) {
-      if (item && typeof item === 'object' && typeof (item as { containerId?: unknown }).containerId === 'string') {
-        const cid = (item as { containerId: string }).containerId.trim();
-        if (cid) ids.add(cid);
-      }
+  if (typeof details.containerId === 'string' && details.containerId.trim()) ids.add(details.containerId.trim());
+  for (const item of Array.isArray(details.deployments) ? details.deployments : []) {
+    if (item && typeof item === 'object' && typeof (item as { containerId?: unknown }).containerId === 'string') {
+      const cid = (item as { containerId: string }).containerId.trim();
+      if (cid) ids.add(cid);
     }
   }
   return ids;
@@ -309,23 +266,15 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
 
   onApplicationBootstrap(): void {
     const httpServer = this.httpAdapterHost?.httpAdapter?.getHttpServer?.() as Server | undefined;
-    if (!httpServer || typeof httpServer.on !== 'function') {
-      return;
-    }
+    if (!httpServer || typeof httpServer.on !== 'function') return;
     ensureSelectiveHttpUpgradePolicy(httpServer, isContainerExecWebSocketUpgradeRequest);
     httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
       if (!isContainerExecWebSocketUpgradeRequest(req)) {
-        if (typeof httpServer.listenerCount === 'function' && httpServer.listenerCount('upgrade') <= 1) {
-          writeHttpRejection(socket, 404, 'Not Found');
-        }
+        if (typeof httpServer.listenerCount === 'function' && httpServer.listenerCount('upgrade') <= 1) writeHttpRejection(socket, 404, 'Not Found');
         return;
       }
       void this.handleUpgrade(req, socket).catch((error) => {
-        this.logger.warn(
-          `Unhandled container exec WebSocket upgrade error: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+        this.logger.warn(`Unhandled container exec WebSocket upgrade error: ${error instanceof Error ? error.message : String(error)}`);
         writeHttpRejection(socket, 400, 'Bad Request');
       });
     });
@@ -350,14 +299,11 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         return;
       }
 
-      // 1. Validate Origin BEFORE 101 to block Cross-Site WebSocket Hijacking (CSWSH).
       const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-      const allowedOrigins = resolveAllowedContainerWsOrigins(req);
       let originAllowed = false;
       if (rawOrigin) {
         try {
-          const normalizedOrigin = new URL(rawOrigin).origin.toLowerCase();
-          originAllowed = allowedOrigins.has(normalizedOrigin);
+          originAllowed = resolveAllowedContainerWsOrigins(req).has(new URL(rawOrigin).origin.toLowerCase());
         } catch {
           originAllowed = false;
         }
@@ -367,7 +313,6 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         return;
       }
 
-      // 2. Extract token preferentially from Sec-WebSocket-Protocol (avoids leaking token in URL logs).
       let parsedUrl: URL;
       try {
         parsedUrl = new URL(urlStr, 'http://localhost');
@@ -378,11 +323,7 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
       let token = '';
       let selectedSubprotocol: string | null = null;
       if (typeof req.headers['sec-websocket-protocol'] === 'string') {
-        const protocols = req.headers['sec-websocket-protocol']
-          .split(',')
-          .map((p) => p.trim())
-          .filter(Boolean);
-        for (const proto of protocols) {
+        for (const proto of req.headers['sec-websocket-protocol'].split(',').map((p) => p.trim()).filter(Boolean)) {
           if (proto.startsWith(PROTOCOL_TOKEN_PREFIX)) {
             token = proto.slice(PROTOCOL_TOKEN_PREFIX.length).trim();
             selectedSubprotocol = proto;
@@ -395,9 +336,7 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
           }
         }
       }
-      if (!token) {
-        token = parsedUrl.searchParams.get('token')?.trim() || '';
-      }
+      if (!token) token = parsedUrl.searchParams.get('token')?.trim() || '';
 
       const wsKey = req.headers['sec-websocket-key'];
       if (!token || typeof wsKey !== 'string' || !wsKey.trim()) {
@@ -405,203 +344,51 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         return;
       }
 
-      // 3. Pre-validate signature, structure, and expiration BEFORE 101.
       const decoded = this.execTerminal.inspectTokenUnconsumed(token);
       if (decoded.instanceId !== instanceId) {
         writeHttpRejection(socket, 403, 'Forbidden');
         return;
       }
-
-      // 4. Re-verify live ContainerHostLease + user authorization from database under explicit system scope
-      // (WS upgrade has no HTTP CloudWorkspaceInterceptor, and queries strictly filter by cloudWorkspaceId + hostKey).
       if (!this.persistence) {
         writeHttpRejection(socket, 503, 'Service Unavailable');
         return;
       }
+
       const authResult = await runInSystemCloudWorkspaceScope(async () => {
-        const lease = await this.persistence!.findActiveLeaseByInstanceId(
-          decoded.workspaceId,
-          instanceId,
-          decoded.hostKey,
-        );
-        if (!lease || lease.status === 'released') {
-          return { ok: false as const, status: 403, text: 'Forbidden' };
-        }
-        if (lease.cloudWorkspaceId !== decoded.workspaceId || lease.hostKey !== decoded.hostKey) {
-          return { ok: false as const, status: 403, text: 'Forbidden' };
-        }
+        const deny = { ok: false as const, status: 403, text: 'Forbidden' };
+        const lease = await this.persistence!.findActiveLeaseByInstanceId(decoded.workspaceId, instanceId, decoded.hostKey);
+        if (!lease || lease.status === 'released' || lease.cloudWorkspaceId !== decoded.workspaceId || lease.hostKey !== decoded.hostKey) return deny;
 
         const leaseContainerIds = extractContainerIdsFromLease(lease.deploymentDetails);
         const liveSingle = this.poolService.getSingleDeployment(instanceId);
-        if (liveSingle?.containerId && liveSingle.hostKey === lease.hostKey) {
-          leaseContainerIds.add(liveSingle.containerId);
-        }
+        if (liveSingle?.containerId && liveSingle.hostKey === lease.hostKey) leaseContainerIds.add(liveSingle.containerId);
         for (const dep of this.poolService.listRangeDeployments(instanceId)) {
-          if (dep.containerId && dep.hostKey === lease.hostKey) {
-            leaseContainerIds.add(dep.containerId);
-          }
+          if (dep.containerId && dep.hostKey === lease.hostKey) leaseContainerIds.add(dep.containerId);
         }
-        if (leaseContainerIds.size === 0 || !leaseContainerIds.has(decoded.containerId)) {
-          return { ok: false as const, status: 403, text: 'Forbidden' };
-        }
+        if (!leaseContainerIds.has(decoded.containerId)) return deny;
 
         let authorizedUserId: string | null = null;
         let isEffectiveAdmin = false;
         if (this.prisma?.platformUser?.findUnique) {
-          const actor = await this.prisma.platformUser
-            .findUnique({
-              where: { id: decoded.userId },
-              include: accountAccessInclude,
-            })
-            .catch(() => null);
-          const lifecycleIssue =
-            actor && (actor as { lifecycleType?: string | null }).lifecycleType
-              ? accountAccessIssue(actor as Parameters<typeof accountAccessIssue>[0])
-              : null;
-          const isActive =
-            Boolean(actor) &&
-            !actor!.accountDeletedAt &&
-            (actor!.status === undefined || actor!.status === 'active') &&
-            !(Array.isArray(actor!.accessBlockReasons) && actor!.accessBlockReasons.length > 0) &&
-            !lifecycleIssue;
-          if (!isActive) {
-            return { ok: false as const, status: 403, text: 'Forbidden' };
-          }
-          const mode = platformRbacMode();
-          if (mode === 'off') {
-            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
-          } else if (this.platformAccess) {
-            isEffectiveAdmin = await this.platformAccess.platformAdmin({
-              id: actor!.id,
-              role: actor!.role === 'admin' ? 'admin' : 'user',
-              isPlatformManager: actor!.isPlatformManager === true,
-            });
-          } else if (mode === 'enforce') {
-            if (typeof this.prisma.userRoleAssignment?.findMany === 'function') {
-              const [rows, overrides] = await Promise.all([
-                this.prisma.userRoleAssignment.findMany({
-                  where: { userId: actor!.id },
-                  include: { role: { include: { permissions: true } }, user: { select: { status: true } } },
-                }),
-                typeof this.prisma.userPermissionOverride?.findMany === 'function'
-                  ? this.prisma.userPermissionOverride.findMany({
-                      where: { userId: actor!.id },
-                      include: { user: { select: { status: true } } },
-                    })
-                  : Promise.resolve([]),
-              ]);
-              const grants = [
-                ...rows.map((row) => ({
-                  id: row.id,
-                  userId: row.userId,
-                  roleKey: row.role.key,
-                  permissions: row.role.permissions.map((p) => p.permission),
-                  scopeType: row.scopeType,
-                  scopeId: row.scopeId,
-                  status: row.status,
-                  userStatus: row.user.status,
-                })),
-                ...overrides.map((row) => ({
-                  id: `override:${row.id}`,
-                  userId: row.userId,
-                  roleKey: row.effect === 'grant' ? '__user_override_grant__' : '__user_override_deny__',
-                  permissions: [row.permission],
-                  scopeType: row.scopeType,
-                  scopeId: row.scopeId,
-                  status: 'active' as const,
-                  userStatus: row.user.status,
-                  overrideEffect: row.effect,
-                })),
-              ];
-              isEffectiveAdmin = isPlatformAdmin(grants, actor!.id, false, 'enforce');
-            } else {
-              isEffectiveAdmin = false;
-            }
-          } else {
-            isEffectiveAdmin = actor!.role === 'admin' || actor!.isPlatformManager === true;
-          }
-          if ((lease.ownerUserId && lease.ownerUserId === decoded.userId) || isEffectiveAdmin) {
-            authorizedUserId = actor!.id;
-          }
+          const actor = await this.prisma.platformUser.findUnique({ where: { id: decoded.userId }, include: accountAccessInclude }).catch(() => null);
+          if (!isPlatformUserActiveRecord(actor)) return deny;
+          isEffectiveAdmin = await resolveEffectivePlatformAdmin(actor!, this.platformAccess, this.prisma);
+          if ((lease.ownerUserId && lease.ownerUserId === decoded.userId) || isEffectiveAdmin) authorizedUserId = actor!.id;
         } else if (lease.ownerUserId && lease.ownerUserId === decoded.userId) {
           authorizedUserId = lease.ownerUserId;
         }
-        if (!authorizedUserId) {
-          return { ok: false as const, status: 403, text: 'Forbidden' };
-        }
+        if (!authorizedUserId) return deny;
 
-        // Verify live instance expiry and teaching attempt state before accepting WS upgrade.
-        if (typeof this.prisma?.rangeInstance?.findUnique === 'function') {
-          const instanceRow = await this.prisma.rangeInstance
-            .findUnique({
-              where: { id: lease.instanceId },
-              select: {
-                id: true,
-                status: true,
-                expiresAt: true,
-                teachingAttemptId: true,
-                teachingAttempt: {
-                  select: {
-                    state: true,
-                    deadline: true,
-                    environmentCloseRequestedAt: true,
-                    participant: {
-                      select: {
-                        revokedAt: true,
-                        task: {
-                          select: {
-                            closesAt: true,
-                            class: { select: { expiresAt: true, deletedAt: true } },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            })
-            .catch(() => null);
-          if (instanceRow) {
-            const now = Date.now();
-            if (
-              (instanceRow.status && ['destroyed', 'pending_destroy', 'destroying', 'create_failed'].includes(instanceRow.status)) ||
-              (instanceRow.expiresAt && instanceRow.expiresAt.getTime() <= now)
-            ) {
-              return { ok: false as const, status: 403, text: 'Forbidden' };
-            }
-            if (instanceRow.teachingAttemptId && !isEffectiveAdmin) {
-              const attempt = instanceRow.teachingAttempt;
-              const deadline = Math.min(
-                attempt?.deadline?.getTime() ?? Infinity,
-                attempt?.participant?.task?.closesAt?.getTime() ?? Infinity,
-                attempt?.participant?.task?.class?.expiresAt?.getTime() ?? Infinity,
-              );
-              if (
-                !attempt ||
-                attempt.state !== 'in_progress' ||
-                attempt.environmentCloseRequestedAt !== null ||
-                attempt.participant?.revokedAt !== null ||
-                attempt.participant?.task?.class?.deletedAt ||
-                deadline <= now
-              ) {
-                return { ok: false as const, status: 403, text: 'Forbidden' };
-              }
-            }
-          }
-        }
+        try { await assertLiveInstanceAndAttemptAccess(this.prisma, lease.instanceId, isEffectiveAdmin); }
+        catch { return deny; }
 
-        // 5. Verify Docker host client exists (hydrating from DB for cross-process worker deployments) and atomically consume single-use JTI BEFORE 101.
         if (typeof this.poolService.getHost === 'function' && !this.poolService.getHost(lease.hostKey, lease.cloudWorkspaceId)) {
           await this.persistence!.hydrateHostIntoPool(lease.hostKey, lease.cloudWorkspaceId);
         }
         this.poolService.getDockerClientForHost(lease.hostKey, lease.cloudWorkspaceId);
         const verifiedPayload = await this.execTerminal.verifyAndConsumeExecTokenAsync(token, {
-          userId: authorizedUserId,
-          workspaceId: lease.cloudWorkspaceId,
-          instanceId: lease.instanceId,
-          containerId: decoded.containerId,
+          userId: authorizedUserId, workspaceId: lease.cloudWorkspaceId, instanceId: lease.instanceId, containerId: decoded.containerId,
         });
-
         return { ok: true as const, lease, authorizedUserId, verifiedPayload };
       });
 
@@ -611,22 +398,16 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
       }
 
       const { lease, authorizedUserId, verifiedPayload } = authResult;
-
-      // 6. All auth, Origin, lease, and JTI checks passed — send 101 Switching Protocols.
-      const acceptKey = createHash('sha1')
-        .update(`${wsKey.trim()}${WS_MAGIC_GUID}`)
-        .digest('base64');
-
+      const acceptKey = createHash('sha1').update(`${wsKey.trim()}${WS_MAGIC_GUID}`).digest('base64');
       const responseHeaders = [
         'HTTP/1.1 101 Switching Protocols',
         'Upgrade: websocket',
         'Connection: Upgrade',
         `Sec-WebSocket-Accept: ${acceptKey}`,
+        ...(selectedSubprotocol ? [`Sec-WebSocket-Protocol: ${selectedSubprotocol}`] : []),
+        '',
+        '',
       ];
-      if (selectedSubprotocol) {
-        responseHeaders.push(`Sec-WebSocket-Protocol: ${selectedSubprotocol}`);
-      }
-      responseHeaders.push('', '');
       socket.write(responseHeaders.join('\r\n'));
       upgraded = true;
 
@@ -643,13 +424,8 @@ export class ContainerExecWsGateway implements OnApplicationBootstrap {
         transport,
       });
     } catch (error) {
-      this.logger.warn(
-        `Container exec WebSocket rejected for instance ${instanceId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      this.logger.warn(`Container exec WebSocket rejected for instance ${instanceId}: ${error instanceof Error ? error.message : String(error)}`);
       if (upgraded) {
-        // NEVER write HTTP/1.1 after 101; send a valid RFC 6455 Close frame.
         if (transport) {
           transport.close(1011, 'Terminal session initialization failed');
         } else if (!socket.destroyed) {

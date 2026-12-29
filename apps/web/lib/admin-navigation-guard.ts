@@ -6,49 +6,34 @@ export type NavigationBlocker = {
   shouldBlock: () => boolean;
   confirm: (proceed: () => void | Promise<void>, cancel?: () => void, warning?: string) => void;
 };
-export type GuardNavigateEvent = Event & {
-  navigationType: string;
-  destination: { key: string; index: number; url: string; sameDocument: boolean };
-};
-export type GuardNavigation = EventTarget & {
-  currentEntry: { key: string; index: number } | null;
-  traverseTo: (key: string) => { finished: Promise<unknown> };
-};
+export type GuardNavigateEvent = Event & { navigationType: string; destination: { key: string; index: number; url: string; sameDocument: boolean } };
+export type GuardNavigation = EventTarget & { currentEntry: { key: string; index: number } | null; traverseTo: (key: string) => { finished: Promise<unknown> } };
 type GuardWindow = Pick<Window, 'history' | 'location' | 'addEventListener' | 'removeEventListener'> & { navigation?: GuardNavigation };
 
 function position(state: unknown): Position | null {
-  if (!state || typeof state !== 'object') return null;
-  const value = (state as Record<string, unknown>)[positionKey];
+  const value = state && typeof state === 'object' ? (state as Record<string, unknown>)[positionKey] : null;
   if (!value || typeof value !== 'object') return null;
   const { group, index } = value as Position;
   return typeof group === 'string' && Number.isInteger(index) ? { group, index } : null;
 }
 function distance(source: Entry, destination: Entry) {
   if (source.index !== undefined && destination.index !== undefined) return destination.index - source.index;
-  if (source.position && destination.position?.group === source.position.group) return destination.position.index - source.position.index;
-  return null;
+  return source.position && destination.position?.group === source.position.group ? destination.position.index - source.position.index : null;
 }
-function sameEntry(left: Entry, right: Entry) {
-  if (left.key && right.key) return left.key === right.key;
-  return Boolean(left.position && right.position?.group === left.position.group && right.position.index === left.position.index);
-}
+const sameEntry = (a: Entry, b: Entry) =>
+  a.key && b.key ? a.key === b.key : Boolean(a.position && b.position?.group === a.position.group && b.position.index === a.position.index);
 
-// The tracker adds one public field and preserves every router-owned state field.
 export function createAdminNavigationGuard(browser: GuardWindow) {
   const { history, navigation } = browser;
   const blockers = new Set<NavigationBlocker>();
-  const originalPush = history.pushState;
-  const originalReplace = history.replaceState;
+  const originalPush = history.pushState, originalReplace = history.replaceState;
   const initialPosition = position(history.state) ?? { group: `${Date.now()}-${Math.random()}`, index: 0 };
-  let current: Entry;
-  let pending: PendingNavigation | null = null;
-  let allowedKey: string | null = null;
-  let allowedPopKey: string | null = null;
+  let pending: PendingNavigation | null = null, allowedKey: string | null = null, allowedPopKey: string | null = null;
   const snapshot = (): Entry => ({ url: browser.location.href, position: position(history.state), key: navigation?.currentEntry?.key, index: navigation?.currentEntry?.index });
-  const stamp = (state: unknown, value: Position) => state === null || typeof state === 'object' ? { ...state, [positionKey]: value } : state;
+  const stamp = (state: unknown, value: Position) => (state === null || typeof state === 'object' ? { ...state, [positionKey]: value } : state);
   originalReplace.call(history, stamp(history.state, initialPosition), '', browser.location.href);
-  current = snapshot();
-  const blocker = () => [...blockers].reverse().find(item => item.shouldBlock());
+  let current = snapshot();
+  const blocker = () => [...blockers].reverse().find((item) => item.shouldBlock());
 
   const trackedPush: History['pushState'] = function (state, unused, url) {
     const base = current.position ?? initialPosition;
@@ -59,7 +44,6 @@ export function createAdminNavigationGuard(browser: GuardWindow) {
     originalReplace.call(history, stamp(state, current.position ?? initialPosition), unused, url);
     current = snapshot();
   };
-
   history.pushState = trackedPush;
   history.replaceState = trackedReplace;
 
@@ -77,11 +61,7 @@ export function createAdminNavigationGuard(browser: GuardWindow) {
   const onNavigate = (rawEvent: Event) => {
     const event = rawEvent as GuardNavigateEvent;
     if (event.navigationType !== 'traverse' || !event.destination.sameDocument) return;
-    if (event.destination.key === allowedKey) {
-      allowedKey = null;
-      allowedPopKey = event.destination.key;
-      return;
-    }
+    if (event.destination.key === allowedKey) { allowedKey = null; allowedPopKey = event.destination.key; return; }
     if (pending?.phase === 'restoring' || pending?.phase === 'leaving') return;
     const guard = blocker();
     if (!guard || !event.cancelable || !navigation) return;
@@ -91,37 +71,27 @@ export function createAdminNavigationGuard(browser: GuardWindow) {
     guard.confirm(async () => {
       allowedKey = key;
       try { await navigation.traverseTo(key).finished; }
-      catch (failure) {
-        if (allowedPopKey === key) allowedPopKey = null;
-        throw failure;
-      }
+      catch (failure) { if (allowedPopKey === key) allowedPopKey = null; throw failure; }
       finally { if (allowedKey === key) allowedKey = null; }
     });
   };
 
   const onPopState = (event: PopStateEvent) => {
     const destination = snapshot();
-    if (destination.key && destination.key === allowedPopKey) {
-      allowedPopKey = null; pending = null; current = destination; return;
-    }
-    if (pending?.phase === 'leaving' && sameEntry(destination, pending.destination)) {
+    if ((destination.key && destination.key === allowedPopKey) || (pending?.phase === 'leaving' && sameEntry(destination, pending.destination))) {
+      if (destination.key && destination.key === allowedPopKey) allowedPopKey = null;
       pending = null; current = destination; return;
     }
     if (pending?.phase === 'restoring' && sameEntry(destination, pending.source)) {
-      event.stopImmediatePropagation();
-      current = destination;
+      event.stopImmediatePropagation(); current = destination;
       const guard = blocker();
-      if (guard) askForTraversal(guard, pending);
-      else pending = null;
+      if (guard) askForTraversal(guard, pending); else pending = null;
       return;
     }
     const guard = blocker();
     if (!guard) { pending = null; current = destination; return; }
-    const source = pending?.source ?? current;
-    const delta = distance(destination, source);
+    const source = pending?.source ?? current, delta = distance(destination, source);
     if (delta === null) {
-      // Old unmarked entries expose no direction in browsers without Navigation API.
-      // Keep the editor mounted and never guess a history.go() distance.
       event.stopImmediatePropagation();
       guard.confirm(() => { browser.location.assign(destination.url); }, undefined,
         '当前浏览器无法核验这条旧历史记录的位置。草稿仍保留在此页，地址栏已由浏览器切换。继续编辑后请使用页面内返回入口。');
@@ -136,11 +106,7 @@ export function createAdminNavigationGuard(browser: GuardWindow) {
   navigation?.addEventListener('navigate', onNavigate);
   browser.addEventListener('popstate', onPopState, true);
   return {
-    confirmAction(proceed: () => void | Promise<void>) {
-      const guard = blocker();
-      if (guard) guard.confirm(proceed);
-      else void proceed();
-    },
+    confirmAction(proceed: () => void | Promise<void>) { const guard = blocker(); if (guard) guard.confirm(proceed); else void proceed(); },
     register(guard: NavigationBlocker) { blockers.add(guard); return () => { blockers.delete(guard); }; },
     dispose() {
       navigation?.removeEventListener('navigate', onNavigate);

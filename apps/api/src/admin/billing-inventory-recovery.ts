@@ -1,18 +1,24 @@
-import type { AdminRepository, BillingLedgerResourceType, ProvisionJobStepLogRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingLedgerResourceType, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import type { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { createBillingLedgerResourceQuery, findBillingLedgerResourceQuery } from '../database/admin-queries';
 import { readPatrolInventories, patrolResourceIdentities, patrolResourceKey } from './resource-patrol-inventory';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, readFailedCreateCleanupProof } from './failed-create-cleanup-evidence';
 
 // Repair billing records from saved creation evidence; never rediscover or operate cloud resources here.
-export async function recoverBillingInventories(repository: AdminRepository,
-  account: { cloudWorkspaceId: string; provider: string; accountUid: string }) {
+export async function recoverBillingInventories(prisma: PrismaService,
+  account: { cloudWorkspaceId: string; provider: string; accountUid: string },
+  adminTx = new AdminTransactionsService(prisma)) {
   if (account.provider !== 'alibaba_cloud') return 0;
   const [instances, jobs, ledgers] = await Promise.all([
-    repository.listRangeInstances(), repository.listProvisionJobs(), repository.listBillingLedgerResources(),
+    prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+    prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+    prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<BillingLedgerResourceRecord[]>,
   ]);
   const cache = new Map<string, Promise<ProvisionJobStepLogRecord[]>>();
   const steps = (id: string) => {
-    if (!cache.has(id)) cache.set(id, repository.listProvisionJobStepLogs(id));
+    if (!cache.has(id)) cache.set(id, prisma.provisionJobStepLog.findMany({ where: { jobId: id }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>);
     return cache.get(id)!;
   };
   const inventories = await readPatrolInventories({ listProvisionJobStepLogs: steps }, instances, jobs, account);
@@ -36,7 +42,7 @@ export async function recoverBillingInventories(repository: AdminRepository,
           && (!existing.cloudAccountUid || existing.cloudAccountUid === account.accountUid)
           && (existing.sourceProvisionJobId === null || existing.sourceProvisionJobId === source.id)
           && (!existing.cloudAccountUid || !existing.sourceProvisionJobId || !existing.tagsSnapshot.CloudAccountContextId)) {
-          if (await repository.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: source.id,
+          if (await adminTx.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: source.id,
             cloudAccountUid: account.accountUid, cloudAccountContextId: inventory.context.cloudAccountContextId,
             auditMessage: JSON.stringify({ version: 1, evidence: 'saved_creation_receipt', ledgerId: existing.id, sourceProvisionJobId: source.id,
               cloudWorkspaceId: account.cloudWorkspaceId, cloudAccountUid: account.accountUid, cloudAccountContextId: inventory.context.cloudAccountContextId }) })) recovered++;
@@ -65,14 +71,14 @@ export async function recoverBillingInventories(repository: AdminRepository,
           }
         }
       }
-      const saved = await repository.createBillingLedgerResource({ cloudProvider: 'alibaba_cloud', cloudAccountUid: account.accountUid,
+      const saved = await createBillingLedgerResourceQuery(prisma, { cloudProvider: 'alibaba_cloud', cloudAccountUid: account.accountUid,
         regionId: inventory.context.regionId, cloudResourceId: resource.id, cloudResourceType: resource.type as BillingLedgerResourceType,
         billingScope: inventory.instance.ownerUserId ? 'user' : 'platform', ownerUserId: inventory.instance.ownerUserId,
         rangeInstanceId: inventory.instance.id, singleInstanceBatchId: inventory.instance.singleInstanceBatchId ?? null,
         sourceProvisionJobId: changedClaim ? null : source.id, billingStartAt: changedClaim ? source.createdAt : source.startedAt, releasedAt,
         tagsSnapshot: { CloudAccountContextId: inventory.context.cloudAccountContextId, BillingRecoveredFromJobEvidence: true, OriginalCreationJobId: source.id } }).catch(async (error: unknown) => {
           if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') {
-            const concurrent = await repository.findBillingLedgerResource({ cloudProvider: 'alibaba_cloud', regionId: inventory.context.regionId,
+            const concurrent = await findBillingLedgerResourceQuery(prisma, { cloudProvider: 'alibaba_cloud', regionId: inventory.context.regionId,
               cloudResourceId: resource.id, cloudResourceType: resource.type as BillingLedgerResourceType });
             if (concurrent?.cloudAccountUid === account.accountUid && concurrent.rangeInstanceId === inventory.instance.id
               && concurrent.ownerUserId === inventory.instance.ownerUserId) return null;

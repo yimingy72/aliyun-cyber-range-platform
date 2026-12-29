@@ -29,8 +29,10 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { localDateTime } from './teaching-display';
 import { TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
+import { downloadBlob, getErrorMessage, replaceUrlQuery } from '@/lib/ui-utils';
 import { AccountPasswordRecord } from './account-password-record';
 import { ImportPagination } from './teaching-import-pagination';
+import { useAbortController, useBase64FileReader } from './shared/use-async-helpers';
 import { useUnsavedChanges } from './use-unsaved-changes';
 import { useAdminData } from './use-admin-data';
 import styles from './teaching-lists.module.css';
@@ -105,14 +107,14 @@ function TeachingImportsContent({ context, params, returnTo, classId }: ReturnTy
   function changePage(value: number) {
     const query = new URLSearchParams(params.toString());
     query.set('page', String(value));
-    window.history.replaceState(null, '', `/admin/teaching/imports?${query}`);
+    replaceUrlQuery('/admin/teaching/imports', query);
   }
   function switchView(next: 'batches' | 'legacy') {
     const query = new URLSearchParams(params.toString());
     if (next === 'legacy') query.set('view', 'legacy');
     else query.delete('view');
     query.delete('page');
-    window.history.replaceState(null, '', `/admin/teaching/imports${query.size ? `?${query}` : ''}`);
+    replaceUrlQuery('/admin/teaching/imports', query);
   }
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title="导入记录" action={<Button variant="outline" onClick={() => router.push(returnTo)}>{returnTo.startsWith('/admin/teaching/classes/') ? '返回班级' : '返回学员'}</Button>} />
@@ -169,16 +171,15 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
   const passwordSection = useRef<HTMLDivElement | null>(null);
   const currentSelected = selected;
   const [confirmationFile, setConfirmationFile] = useState<{ contentBase64: string } | null>(null);
-  const [reading, setReading] = useState(false);
-  const confirmationReader = useRef<FileReader | null>(null);
+  const fileReader = useBase64FileReader();
   const confirmationInput = useRef<HTMLInputElement>(null);
-  const request = useRef<AbortController | null>(null);
+  const abort = useAbortController();
   const base = resolveAdminApiBaseUrl();
   const workspaceId = workspace?.id;
   const options = { workspaceId };
   const leave = useUnsavedChanges({ when: () => Boolean(confirmationFile), onClose: () => router.push(teachingImportHref(null, returnTo, classId || undefined)), title: '放弃原确认文件' });
   const errorMessage = (failure: unknown) => {
-    const message = teachingErrorMessage(failure instanceof Error ? failure.message : '操作失败，请刷新原批次核验。', isPlatformAdmin);
+    const message = teachingErrorMessage(getErrorMessage(failure, '操作失败，请刷新原批次核验。'), isPlatformAdmin);
     const details = failure instanceof AdminApiError && failure.details && typeof failure.details === 'object' ? failure.details as Record<string, unknown> : null;
     if (!Array.isArray(details?.invalidRowIds)) return message;
     const rows = details.invalidRowIds.map(id => [...selectedCredentialRows.current.values()].find(row => row.rowId === id) || batch?.items.find(row => row.id === id))
@@ -187,8 +188,7 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
   };
   function clearBatch() {
     setBatch(null); setSelected([]); selectedCredentialRows.current.clear(); setPasswordSelection(null);
-    setConfirmationFile(null); setReading(false);
-    const reader = confirmationReader.current; confirmationReader.current = null; reader?.abort();
+    setConfirmationFile(null); fileReader.abort();
     if (confirmationInput.current) confirmationInput.current.value = '';
     setPassword(''); setRenewRow(null); setOperation(null); setLearner(null); setConfirmAction(null);
   }
@@ -199,7 +199,6 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
     }
     return false;
   }
-  useEffect(() => () => { request.current?.abort(); const reader = confirmationReader.current; confirmationReader.current = null; reader?.abort(); }, []);
   useEffect(() => {
     if (busy || operation || learner || renewRow || confirmAction) return;
     if (denied) { setLoading(false); return; }
@@ -219,7 +218,7 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
           setSelected(current => current.filter(id => !invalidIds.includes(id)));
           invalidIds.forEach(id => selectedCredentialRows.current.delete(id));
         }
-        setBatch(result); if (result.confirmationState !== 'validating') { setConfirmationFile(null); const reader = confirmationReader.current; confirmationReader.current = null; reader?.abort(); } setError(null); setDenied(false); setLoading(false);
+        setBatch(result); if (result.confirmationState !== 'validating') { setConfirmationFile(null); fileReader.abort(); } setError(null); setDenied(false); setLoading(false);
         const live = result.status === 'confirming' || result.status === 'running' || result.summary.running > 0 || result.summary.pending > 0;
         if (live) timer = setTimeout(() => void load(), 1500);
       } catch (failure) { if (!controller.signal.aborted) { const message = errorMessage(failure); clearBatch(); failed(failure); setError(message); setLoading(false); } }
@@ -233,7 +232,7 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
   useEffect(() => { if (passwordSelection && canReadPasswords) passwordSection.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [passwordSelection, canReadPasswords]);
   async function run(task: (signal: AbortSignal) => Promise<unknown>, message?: string, { keepSelection = false, readOnly = false }: { keepSelection?: boolean; readOnly?: boolean } = {}) {
     if (!session.token || !workspaceId || !batch || loading || busy || denied) return;
-    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    const controller = abort.nextSignal();
     setBusy(true); setError(null); setActionError(null);
     try { await task(controller.signal); if (!controller.signal.aborted) { if (message) setNotice(message); reload(); } }
     catch (failure) { if (!controller.signal.aborted) { const message = errorMessage(failure); setActionError({ message, readOnly }); if (failed(failure)) { setError(message); setLoading(false); } else reload(); } }
@@ -241,14 +240,11 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
   }
   async function download(credentials: boolean, signal: AbortSignal) {
     const blob = await downloadTeachingImport(base, session.token!, batchId, credentials ? currentSelected : null, { ...options, signal });
-    if (signal.aborted) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a'); link.href = url; link.download = credentials ? '学员账号密码.xlsx' : '学员导入结果.csv';
-    document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+    if (!signal.aborted) downloadBlob(blob, credentials ? '学员账号密码.xlsx' : '学员导入结果.csv');
   }
   function changePage(value: number) {
     const query = new URLSearchParams(params.toString()); query.set('page', String(value));
-    window.history.replaceState(null, '', `/admin/teaching/imports/${encodeURIComponent(batchId)}?${query}`);
+    replaceUrlQuery(`/admin/teaching/imports/${encodeURIComponent(batchId)}`, query);
   }
   async function openOperation(row: TeachingImportRow, reset = false) {
     await run(async signal => {
@@ -282,16 +278,63 @@ function TeachingImportDetailContent({ context, params, returnTo, classId, batch
         {!loading && !error && (batch?.status === 'confirming' || batch?.status === 'rejected' || actionError) ? <TableRow><TableCell colSpan={columns.length}>
             {batch?.status === 'confirming' ? <AdminNotice className="my-3" tone="warning">
               正在核验原确认，尚未受理账号创建。请等待状态更新。确认进程中断后，可重新选择原文件继续同一编号，或停止此确认后重新预检。
-              {batch.confirmationRequest ? <div className="mt-3 flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={!canAct || reading} onClick={() => confirmationInput.current?.click()}>选择原确认文件</Button><span className="min-w-0 break-all text-xs">{batch.confirmationRequest.filename}{confirmationFile ? ' · 已选择' : ''}</span><Button size="sm" disabled={!canAct || reading || !confirmationFile} onClick={() => void run(signal => confirmTeachingImport(base, session.token!, batch.class.id, { operationId: batchId, ...batch.confirmationRequest!, ...confirmationFile! }, { ...options, signal }))}>继续原确认</Button>
-                <input ref={confirmationInput} aria-label="原确认文件" type="file" className="hidden" accept=".xlsx,.csv" onChange={event => {
-                  const previousReader = confirmationReader.current; confirmationReader.current = null; previousReader?.abort(); setReading(false); setConfirmationFile(null);
-                  const file = event.target.files?.[0]; if (!file) return;
-                  if (file.name !== batch.confirmationRequest?.filename || file.size > 1024 * 1024) { setActionError({ message: '请选择同名原文件，大小不超过 1 MiB。', readOnly: true }); event.target.value = ''; return; }
-                  const reader = new FileReader(); confirmationReader.current = reader; setReading(true);
-                  reader.onload = () => { if (confirmationReader.current !== reader) return; confirmationReader.current = null; setReading(false); const result = String(reader.result ?? ''); setConfirmationFile({ contentBase64: result.slice(result.indexOf(',') + 1) }); };
-                  reader.onerror = () => { if (confirmationReader.current !== reader) return; confirmationReader.current = null; setReading(false); setActionError({ message: '原文件读取失败，请重新选择。', readOnly: true }); };
-                  reader.readAsDataURL(file);
-                }} /></div> : <p className="mt-2 text-xs">此记录缺少原确认资料，请停止此确认后重新预检，或联系管理员核验原编号。</p>}
+              {batch.confirmationRequest ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canAct || fileReader.reading}
+                    onClick={() => confirmationInput.current?.click()}
+                  >
+                    选择原确认文件
+                  </Button>
+                  <span className="min-w-0 break-all text-xs">
+                    {batch.confirmationRequest.filename}
+                    {confirmationFile ? ' · 已选择' : ''}
+                  </span>
+                  <Button
+                    size="sm"
+                    disabled={!canAct || fileReader.reading || !confirmationFile}
+                    onClick={() =>
+                      void run((signal) =>
+                        confirmTeachingImport(
+                          base,
+                          session.token!,
+                          batch.class.id,
+                          { operationId: batchId, ...batch.confirmationRequest!, ...confirmationFile! },
+                          { ...options, signal },
+                        ),
+                      )
+                    }
+                  >
+                    继续原确认
+                  </Button>
+                  <input
+                    ref={confirmationInput}
+                    aria-label="原确认文件"
+                    type="file"
+                    className="hidden"
+                    accept=".xlsx,.csv"
+                    onChange={(event) => {
+                      fileReader.abort();
+                      setConfirmationFile(null);
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      if (file.name !== batch.confirmationRequest?.filename || file.size > 1024 * 1024) {
+                        setActionError({ message: '请选择同名原文件，大小不超过 1 MiB。', readOnly: true });
+                        event.target.value = '';
+                        return;
+                      }
+                      fileReader.readFile(file, {
+                        onLoad: (contentBase64) => setConfirmationFile({ contentBase64 }),
+                        onError: () => setActionError({ message: '原文件读取失败，请重新选择。', readOnly: true }),
+                      });
+                    }}
+                  />
+                </div>
+              ) : (
+                <p className="mt-2 text-xs">此记录缺少原确认资料，请停止此确认后重新预检，或联系管理员核验原编号。</p>
+              )}
             </AdminNotice> : null}
             {batch?.status === 'rejected' ? <AdminNotice className="my-3" tone="warning" actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href={`/admin/teaching/imports/new?${new URLSearchParams({ classId: batch.class.id, returnTo })}`}>重新预检</AdminRouteLink></Button>}>原确认已明确拒绝，账号创建未受理。请修正文件或班级条件后重新预检。</AdminNotice> : null}
             {actionError && !error ? <AdminNotice className="my-3" tone="error">{actionError.message}{actionError.readOnly ? <p className="mt-2 text-xs">请重试读取或下载。</p> : <p className="mt-2 text-xs">原批次编号 <span className="break-all font-mono">{batchId}</span>。请刷新核验原批次。未查询到回执时，保留此编号并联系管理员，不重新建立批次。</p>}</AdminNotice> : null}

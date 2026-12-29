@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 
-import { SessionUserProfile } from './admin-user-auth';
+import { SessionUserProfile } from '../auth/admin-auth.types';
 import { OidcJwtVerifier } from './oidc-jwt-verifier';
 import { OidcPrincipalResolver } from './oidc-principal-resolver';
 import type { RequestAuthContext } from '../auth/request-auth-context';
@@ -139,7 +139,7 @@ export class AdminAuthGuard implements CanActivate {
       const method = (request.method ?? 'GET').toUpperCase();
       const registryWrite = /^\/admin\/cloud-workspaces\/[^/]+\/switch$/.test(path)
         || /^\/admin\/cloud-workspaces\/[^/]+$/.test(path) && method === 'DELETE'
-        || path === '/admin/cloud-contexts' || path === '/admin/tencent-cloud/regions/query'
+        || path === '/admin/cloud-contexts'
         || path === '/admin/openstack/test-connection' || path === '/admin/openstack/test-registry' || path === '/admin/openstack/discover';
       if (request.cloudWorkspaceScope.isReadOnly && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !registryWrite) {
         throw new ForbiddenException('历史待核验空间为只读，请选择已绑定的云账号。');
@@ -248,8 +248,6 @@ export class AdminAuthGuard implements CanActivate {
       return true;
     }
 
-    if (pathname === '/admin/image-catalog/mogong' && method === 'GET') return true;
-    if (/^\/admin\/image-catalog\/mogong\/\d+\/collect$/.test(pathname) && method === 'POST') return true;
     if (/^\/admin\/platform-images\/[^/]+\/cloud-image$/.test(pathname) && method === 'DELETE') return true;
 
     if (pathname === '/admin/platform-image-tags' && method === 'GET') {

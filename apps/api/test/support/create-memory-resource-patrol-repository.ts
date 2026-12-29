@@ -1,11 +1,14 @@
 import { ConflictException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { AdminRepository } from '../../src/admin/admin.repository';
 import { requireCurrentCloudWorkspaceId } from '../../src/auth/cloud-workspace-scope';
+import { createBillingLedgerResourceQuery, findBillingLedgerResourceQuery, updateBillingLedgerResourceQuery } from '../../src/database/admin-queries';
+import { AdminTransactionsService, rangeInstanceUpdateData } from '../../src/database/admin-transactions.service';
+import type { PrismaService } from '../../src/database/prisma.service';
 import type { ResourcePatrolRepository } from '../../src/admin/resource-patrol.repository';
 import type { PatrolSettings, StoredResourceAlert } from '../../src/admin/resource-alert-types';
 
-export function createMemoryResourcePatrolRepository(repository: AdminRepository, target: Record<string,any>) {
+export function createMemoryResourcePatrolRepository(prisma: PrismaService, target: Record<string,any>) {
+  const adminTx = new AdminTransactionsService(prisma);
   const alerts: StoredResourceAlert[] = [];
   const settings: PatrolSettings = { managerUserId: 'admin', lastScanAt: null, lastScanError: null, regions: [] };
   let lease: string | null = null;
@@ -40,31 +43,31 @@ export function createMemoryResourcePatrolRepository(repository: AdminRepository
       const workspace=requireCurrentCloudWorkspaceId();
       const assertCurrent=()=>{if (lease!==input.leaseToken || target.cloudWorkspaceId!==workspace) throw new ConflictException('lease or manager selection changed');};
       assertCurrent();
-      const current=await repository.getRangeInstanceById(input.instance.id),job=await repository.getProvisionJobById(input.sourceJobId);
+      const current=await prisma.rangeInstance.findUnique({ where: { id: input.instance.id } }),job=await prisma.provisionJob.findUnique({ where: { id: input.sourceJobId } });
       if (!current || current.updatedAt.getTime()!==input.instance.updatedAt.getTime() || !job?.startedAt
-        || !['create','retry','update'].includes(job.jobType) || (await repository.listProvisionJobs()).some(item=>item.rangeInstanceId===current.id&&['pending','running'].includes(item.status))) throw new ConflictException('source changed');
+        || !['create','retry','update'].includes(job.jobType) || (await prisma.provisionJob.findMany()).some(item=>item.rangeInstanceId===current.id&&['pending','running'].includes(item.status))) throw new ConflictException('source changed');
       const identity={cloudProvider:input.provider,regionId:input.regionId,cloudResourceId:input.resource.id,cloudResourceType:input.resource.type};
-      const row=await repository.findBillingLedgerResource(identity);assertCurrent();
+      const row=await findBillingLedgerResourceQuery(prisma, identity);assertCurrent();
       if (row && (row.cloudAccountUid!==input.accountUid || row.rangeInstanceId!==current.id || row.ownerUserId!==current.ownerUserId
         || row.singleInstanceBatchId!==current.singleInstanceBatchId)) throw new ConflictException('billing ownership');
       const previousReleasedAt=row?.releasedAt??null;
       if (input.present) {
-        if (!row) await repository.createBillingLedgerResource({...identity,cloudAccountUid:input.accountUid,billingScope:current.ownerUserId?'user':'platform',
+        if (!row) await createBillingLedgerResourceQuery(prisma, {...identity,cloudAccountUid:input.accountUid,billingScope:current.ownerUserId?'user':'platform',
           ownerUserId:current.ownerUserId,rangeInstanceId:current.id,singleInstanceBatchId:current.singleInstanceBatchId,sourceProvisionJobId:job.id,billingStartAt:job.startedAt});
-        else if (row.releasedAt||!row.sourceProvisionJobId) await repository.updateBillingLedgerResource(row.id,{releasedAt:null,...(!row.sourceProvisionJobId?{sourceProvisionJobId:job.id}:{})});
-      } else if (row&&!row.releasedAt) await repository.updateBillingLedgerResource(row.id,{releasedAt:input.observedAt});
+        else if (row.releasedAt||!row.sourceProvisionJobId) await updateBillingLedgerResourceQuery(prisma, row.id,{releasedAt:null,...(!row.sourceProvisionJobId?{sourceProvisionJobId:job.id}:{})});
+      } else if (row&&!row.releasedAt) await updateBillingLedgerResourceQuery(prisma, row.id,{releasedAt:input.observedAt});
       const changed=input.present?(!row||Boolean(previousReleasedAt)):Boolean(row&&!previousReleasedAt);
-      if (changed) await repository.createProvisionJobStepLog({jobId:job.id,status:'succeeded',stepName:input.present?'resource_patrol_billing_continues':'resource_patrol_release_verified',
-        message:JSON.stringify({previousReleasedAt,resource:input.resource,observedAt:input.observedAt}),startedAt:input.observedAt,finishedAt:input.observedAt});
+      if (changed) await prisma.provisionJobStepLog.create({ data: {jobId:job.id,status:'succeeded',stepName:input.present?'resource_patrol_billing_continues':'resource_patrol_release_verified',
+        message:JSON.stringify({previousReleasedAt,resource:input.resource,observedAt:input.observedAt}),startedAt:input.observedAt,finishedAt:input.observedAt} });
     },
-    queueReclaim: async (input: any) => repository.withSingleInstanceControlLock(async () => {
+    queueReclaim: async (input: any) => adminTx.withSingleInstanceControlLock(async () => {
       const existing = alerts.find(row => row.id === input.alert.id)!;
       if (existing.status === 'reclaiming' && existing.jobId) return { jobId: existing.jobId };
-      const instance = await repository.getRangeInstanceById(input.instance.id);
+      const instance = await prisma.rangeInstance.findUnique({ where: { id: input.instance.id } });
       if (!instance || instance.updatedAt.getTime() !== input.instance.updatedAt.getTime()
-        || (await repository.listProvisionJobs()).some(job => job.rangeInstanceId === instance.id && ['pending','running'].includes(job.status))) throw new ConflictException();
-      const job = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType:'destroy', triggeredBy:`resource-alert:${input.actorUserId}` });
-      await repository.updateRangeInstance(instance.id,{ status:'pending_destroy',lastJobId:job.id,resourceSummary:input.summary });
+        || (await prisma.provisionJob.findMany()).some(job => job.rangeInstanceId === instance.id && ['pending','running'].includes(job.status))) throw new ConflictException();
+      const job = await prisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType:'destroy', triggeredBy:`resource-alert:${input.actorUserId}` } });
+      await prisma.rangeInstance.update({ where: { id: instance.id }, data: rangeInstanceUpdateData({ status:'pending_destroy',lastJobId:job.id,resourceSummary:input.summary }) });
       alerts.filter(row => row.rangeInstanceId === instance.id && row.status !== 'resolved' && (row.id===input.alert.id
         || input.resources.some((resource:any)=>resource.type===row.type&&resource.id===row.resourceId)))
         .forEach(row => Object.assign(row,{status:'reclaiming',jobId:job.id,remainingResources:input.resources}));

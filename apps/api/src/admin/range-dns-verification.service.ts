@@ -1,8 +1,10 @@
 import { isIPv4 } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { validateHostDnsConfig } from '@aliyun-cyber-range/scenario-runtime/compiled';
-import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from './admin.repository';
+import type { ProvisionJobRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
 import { runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { TeachingMaintenanceAccess } from '../teaching/teaching-maintenance-access';
 import { getCurrentCloudWorkspaceScope, runInCloudWorkspace } from '../auth/cloud-workspace-scope';
@@ -85,9 +87,13 @@ export function parseDnsReadback(output: string, nonce: string, expected: DnsInt
 @Injectable()
 export class RangeDnsVerificationService {
   private readonly client: DnsGuestCommandClient;
+  private readonly adminTx: AdminTransactionsService;
   private automaticQueue: Promise<void> = Promise.resolve();
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
-    private readonly config: SystemConfigService, @Optional() client?: DnsGuestCommandClient, @Optional() private readonly maintenance?: TeachingMaintenanceAccess) { this.client = client ?? new DnsGuestCommandClient(); }
+  constructor(private readonly prisma: PrismaService,
+    private readonly config: SystemConfigService, @Optional() client?: DnsGuestCommandClient, @Optional() private readonly maintenance?: TeachingMaintenanceAccess, @Optional() adminTx?: AdminTransactionsService) {
+    this.client = client ?? new DnsGuestCommandClient();
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   scheduleAll(
     id: string,
@@ -117,7 +123,7 @@ export class RangeDnsVerificationService {
     if (scope && !('system' in scope) && scope.provider === 'openstack') {
       return { skipped: true as const, reason: OPENSTACK_DNS_UNSUPPORTED_CODE };
     }
-    const range = await this.repository.getRangeInstanceById(id);
+    const range = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
     if (
       range?.cloudProvider === 'openstack' ||
       range?.resourceSummary?.executionContext?.provider === 'openstack'
@@ -127,9 +133,9 @@ export class RangeDnsVerificationService {
     const nodes = Array.isArray(range?.runtimeTopologyGraph?.nodes) ? range!.runtimeTopologyGraph!.nodes.map(record).filter(node => node.kind === 'ecs' && node.dns) : [];
     // Two readers at a time; neither this method nor its client has a create/destroy path.
     for (let offset = 0; offset < nodes.length; offset += 2) await Promise.all(nodes.slice(offset, offset + 2).map(async node => {
-      const job = await this.repository.getProvisionJobById(jobId);
+      const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
       if (job?.status !== 'succeeded' || job.rangeInstanceId !== id) return;
-      const current = await this.repository.getRangeInstanceById(id);
+      const current = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
       if (!current || current.lastJobId !== jobId || current.status !== 'running') return;
       const prior = current.resourceSummary?.dnsVerification?.[node.id];
       if (prior?.status === 'verified' && prior.instanceId === current.resourceSummary?.hostIds?.[node.id] && prior.policyHash === deployedDnsPolicy(current, node.id).policyHash) return;
@@ -162,7 +168,7 @@ export class RangeDnsVerificationService {
   }
 
   async verify(id: string, hostKey: string, actor: Actor, ownJobId?: string, configure = false, guard?: (range: RangeInstanceRecord) => Promise<void>) {
-    const range = await this.repository.getRangeInstanceById(id);
+    const range = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
     if (!range) throw new NotFoundException('Range instance not found');
     if (guard) await guard(range);
     else if (!actor || actor.role !== 'admin' && range.ownerUserId !== actor.id) throw new ForbiddenException('Range instance access denied');
@@ -176,7 +182,7 @@ export class RangeDnsVerificationService {
         message: OPENSTACK_DNS_UNSUPPORTED_MESSAGE,
       });
     }
-    if ((await this.repository.listProvisionJobs(id)).some(job => job.id !== ownJobId && ['pending', 'running'].includes(job.status))) throw new ConflictException('实例正在执行编排操作，请稍后核验。');
+    if ((await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: id }, orderBy: { createdAt: 'desc' } })).some(job => job.id !== ownJobId && ['pending', 'running'].includes(job.status))) throw new ConflictException('实例正在执行编排操作，请稍后核验。');
     const instanceId = range.resourceSummary.hostIds?.[hostKey];
     if (!instanceId) throw new NotFoundException('Range host not found');
     const policy = deployedDnsPolicy(range, hostKey), previous = range.resourceSummary.dnsVerification?.[hostKey];
@@ -188,14 +194,14 @@ export class RangeDnsVerificationService {
       expiresAt: new Date(Date.now() + (configure ? 240_000 : 180_000)).toISOString(),
       ...(!configure && previous?.instanceId === instanceId && previous.policyHash === policy.policyHash
         ? { configurationInvocationId: previous.configurationInvocationId, configurationRequestId: previous.configurationRequestId } : {}) };
-    if (!await this.repository.updateRangeInstanceDnsState(id, hostKey, instanceId, previous?.claimId ?? null, state)) throw new ConflictException('实例已变化，请刷新后核验。');
+    if (!await this.adminTx.updateRangeInstanceDnsState(id, hostKey, instanceId, previous?.claimId ?? null, state)) throw new ConflictException('实例已变化，请刷新后核验。');
     try {
       const contextId = range.resourceSummary.executionContext?.cloudAccountContextId;
       if (!contextId) throw new Error('DNS_FROZEN_ACCOUNT_MISSING');
       const account = await this.config.getAccountContextById(contextId);
       await this.client.assertOwned(range, hostKey, instanceId, account);
       const assertCurrent = async () => {
-        const current = await this.repository.getRangeInstanceById(id);
+        const current = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
         if (!current || current.status !== 'running' || current.resourceSummary?.hostIds?.[hostKey] !== instanceId || current.resourceSummary?.dnsVerification?.[hostKey]?.claimId !== claimId || deployedDnsPolicy(current, hostKey).policyHash !== policy.policyHash) throw new Error('DNS_INSTANCE_CHANGED');
       };
       const execute = async (script: string, domain: string | undefined, configuration = false) => {
@@ -206,7 +212,7 @@ export class RangeDnsVerificationService {
         state = { ...state, status: 'checking', method: domain ? 'ad_srv' : 'readback', errorCode: undefined,
           ...(configuration ? { configurationInvocationId: submission.invocationId, configurationRequestId: submission.requestId }
             : { invocationId: submission.invocationId, cloudRequestId: submission.requestId }) };
-        if (!await this.repository.updateRangeInstanceDnsState(id, hostKey, instanceId, claimId, state)) throw new Error('DNS_INSTANCE_CHANGED');
+        if (!await this.adminTx.updateRangeInstanceDnsState(id, hostKey, instanceId, claimId, state)) throw new Error('DNS_INSTANCE_CHANGED');
         let result;
         for (let attempt = 0; attempt < (configure ? 30 : 22) && Date.now() < deadline; attempt++) {
           await assertCurrent();
@@ -233,10 +239,10 @@ export class RangeDnsVerificationService {
       const code = error instanceof Error && /^DNS_[A-Z_]+$/.test(error.message) ? error.message : 'DNS_AGENT_UNAVAILABLE';
       state = { ...state, status: 'unverified', errorCode: code };
     }
-    const final = await this.repository.getRangeInstanceById(id);
+    const final = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
     if (!final || final.status !== 'running' || final.resourceSummary?.hostIds?.[hostKey] !== instanceId || deployedDnsPolicy(final, hostKey).policyHash !== policy.policyHash) throw new ConflictException('核验过程中实例或 DNS 策略发生变化，请刷新。');
     state.checkedAt = new Date().toISOString();
-    if (!await this.repository.updateRangeInstanceDnsState(id, hostKey, instanceId, claimId, state)) throw new ConflictException('核验过程中实例发生变化，结果未覆盖当前状态。');
+    if (!await this.adminTx.updateRangeInstanceDnsState(id, hostKey, instanceId, claimId, state)) throw new ConflictException('核验过程中实例发生变化，结果未覆盖当前状态。');
     return { status: state.status, action: configure ? 'apply-dns' : 'verify-dns', dnsVerification: publicDnsVerification({ [hostKey]: state })![hostKey] };
   }
   protected pause(milliseconds: number) { return new Promise<void>(resolve => setTimeout(resolve, milliseconds)); }

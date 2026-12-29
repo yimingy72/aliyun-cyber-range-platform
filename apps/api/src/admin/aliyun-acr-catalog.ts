@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 
 type Row = Record<string, unknown>;
 type Credentials = { accessKeyId: string; accessKeySecret: string; defaultRegion: string };
@@ -42,11 +41,14 @@ function distinct<T>(items: T[], key: (item: T) => string) {
 
 function rpc(credentials: Credentials): Query {
   return async (region, action, params = {}) => {
-    const query = signAliyunRpcQuery({
-      Action: action, Version: '2018-12-01', RegionId: region, Format: 'JSON',
-      AccessKeyId: credentials.accessKeyId, SignatureNonce: randomUUID(), SignatureMethod: 'HMAC-SHA1',
-      SignatureVersion: '1.0', Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), ...params,
-    }, credentials.accessKeySecret);
+    const query = buildAliyunSignedRpcQuery({
+      action,
+      service: 'cr',
+      regionId: region,
+      accessKeyId: credentials.accessKeyId,
+      accessKeySecret: credentials.accessKeySecret,
+      parameters: params,
+    });
     for (let attempt = 0; ; attempt++) {
       let response: Response, body: Row;
       try {

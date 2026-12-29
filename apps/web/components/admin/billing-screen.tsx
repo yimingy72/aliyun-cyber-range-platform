@@ -47,9 +47,6 @@ const columns:readonly AdminDataColumn[]=[
 const kinds:Record<BillingEntry['kind'],string>={single:'单实例',range:'编排实例',platform_image:'镜像 / 快照',platform_bucket:'对象存储',resource:'独立资源',platform_import:'镜像上传'};
 const billStatuses=['','issued','partial','unissued','not_applicable','pending'] as const;
 const validBillingRange=({startAt,endAt}:BillingRange)=>Boolean(parseLocalDate(startAt,false)&&parseLocalDate(endAt,false)&&startAt<=endAt);
-const LegacyBillingScreen = dynamic(() => import('./billing-legacy-screen').then(module => module.LegacyBillingScreen), {
-  loading: () => <AdminRoutePlaceholder label="正在加载账单费用" />,
-});
 const ResourceAlertsPanel = dynamic(() => import('./resource-alerts-screen').then(module => module.ResourceAlertsPanel), {
   loading: () => <AdminRoutePlaceholder label="正在加载资源告警" />,
 });
@@ -111,8 +108,7 @@ export function BillingScreen({apiBaseUrl='http://localhost:3001'}:{apiBaseUrl?:
   </>;
   return <>
     <div style={{display:showAlerts?'none':'contents'}} hidden={showAlerts}>
-      {workspaceContext?.workspace?.provider==='tencent_cloud'?<LegacyBillingScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} apiBaseUrl={apiBaseUrl} visible={active&&!showAlerts} resourceAction={resourceAction}/>
-        :<BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} isOpenStack={isOpenStack} canManageOpenStackPricing={canManageOpenStackPricing} pricingRevision={pricingRevision} onOpenPricing={()=>setPricingOpen(true)} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>}
+      <BillingLifecycleScreen key={JSON.stringify([apiBaseUrl,principalKey,workspaceId])} context={context} active={active&&!showAlerts} readOnly={workspaceContext?.workspace?.isReadOnly===true} isOpenStack={isOpenStack} canManageOpenStackPricing={canManageOpenStackPricing} pricingRevision={pricingRevision} onOpenPricing={()=>setPricingOpen(true)} onUnauthorized={onUnauthorized} resourceAction={resourceAction}/>
     </div>
     {showAlerts?<div className="admin-screen"><section className="admin-workbench-surface">
       <AdminPageHeader title="账单费用" action={<Button type="button" size="sm" variant="outline" onClick={()=>setAlertsOpen(false)}><ArrowLeft aria-hidden="true"/>返回费用明细</Button>}/>
@@ -144,7 +140,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
   const [revision,setRevision]=useState(0),[snapshot,setSnapshot]=useState<{key:string;result:BillingEntriesResult}|null>(null);
   const [users,setUsers]=useState<AdminUser[]>([]),[usersError,setUsersError]=useState(false),[usersAttempt,setUsersAttempt]=useState(0);
   const [loading,setLoading]=useState(true),[loadError,setLoadError]=useState<string|null>(null),[actionError,setActionError]=useState<string|null>(null);
-  const [legacy,setLegacy]=useState(false),[exporting,setExporting]=useState(false);
+  const [exporting,setExporting]=useState(false);
   const [expanded,setExpanded]=useState<Set<string>>(new Set()),[selectedEntry,setSelectedEntry]=useState<BillingEntry|null>(null);
   const [openStackPricingStatus,setOpenStackPricingStatus]=useState<'configured'|'unconfigured'|null>(null);
   const validRange=validBillingRange(range);
@@ -158,7 +154,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
   useEffect(()=>{setExporting(false);setActionError(null);},[context]);
   const usersResourceKey = `users:billing:${context.workspaceId ?? ''}`;
   useEffect(()=>{
-    if(!active||legacy)return;let current=true;setUsersError(false);
+    if(!active)return;let current=true;setUsersError(false);
     queueMicrotask(async () => {
       if (!current) return;
       try {
@@ -173,7 +169,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
       }
     });
     return()=>{current=false;};
-  },[context,active,legacy,usersAttempt,onUnauthorized,screenCache,usersResourceKey]);
+  },[context,active,usersAttempt,onUnauthorized,screenCache,usersResourceKey]);
   useEffect(()=>{
     if(!active||!isOpenStack||!context.token)return;
     let current=true;
@@ -186,8 +182,7 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
     if(pricingRevision>0)setRevision(v=>v+1);
   },[pricingRevision]);
   useEffect(()=>{
-    if(!active)return;
-    if(legacy||!validRange)return;
+    if(!active||!validRange)return;
     let current=true;const controller=new AbortController();let cancelTimer:(() => void)|undefined;
     const refresh=previousRevision.current!==revision;previousRevision.current=revision;
     const load=async(force:boolean)=>{
@@ -198,13 +193,13 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
         if(!readOnly&&(next.queryStatus.queuedCount>0||next.queryStatus.runningCount>0))cancelTimer=scheduleVisibleTimeout(()=>void load(true),15000);
       }catch(error){
         if(!current)return;
-        if(isUnauthorizedAdminError(error))onUnauthorized();else if(error instanceof AdminApiError&&(error.status===404||error.status===501))setLegacy(true);
+        if(isUnauthorizedAdminError(error))onUnauthorized();
         else {if(error instanceof AdminApiError&&error.status===403){clearBillingReadCache();setSnapshot(null);}setLoadError(error instanceof AdminApiError&&error.status===403?'当前账号无权查看这些账单。':'账单加载失败，请稍后重试。');}
       }finally{if(current)setLoading(false);}
     };
     queueMicrotask(() => { if (current) void load(refresh); });
     return()=>{current=false;controller.abort();cancelTimer?.();};
-  },[context,active,readOnly,legacy,validRange,queryKey,revision,onUnauthorized]);
+  },[context,active,readOnly,validRange,queryKey,revision,onUnauthorized]);
   const closeDetail=()=>{setSelectedEntry(null);setActionError(null);};
   const updateRange=(next:BillingRange)=>{closeDetail();setRange(next);setPage(1);setExpanded(new Set());};
   const refresh=()=>{clearBillingReadCache();screenCache?.invalidate(context.apiBaseUrl,context.token,'users:');setUsersAttempt(value=>value+1);setRevision(value=>value+1);};
@@ -251,7 +246,6 @@ function BillingLifecycleScreen({context,active,readOnly,isOpenStack=false,canMa
     return <TableRow key={entry.id} className={`cursor-pointer ${batch?'bg-muted/35':child?'bg-background':''}`}
       onClick={event=>{if(canActivateBillingRow(event))activate();}}>{columns.map(column=><AdminDataTableCell key={column.id} column={column}>{values[column.id]}</AdminDataTableCell>)}</TableRow>;
   };
-  if(legacy)return <LegacyBillingScreen key={JSON.stringify([context.apiBaseUrl,context.principalKey,context.workspaceId])} apiBaseUrl={context.apiBaseUrl} visible={active} resourceAction={resourceAction}/>;
   const effectivePricingStatus = result?.pricingStatus ?? openStackPricingStatus;
   const showInternalEstimateBadge = isOpenStack || result?.billingSource === 'internal_estimate';
   const isPricingUnconfigured = showInternalEstimateBadge && effectivePricingStatus === 'unconfigured';

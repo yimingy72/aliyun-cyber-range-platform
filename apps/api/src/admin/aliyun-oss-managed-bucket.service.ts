@@ -9,7 +9,7 @@ import { readAliyunOssBucketIdentity, type AliyunOssPlatformCreationProof } from
 import type { CreateBillingOssBucketDto } from './dto/billing-oss-binding.dto';
 import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
 import type { SystemCloudAccountContext } from './system-config.service';
-import { parseCosXml, xmlChildren, xmlOne, xmlText } from './tencent-cos-xml';
+import { parseXml, xmlChildren, xmlOne, xmlText } from './xml-parser';
 
 const LEASE_MS = 300_000;
 const json = (value: unknown) => value as Prisma.InputJsonValue;
@@ -155,7 +155,7 @@ export class AliyunOssManagedBucketService {
         await this.update(bucket, token, { status: 'rejected', errorMessage: 'OSS 名称已经存在，拒绝接管其他来源。' });
         conflict('OSS 名称已经存在，未发送创建请求，不接管其他桶。');
       }
-      const error = parseCosXml(await preflight.text(), 'Error');
+      const error = parseXml(await preflight.text(), 'Error');
       if (preflight.status !== 404 || xmlText(error, 'Code') !== 'NoSuchBucket') conflict('OSS 名称未确认不存在，未发送创建请求。');
       const preflightAt = new Date();
       bucket = await this.update(bucket, token, { status: 'creating', preflightAbsentAt: preflightAt, creationStartedAt: preflightAt,
@@ -192,7 +192,7 @@ export class AliyunOssManagedBucketService {
     bucket = await this.update(bucket, token, { ownershipProof: json({ ...this.proof(bucket), stage: 'verify_atomic_tags' }) });
     const tagResponse = await requestOss(context, bucket.bucketName, 'GET', 'tagging');
     if (!tagResponse.ok) throw new BadGatewayException('OSS 平台原子创建标签尚待核验，未登记费用或修改配置。');
-    const tagSet = xmlOne(parseCosXml(await tagResponse.text(), 'Tagging'), 'TagSet');
+    const tagSet = xmlOne(parseXml(await tagResponse.text(), 'Tagging'), 'TagSet');
     const tags: Record<string, string> = Object.create(null);
     for (const tag of xmlChildren(tagSet, 'Tag')) {
       const key = xmlText(tag, 'Key');
@@ -208,20 +208,20 @@ export class AliyunOssManagedBucketService {
     bucket = await this.update(bucket, token, { ownershipProof: json({ ...this.proof(bucket), taggingVerifiedAt, taggingRequestId, atomicTags: expectedTags }) });
     const info = await requestOss(context, bucket.bucketName, 'GET', 'bucketInfo');
     if (!info.ok) throw new BadGatewayException('OSS 存储类型尚待核验，创建来源保留。');
-    const infoBucket = xmlOne(parseCosXml(await info.text(), 'BucketInfo'), 'Bucket');
+    const infoBucket = xmlOne(parseXml(await info.text(), 'BucketInfo'), 'Bucket');
     if (xmlText(infoBucket, 'Name') !== bucket.bucketName || xmlText(infoBucket, 'StorageClass') !== 'Standard'
       || new Date(xmlText(infoBucket, 'CreationDate')).toISOString() !== identity.bucketCreatedAt
       || xmlText(xmlOne(infoBucket, 'Owner'), 'ID') !== context.accountUid) conflict('OSS 官方身份或 Standard 存储类型不一致。');
     bucket = await this.update(bucket, token, { ownershipProof: json({ ...this.proof(bucket), stage: 'verify_private_acl' }) });
     const acl = await requestOss(context, bucket.bucketName, 'GET', 'acl');
     if (!acl.ok) throw new BadGatewayException('OSS 私有访问权限尚待核验，创建来源保留。');
-    const aclXml = parseCosXml(await acl.text(), 'AccessControlPolicy');
+    const aclXml = parseXml(await acl.text(), 'AccessControlPolicy');
     if (xmlText(xmlOne(aclXml, 'Owner'), 'ID') !== context.accountUid
       || xmlText(xmlOne(aclXml, 'AccessControlList'), 'Grant') !== 'private') conflict('OSS 桶的主账号或私有 ACL 不一致。');
     if (!this.proof(bucket).emptyVerifiedAt) {
       const listed = await requestOss(context, bucket.bucketName, 'GET');
       if (!listed.ok) throw new BadGatewayException('OSS 新桶空目录尚待核验。');
-      const inventory = parseCosXml(await listed.text(), 'ListBucketResult');
+      const inventory = parseXml(await listed.text(), 'ListBucketResult');
       if (xmlText(inventory, 'Name') !== bucket.bucketName || xmlText(inventory, 'IsTruncated') !== 'false'
         || xmlChildren(inventory, 'Contents').length) conflict('OSS 新桶存在未核验对象，未接管整桶费用。');
       bucket = await this.update(bucket, token, { ownershipProof: json({ ...this.proof(bucket),
@@ -243,7 +243,7 @@ export class AliyunOssManagedBucketService {
       bucket = await this.update(bucket, token, { ownershipProof: json({ ...this.proof(bucket), corsWriteRequestId: requestId(cors) }) });
       const readback = await requestOss(context, bucket.bucketName, 'GET', 'cors');
       if (!readback.ok) throw new Error('CORS_READ');
-      const rules = xmlChildren(parseCosXml(await readback.text(), 'CORSConfiguration'), 'CORSRule');
+      const rules = xmlChildren(parseXml(await readback.text(), 'CORSConfiguration'), 'CORSRule');
       if (!rules.some(rule => {
         const values = (name: string) => xmlChildren(rule, name).map(node => node.text.trim());
         return values('AllowedOrigin').includes('*') && ['PUT', 'GET', 'HEAD'].every(method => values('AllowedMethod').includes(method))

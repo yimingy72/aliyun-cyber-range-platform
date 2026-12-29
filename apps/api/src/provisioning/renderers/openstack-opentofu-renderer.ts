@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { RangeInstanceRecord } from '../../admin/admin.repository';
+import type { RangeInstanceRecord } from '../../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../../admin/openstack-types';
 import { buildOpenStackUserData } from '../openstack-user-data';
 
@@ -92,48 +92,32 @@ export type OpenStackOpenTofuRenderedVariables = {
 };
 
 const IDENTITY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,126}$/;
-const IPV4_PATTERN =
-  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const IPV4_PATTERN = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 function requireIdentity(value: string, field: string): void {
-  if (!IDENTITY_PATTERN.test(value)) {
-    throw new Error(`Invalid OpenStack ${field}`);
-  }
+  if (!IDENTITY_PATTERN.test(value)) throw new Error(`Invalid OpenStack ${field}`);
 }
 
 function requireOpenStackId(value: string, field: string): void {
-  if (!isOpenStackIdentifier(value)) {
-    throw new Error(`Invalid OpenStack ${field}`);
-  }
+  if (!isOpenStackIdentifier(value)) throw new Error(`Invalid OpenStack ${field}`);
 }
 
-export function buildOpenStackSingleCreationIntent(
-  instance: RangeInstanceRecord,
-  sourceJobId: string,
-): string {
+export function buildOpenStackSingleCreationIntent(instance: RangeInstanceRecord, sourceJobId: string): string {
   const config = instance.singleInstanceConfig;
-  if (
-    !config?.cloudAccountContextId ||
-    !config.cloudAccountUid ||
-    !config.regionId ||
-    !instance.singleInstanceBatchId ||
-    !sourceJobId
-  ) {
+  if (!config?.cloudAccountContextId || !config.cloudAccountUid || !config.regionId || !instance.singleInstanceBatchId || !sourceJobId) {
     throw new Error('OpenStack creation intent requires a frozen workspace/account/region/batch/job');
   }
   return createHash('sha256')
-    .update(
-      JSON.stringify([
-        'openstack',
-        config.cloudAccountContextId,
-        config.cloudAccountUid,
-        config.regionId,
-        config.zoneId ?? '',
-        instance.singleInstanceBatchId,
-        instance.id,
-        sourceJobId,
-      ]),
-    )
+    .update(JSON.stringify([
+      'openstack',
+      config.cloudAccountContextId,
+      config.cloudAccountUid,
+      config.regionId,
+      config.zoneId ?? '',
+      instance.singleInstanceBatchId,
+      instance.id,
+      sourceJobId,
+    ]))
     .digest('hex')
     .slice(0, 32);
 }
@@ -142,21 +126,15 @@ export class OpenStackOpenTofuRenderer {
   render(input: OpenStackSingleInstanceBatchRendererInput): OpenStackOpenTofuRenderedVariables {
     requireIdentity(input.batchId, 'batch ID');
     requireIdentity(input.cloudAccountUid, 'account UID');
-    if (!input.region?.trim()) {
-      throw new Error('OpenStack region must be non-empty');
-    }
+    if (!input.region?.trim()) throw new Error('OpenStack region must be non-empty');
     requireOpenStackId(input.networkId, 'network ID');
     requireOpenStackId(input.subnetId, 'subnet ID');
     requireOpenStackId(input.securityGroupId, 'security group ID');
-    if (input.members.length > 99) {
-      throw new Error('OpenStack batch cannot exceed 99 members');
-    }
+    if (input.members.length > 99) throw new Error('OpenStack batch cannot exceed 99 members');
 
     const externalNetworkName = input.externalNetworkName?.trim() ?? '';
     const externalNetworkId = input.externalNetworkId?.trim() ?? '';
-    if (externalNetworkId) {
-      requireOpenStackId(externalNetworkId, 'external network ID');
-    }
+    if (externalNetworkId) requireOpenStackId(externalNetworkId, 'external network ID');
     const hasExternalNetwork = Boolean(externalNetworkName || externalNetworkId);
 
     const members: Record<string, OpenStackSingleInstanceRenderedMember> = Object.create(null);
@@ -167,10 +145,7 @@ export class OpenStackOpenTofuRenderer {
       requireIdentity(member.rangeInstanceId, 'member ID');
       requireIdentity(member.ownerUserId, 'owner ID');
       requireIdentity(member.creationIntentId, 'creation intent ID');
-      if (
-        Object.hasOwn(members, member.rangeInstanceId) ||
-        creationIntents.has(member.creationIntentId)
-      ) {
+      if (Object.hasOwn(members, member.rangeInstanceId) || creationIntents.has(member.creationIntentId)) {
         throw new Error('OpenStack member IDs and creation intent IDs must be unique');
       }
       creationIntents.add(member.creationIntentId);
@@ -181,20 +156,13 @@ export class OpenStackOpenTofuRenderer {
 
       const flavorId = member.flavorId?.trim() ?? '';
       const flavorName = member.flavorName?.trim() ?? '';
-      if (!flavorId && !flavorName) {
-        throw new Error(`OpenStack member ${member.rangeInstanceId} requires flavorId or flavorName`);
-      }
+      if (!flavorId && !flavorName) throw new Error(`OpenStack member ${member.rangeInstanceId} requires flavorId or flavorName`);
 
       const instanceName = member.instanceName.trim();
-      if (!instanceName || instanceName.length > 128 || /[\u0000-\u001f\u007f]/.test(instanceName)) {
-        throw new Error('Invalid OpenStack instance name');
-      }
+      if (!instanceName || instanceName.length > 128 || /[\u0000-\u001f\u007f]/.test(instanceName)) throw new Error('Invalid OpenStack instance name');
       const hostName = member.hostName?.trim() ?? '';
-
       const fixedIp = member.fixedIp?.trim() ?? '';
-      if (fixedIp && !IPV4_PATTERN.test(fixedIp)) {
-        throw new Error(`Invalid OpenStack fixed IP for member ${member.rangeInstanceId}`);
-      }
+      if (fixedIp && !IPV4_PATTERN.test(fixedIp)) throw new Error(`Invalid OpenStack fixed IP for member ${member.rangeInstanceId}`);
 
       const bootFromVolume = member.bootFromVolume === true;
       const diskSize = member.systemDiskSize ?? 40;
@@ -204,83 +172,47 @@ export class OpenStackOpenTofuRenderer {
 
       const allocatePublicIp = member.allocatePublicIp ?? hasExternalNetwork;
       if (allocatePublicIp && !hasExternalNetwork) {
-        throw new Error(
-          `OpenStack member ${member.rangeInstanceId} requests a public Floating IP, but externalNetworkId/externalNetworkName is not configured`,
-        );
+        throw new Error(`OpenStack member ${member.rangeInstanceId} requests a public Floating IP, but externalNetworkId/externalNetworkName is not configured`);
       }
 
       const isWindows = member.windows === true;
-      const username = member.username?.trim() || (isWindows ? 'Administrator' : 'root');
       const renderedUserData = buildOpenStackUserData({
-        username,
-        password: member.password,
-        isWindows,
-        hostName: hostName || undefined,
+        username: member.username?.trim() || (isWindows ? 'Administrator' : 'root'),
+        password: member.password, isWindows, hostName: hostName || undefined,
       });
 
       const isPlatformScope = member.ownerUserId === 'platform';
       const platformScope: 'user' | 'platform' = isPlatformScope ? 'platform' : 'user';
       const baseTags: Record<string, string> = {
         ...member.tags,
-        CloudProvider: 'openstack',
-        CloudAccountUid: input.cloudAccountUid,
+        CloudProvider: 'openstack', CloudAccountUid: input.cloudAccountUid,
         ...(input.cloudAccountContextId ? { CloudAccountContextId: input.cloudAccountContextId } : {}),
-        RangeInstanceId: member.rangeInstanceId,
-        SingleInstanceBatchId: input.batchId,
-        OwnerUserId: member.ownerUserId,
+        RangeInstanceId: member.rangeInstanceId, SingleInstanceBatchId: input.batchId, OwnerUserId: member.ownerUserId,
         ...(isPlatformScope ? {} : { PlatformUserId: member.ownerUserId }),
-        PlatformScope: platformScope,
-        CreationIntentId: member.creationIntentId,
-        CreatedBy: 'cyber-range-platform',
-        ExecutionBackend: 'opentofu',
-        PlatformManaged: 'true',
-        PlatformResourceType: 'ecs',
+        PlatformScope: platformScope, CreationIntentId: member.creationIntentId,
+        CreatedBy: 'cyber-range-platform', ExecutionBackend: 'opentofu', PlatformManaged: 'true', PlatformResourceType: 'ecs',
       };
 
       members[member.rangeInstanceId] = {
-        instance_name: instanceName,
-        host_name: hostName,
-        image_id: member.imageId,
-        flavor_id: flavorId,
-        flavor_name: flavorId ? '' : flavorName,
-        availability_zone: member.availabilityZone?.trim() ?? '',
-        subnet_id: subnetId,
-        fixed_ip: fixedIp,
-        security_group_ids: member.securityGroupIds ?? [],
-        boot_from_volume: bootFromVolume,
-        system_disk_size: diskSize,
-        volume_type: member.volumeType?.trim() ?? '',
-        allocate_public_ip: allocatePublicIp,
-        key_pair: member.keyPair?.trim() ?? '',
-        config_drive: member.configDrive ?? input.defaultConfigDrive ?? true,
-        user_data: '',
-        creation_intent_id: member.creationIntentId,
-        owner_user_id: member.ownerUserId,
-        platform_user_id: isPlatformScope ? '' : member.ownerUserId,
-        platform_scope: platformScope,
-        metadata: { ...(member.metadata ?? {}) },
-        tags: baseTags,
+        instance_name: instanceName, host_name: hostName, image_id: member.imageId, flavor_id: flavorId, flavor_name: flavorId ? '' : flavorName,
+        availability_zone: member.availabilityZone?.trim() ?? '', subnet_id: subnetId, fixed_ip: fixedIp,
+        security_group_ids: member.securityGroupIds ?? [], boot_from_volume: bootFromVolume, system_disk_size: diskSize,
+        volume_type: member.volumeType?.trim() ?? '', allocate_public_ip: allocatePublicIp, key_pair: member.keyPair?.trim() ?? '',
+        config_drive: member.configDrive ?? input.defaultConfigDrive ?? true, user_data: '',
+        creation_intent_id: member.creationIntentId, owner_user_id: member.ownerUserId,
+        platform_user_id: isPlatformScope ? '' : member.ownerUserId, platform_scope: platformScope,
+        metadata: { ...(member.metadata ?? {}) }, tags: baseTags,
       };
       memberUserData[member.rangeInstanceId] = renderedUserData;
     }
 
     return {
-      batch_id: input.batchId,
-      cloud_account_uid: input.cloudAccountUid,
-      cloud_account_context_id: input.cloudAccountContextId ?? '',
-      region: input.region.trim(),
-      zone_id: input.zoneId?.trim() ?? '',
-      network_id: input.networkId,
-      subnet_id: input.subnetId,
-      security_group_id: input.securityGroupId,
-      security_group_ids: input.securityGroupIds ?? [],
-      external_network_name: externalNetworkName,
-      external_network_id: externalNetworkId,
-      default_key_pair: input.defaultKeyPair?.trim() ?? '',
-      default_config_drive: input.defaultConfigDrive ?? true,
-      enable_neutron_tags: input.neutronTagsSupported !== false,
-      members,
-      member_user_data: memberUserData,
+      batch_id: input.batchId, cloud_account_uid: input.cloudAccountUid, cloud_account_context_id: input.cloudAccountContextId ?? '',
+      region: input.region.trim(), zone_id: input.zoneId?.trim() ?? '', network_id: input.networkId, subnet_id: input.subnetId,
+      security_group_id: input.securityGroupId, security_group_ids: input.securityGroupIds ?? [],
+      external_network_name: externalNetworkName, external_network_id: externalNetworkId,
+      default_key_pair: input.defaultKeyPair?.trim() ?? '', default_config_drive: input.defaultConfigDrive ?? true,
+      enable_neutron_tags: input.neutronTagsSupported !== false, members, member_user_data: memberUserData,
     };
   }
 }

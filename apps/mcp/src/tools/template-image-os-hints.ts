@@ -1,4 +1,7 @@
-import type { TemplateImageOsHints } from '@aliyun-cyber-range/scenario-runtime';
+import {
+  collectGraphPlatformImageAssetIds,
+  type TemplateImageOsHints,
+} from '@aliyun-cyber-range/scenario-runtime';
 
 type ImageCatalogClient = {
   listPlatformImages?: (view?: 'platform' | 'mine') => Promise<unknown>;
@@ -11,24 +14,7 @@ export async function resolveToolImageOsHints(
   client: ImageCatalogClient,
   ...graphs: Array<Record<string, unknown> | null | undefined>
 ): Promise<TemplateImageOsHints> {
-  const assetIds = new Set<string>();
-
-  for (const graph of graphs) {
-    const nodes = (graph as { nodes?: unknown } | null | undefined)?.nodes;
-
-    if (!Array.isArray(nodes)) {
-      continue;
-    }
-
-    for (const node of nodes) {
-      const assetId = node && typeof node === 'object' ? (node as { platformImageAssetId?: unknown }).platformImageAssetId : undefined;
-
-      if (typeof assetId === 'string' && assetId.trim()) {
-        assetIds.add(assetId);
-      }
-    }
-  }
-
+  const assetIds = collectGraphPlatformImageAssetIds(...graphs);
   if (!assetIds.size) {
     return {};
   }

@@ -1,6 +1,5 @@
 export function isDocumentHidden(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(document.hidden || document.visibilityState === 'hidden');
+  return typeof document !== 'undefined' && Boolean(document.hidden || document.visibilityState === 'hidden');
 }
 
 export type VisibilityPollingOptions = {
@@ -10,11 +9,6 @@ export type VisibilityPollingOptions = {
   refreshOnVisible?: boolean;
 };
 
-/**
- * Runs periodic polling only while the page is visible.
- * Pauses timers when the tab moves to the background, prevents overlapping
- * async ticks, and optionally refreshes immediately when returning to view.
- */
 export function startVisibilityPolling({
   intervalMs,
   onPoll,
@@ -39,7 +33,7 @@ export function startVisibilityPolling({
     try {
       await onPoll();
     } catch {
-      // Callers handle domain error reporting; prevent unhandled rejections from interval callbacks.
+      // Callers handle domain errors.
     } finally {
       inFlight = false;
       if (!disposed && pendingVisibleRefresh && !isDocumentHidden()) {
@@ -64,8 +58,9 @@ export function startVisibilityPolling({
       return;
     }
     if (refreshOnVisible) {
-      if (inFlight) pendingVisibleRefresh = true;
-      else {
+      if (inFlight) {
+        pendingVisibleRefresh = true;
+      } else {
         pendingVisibleRefresh = false;
         void run();
       }
@@ -73,15 +68,11 @@ export function startVisibilityPolling({
     ensureTimer();
   };
 
-  if (runImmediately && !isDocumentHidden()) {
-    void run();
-  }
+  if (runImmediately && !isDocumentHidden()) void run();
   ensureTimer();
-
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibility);
   }
-
   return () => {
     disposed = true;
     clearTimer();
@@ -91,14 +82,10 @@ export function startVisibilityPolling({
   };
 }
 
-/**
- * Schedules a single delayed callback that pauses while the document is hidden
- * and fires immediately once the document returns to the foreground.
- */
 export function scheduleVisibleTimeout(callback: () => void, delayMs: number): () => void {
   let disposed = false;
-  let timer: number | undefined;
   let deferredWhileHidden = false;
+  let timer: number | undefined;
 
   const clearTimer = () => {
     if (timer !== undefined) {
@@ -156,6 +143,5 @@ export function scheduleVisibleTimeout(callback: () => void, delayMs: number): (
     document.addEventListener('visibilitychange', handleVisibility);
   }
   arm();
-
   return cleanup;
 }

@@ -20,6 +20,11 @@ output "members" {
   depends_on = [openstack_networking_floatingip_associate_v2.members]
 }
 
+locals {
+  out_port_ids        = [for port in values(openstack_networking_port_v2.members) : port.id]
+  out_floating_ip_ids = [for fip in values(openstack_networking_floatingip_v2.members) : fip.id]
+}
+
 output "resource_inventory" {
   description = "Complete batch-owned and referenced network resource inventory."
   value = {
@@ -28,8 +33,8 @@ output "resource_inventory" {
     region                      = var.region
     batch_id                    = var.batch_id
     host_ids                    = [for instance in values(openstack_compute_instance_v2.members) : instance.id]
-    port_ids                    = [for port in values(openstack_networking_port_v2.members) : port.id]
-    floating_ip_ids             = [for fip in values(openstack_networking_floatingip_v2.members) : fip.id]
+    port_ids                    = local.out_port_ids
+    floating_ip_ids             = local.out_floating_ip_ids
     floating_ip_association_ids = [for assoc in values(openstack_networking_floatingip_associate_v2.members) : assoc.id]
     # Shared network IDs are references owned by openstack-single-instance-network, not by this batch workspace.
     referenced_network = {
@@ -47,9 +52,9 @@ output "resource_inventory" {
       subnet_ids         = []
       router_ids         = []
       security_group_ids = []
-      port_ids           = [for port in values(openstack_networking_port_v2.members) : port.id]
-      floating_ip_ids    = [for fip in values(openstack_networking_floatingip_v2.members) : fip.id]
-      eip_ids            = [for fip in values(openstack_networking_floatingip_v2.members) : fip.id]
+      port_ids           = local.out_port_ids
+      floating_ip_ids    = local.out_floating_ip_ids
+      eip_ids            = local.out_floating_ip_ids
       nat_gateway_ids    = []
     }
   }

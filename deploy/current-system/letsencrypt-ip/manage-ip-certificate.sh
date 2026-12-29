@@ -55,6 +55,12 @@ openssl x509 -in "$lineage/cert.pem" -noout -checkend 43200
 expected=$(openssl x509 -in "$lineage/cert.pem" -noout -fingerprint -sha256)
 
 if [[ "$(served_fingerprint || true)" != "$expected" ]]; then
+    if [[ -r "$base/caddy-config/Caddyfile" ]] && grep -Eq '^[[:space:]]*import[[:space:]]+Caddyfile\.routes\.inc([[:space:]]|$)' "$base/caddy-config/Caddyfile"; then
+        if [[ ! -f "$base/caddy-config/Caddyfile.routes.inc" ]]; then
+            echo "ERROR: $base/caddy-config/Caddyfile imports Caddyfile.routes.inc, but $base/caddy-config/Caddyfile.routes.inc is missing. Copy deploy/current-system/Caddyfile.routes.inc there before reloading Caddy." >&2
+            exit 1
+        fi
+    fi
     docker exec "$CADDY_CONTAINER" caddy reload --force \
         --config /etc/caddy-ip-tls/Caddyfile --adapter caddyfile
     [[ "$(served_fingerprint)" == "$expected" ]]

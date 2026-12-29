@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { AdminRepository } from './admin.repository';
+import type { ProvisionJobRecord, RangeInstanceRecord } from './admin-record.types';
+import type { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
 import { billRegionConflict, billRegionId, classifyPlatformBillLine, isAlibabaBillingPayload, ledgerBillingDateMatches, type PlatformBillingProof } from './billing-platform-scope';
 import { parseAliyunBillingTags } from './billing-tagging';
 import { billingDayText } from './billing-window';
@@ -7,12 +9,16 @@ import { parseBillingAmount } from './billing-amount';
 import { isProvisionLaunchJob } from './provision-job-intent';
 
 // Official tags corroborate an existing physical ledger and a frozen platform request; they never create ownership.
-export async function repairAlibabaLedgerOrigins(repository: AdminRepository, proof: PlatformBillingProof,
-  items: Record<string, unknown>[], cloudAccountUid: string, billingDate: string) {
+export async function repairAlibabaLedgerOrigins(prisma: PrismaService, proof: PlatformBillingProof,
+  items: Record<string, unknown>[], cloudAccountUid: string, billingDate: string,
+  adminTx = new AdminTransactionsService(prisma)) {
   const candidates = proof.ledgers.filter(ledger => ledger.cloudProvider === 'alibaba_cloud' && ledger.cloudResourceType === 'ecs'
     && ledger.cloudAccountUid === cloudAccountUid && !ledger.sourceProvisionJobId && ledger.rangeInstanceId);
   if (!candidates.length) return false;
-  const [instances, jobs] = await Promise.all([repository.listRangeInstances(), repository.listProvisionJobs()]);
+  const [instances, jobs] = await Promise.all([
+    prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+    prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+  ]);
   let refreshProof = false;
   for (const ledger of candidates) {
     const instance = instances.find(value => value.id === ledger.rangeInstanceId);
@@ -51,7 +57,7 @@ export async function repairAlibabaLedgerOrigins(repository: AdminRepository, pr
     const sourceProvisionJobId = [...sources][0];
     const fingerprint = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
     // Commit the missing link and its audit together, without overwriting a competing writer or release state.
-    await repository.repairBillingLedgerOrigin({ expected: ledger, sourceProvisionJobId,
+    await adminTx.repairBillingLedgerOrigin({ expected: ledger, sourceProvisionJobId,
       auditMessage: JSON.stringify({ version: 1, cloudProvider: 'alibaba_cloud', cloudWorkspaceId: namespace, cloudAccountUid,
         regionId: ledger.regionId, cloudAccountContextId: config.cloudAccountContextId, rangeInstanceId: instance.id,
         singleInstanceBatchId: instance.singleInstanceBatchId, ownerUserId: instance.ownerUserId ?? null,

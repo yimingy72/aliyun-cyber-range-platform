@@ -1,5 +1,8 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import {
+  aes256GcmOpen,
+  aes256GcmSeal,
+} from '@aliyun-cyber-range/scenario-runtime/server-compiled';
 
 import { PrismaService } from '../database/prisma.service';
 import { deriveContainerRuntimeSubkey } from './container-secret-kdf';
@@ -29,11 +32,7 @@ export class PrismaContainerRuntimeTokenStore implements AsyncBootstrapTokenStor
   }
 
   private encryptBundle(bundle: HostTlsBundle): EncryptedEnvelope {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
-    const plaintext = Buffer.from(JSON.stringify(bundle), 'utf8');
-    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-    const tag = cipher.getAuthTag();
+    const { iv, tag, ciphertext } = aes256GcmSeal(this.encryptionKey, JSON.stringify(bundle));
     return {
       v: 1,
       iv: iv.toString('base64'),
@@ -48,16 +47,11 @@ export class PrismaContainerRuntimeTokenStore implements AsyncBootstrapTokenStor
     if (raw.v !== 1 || typeof raw.iv !== 'string' || typeof raw.tag !== 'string' || typeof raw.ciphertext !== 'string') {
       return null;
     }
-    const decipher = createDecipheriv(
-      'aes-256-gcm',
-      this.encryptionKey,
-      Buffer.from(raw.iv, 'base64'),
-    );
-    decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(raw.ciphertext, 'base64')),
-      decipher.final(),
-    ]);
+    const decrypted = aes256GcmOpen(this.encryptionKey, {
+      iv: Buffer.from(raw.iv, 'base64'),
+      tag: Buffer.from(raw.tag, 'base64'),
+      ciphertext: Buffer.from(raw.ciphertext, 'base64'),
+    });
     return JSON.parse(decrypted.toString('utf8')) as HostTlsBundle;
   }
 

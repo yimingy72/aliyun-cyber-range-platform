@@ -104,10 +104,9 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
       if (!mounted.current || current.current.accessScope !== accessScope) return;
       cache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
       onCreated?.();
-      if (isUnauthorizedAdminError(failure)) {
-        if (current.current.token !== session.token) return;
-        session.logout(); router.replace('/admin/login');
-      } else setError(failure instanceof AdminApiError ? failure.message : '创建结果尚未确认，可重试当前提交查询原任务；请勿新建重复编排。');
+      if (!isUnauthorizedAdminError(failure)) {
+        setError(failure instanceof AdminApiError ? failure.message : '创建结果尚未确认，可重试当前提交查询原任务；请勿新建重复编排。');
+      }
     } finally {
       inFlight.current = false;
       if (mounted.current && current.current.accessScope === accessScope) setPending(false);
@@ -121,6 +120,6 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
     <RangeActionHint reason={createReason}>
       <Button aria-description={createReason} disabled={!canCreate} type="button" onClick={() => { const original = readRangeLaunchBatch(scope); request.current = original; setDraft(original ? { templateId: original.payload.templateId, name: original.payload.name, expiresAt: original.expiresAtInput, quantity: String(original.quantity) } : { templateId: '', name: '', expiresAt: '', quantity: '1' }); setAcceptedCount(original?.accepted.length ?? 0); setError(original ? '创建结果尚未确认，请继续查询原请求；已受理的实例不会重复提交。' : null); setOpen(true); }}><Plus aria-hidden="true" />创建实例</Button>
     </RangeActionHint>
-    {open && active ? <RangeInstanceCreateDialog open pending={pending} canCreate={canCreate} canReplay={canReplay} onOpenChange={setOpen} onConfirm={() => void create()} name={draft.name} expiresAt={draft.expiresAt} quantity={draft.quantity} acceptedCount={acceptedCount} onQuantityChange={(quantity) => setDraft((value) => ({ ...value, quantity }))} onNameChange={(name) => setDraft((value) => ({ ...value, name }))} onExpiryChange={(expiresAt) => setDraft((value) => ({ ...value, expiresAt }))} templateId={draft.templateId} templateOptions={options} loadingTemplates={loading} templateError={templateError} onRetryTemplates={() => setAttempt((value) => value + 1)} onTemplateChange={(templateId) => setDraft((value) => ({ ...value, templateId }))} error={error} tencentCloud={workspace?.provider === 'tencent_cloud'} /> : null}
+    {open && active ? <RangeInstanceCreateDialog open pending={pending} canCreate={canCreate} canReplay={canReplay} onOpenChange={setOpen} onConfirm={() => void create()} name={draft.name} expiresAt={draft.expiresAt} quantity={draft.quantity} acceptedCount={acceptedCount} onQuantityChange={(quantity) => setDraft((value) => ({ ...value, quantity }))} onNameChange={(name) => setDraft((value) => ({ ...value, name }))} onExpiryChange={(expiresAt) => setDraft((value) => ({ ...value, expiresAt }))} templateId={draft.templateId} templateOptions={options} loadingTemplates={loading} templateError={templateError} onRetryTemplates={() => setAttempt((value) => value + 1)} onTemplateChange={(templateId) => setDraft((value) => ({ ...value, templateId }))} error={error} /> : null}
   </>;
 }

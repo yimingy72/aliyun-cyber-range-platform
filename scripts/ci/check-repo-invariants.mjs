@@ -2,18 +2,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkSkillContracts } from '../skills/check-skill-contracts.mjs';
+
 const LEGACY_ROLE_ADMIN_ALLOWLIST = new Set([
   'apps/web/components/admin/cloud-workspace-provider.tsx',
   'apps/web/components/admin/range-instances-screen.tsx',
   'apps/web/components/admin/use-admin-session.ts',
-  'apps/web/components/admin/users-screen.tsx',
 ]);
 
 const SCREEN_POLLING_ALLOWLIST = new Set([
-  'apps/web/components/admin/image-center-screen.tsx',
   'apps/web/components/admin/packed-image-tasks-dialog.tsx',
-  'apps/web/components/admin/range-instance-detail-screen.tsx',
-  'apps/web/components/admin/resource-alerts-screen.tsx',
   'apps/web/components/admin/single-instances-screen.tsx',
 ]);
 
@@ -48,6 +46,15 @@ function checkWebComponentsAndStyles(rootDir, errors) {
     ...walkFiles(resolve(rootDir, 'apps/web/components'), isRuntimeSource),
   ];
 
+  // Enforce cel retirement automatically once apps/web/app/cel-theme.css is removed (Wave 1A).
+  const celRetired = !existsSync(resolve(rootDir, 'apps/web/app/cel-theme.css'));
+  const retiredThemeRe = celRetired
+    ? /data-platform-theme\s*=\s*['"](?:classic|cel)['"]|['"](?:classic|cel)['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"](?:classic|cel)['"]/
+    : /data-platform-theme\s*=\s*['"]classic['"]|['"]classic['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"]classic['"]/;
+  const retiredThemeCssRe = celRetired
+    ? /data-platform-theme\s*=\s*['"](?:classic|cel)['"]/
+    : /data-platform-theme\s*=\s*['"]classic['"]/;
+
   for (const file of webAppAndComponents) {
     const rel = toPosix(rootDir, file);
     const content = readFileSync(file, 'utf8');
@@ -56,8 +63,8 @@ function checkWebComponentsAndStyles(rootDir, errors) {
       errors.push(`[no-native-select] ${rel}: use themed components/ui Select or Combobox instead of native <select>/<datalist>.`);
     }
 
-    if (/data-platform-theme\s*=\s*['"]classic['"]|['"]classic['"]\s*===?\s*theme\b|\btheme\s*===?\s*['"]classic['"]/.test(content)) {
-      errors.push(`[no-classic-theme] ${rel}: classic theme has been retired; only data-dense, cel, and kontur-paper are supported.`);
+    if (retiredThemeRe.test(content)) {
+      errors.push(`[no-retired-theme] ${rel}: classic/cel themes have been retired; only data-dense and kontur-paper are supported.`);
     }
 
     if (rel.startsWith('apps/web/components/') && !LEGACY_ROLE_ADMIN_ALLOWLIST.has(rel)) {
@@ -81,8 +88,8 @@ function checkWebComponentsAndStyles(rootDir, errors) {
   for (const file of webCss) {
     const rel = toPosix(rootDir, file);
     const content = readFileSync(file, 'utf8');
-    if (/data-platform-theme\s*=\s*['"]classic['"]/.test(content)) {
-      errors.push(`[no-classic-theme-css] ${rel}: retired classic theme CSS selector is forbidden.`);
+    if (retiredThemeCssRe.test(content)) {
+      errors.push(`[no-retired-theme-css] ${rel}: retired classic/cel theme CSS selector is forbidden.`);
     }
   }
 }
@@ -160,12 +167,20 @@ function checkDocHygiene(rootDir, errors, maxAgentsBytes) {
 }
 
 export function checkRepoInvariants(rootDir, options = {}) {
-  const { checkDocs = false, maxAgentsBytes = 6144 } = options;
+  const { checkDocs = false, checkSkills, maxAgentsBytes = 6144 } = options;
   const errors = [];
   checkWebComponentsAndStyles(rootDir, errors);
   checkApiControllers(rootDir, errors);
   if (checkDocs) {
     checkDocHygiene(rootDir, errors, maxAgentsBytes);
+  }
+  const shouldCheckSkills =
+    checkSkills ??
+    (existsSync(resolve(rootDir, 'skills/multi')) ||
+      existsSync(resolve(rootDir, 'packages/scenario-runtime/src/mcp-tool-catalog.ts')));
+  if (shouldCheckSkills) {
+    const skillResult = checkSkillContracts(rootDir);
+    errors.push(...skillResult.errors);
   }
   return errors;
 }
@@ -179,5 +194,5 @@ if (isMain) {
     for (const err of errors) console.error(err);
     process.exit(1);
   }
-  console.log(`Repo invariants passed (${checkDocs ? 'code + docs' : 'code'}).`);
+  console.log(`Repo invariants passed (${checkDocs ? 'code + docs + skills' : 'code + skills'}).`);
 }

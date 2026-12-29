@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 
-import type { BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
 
 export const ALIYUN_OSS_DEDICATED_BILLING_KEY = 'aliyunOssDedicatedBilling';

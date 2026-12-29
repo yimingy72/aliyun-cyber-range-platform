@@ -1,12 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { KeycloakServiceToken } from './keycloak-service-token';
+import {
+  buildKeycloakRealmAdminUrl,
+  KeycloakClient,
+  type KeycloakClientCredentials,
+} from '../identity/keycloak-client';
 
-type Configuration = {
-  clientId: string;
-  clientSecret: string;
+type Configuration = KeycloakClientCredentials & {
   clientUuid: string;
-  tokenUrl: string;
-  adminUrl: string;
   workspaces: Record<string, string>;
 };
 
@@ -16,7 +16,10 @@ export function usesKeycloakRoles() {
 
 @Injectable()
 export class KeycloakIdentityService {
-  private readonly serviceToken = new KeycloakServiceToken('kc-admin-api');
+  private readonly client = new KeycloakClient({
+    scope: 'kc-admin-api',
+    unavailableMessage: 'Keycloak identity lookup is unavailable',
+  });
 
   async resolve(subject: string, browserToken?: string) {
     const config = this.configuration();
@@ -106,13 +109,7 @@ export class KeycloakIdentityService {
   }
 
   private getServiceToken(config: Configuration) {
-    return this.serviceToken.get(config, async (url, init) => {
-      const body = await this.request(url, init);
-      if (typeof body.access_token !== 'string' || typeof body.expires_in !== 'number') {
-        throw new ServiceUnavailableException('Keycloak identity lookup is unavailable');
-      }
-      return { token: body.access_token, expiresIn: body.expires_in };
-    });
+    return this.client.getToken(config);
   }
 
   private post(config: Configuration, url: string, data: Record<string, string>) {
@@ -127,16 +124,12 @@ export class KeycloakIdentityService {
     return this.request(url, { headers: { Authorization: 'Bearer ' + token } }, true);
   }
 
-  private async request(url: string, init: RequestInit, userLookup = false) {
-    let response: Response;
-    try {
-      response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) });
-    } catch {
-      throw new ServiceUnavailableException('Keycloak identity lookup is unavailable');
-    }
-    if (userLookup && response.status === 404) throw new UnauthorizedException('Keycloak identity does not exist');
-    if (!response.ok) throw new ServiceUnavailableException('Keycloak identity lookup is unavailable');
-    return response.json();
+  private request(url: string, init: RequestInit, userLookup = false) {
+    return this.client.requestJson(
+      url,
+      init,
+      userLookup ? { onNotFound: () => new UnauthorizedException('Keycloak identity does not exist') } : undefined,
+    );
   }
 
   private configuration(): Configuration {
@@ -151,7 +144,7 @@ export class KeycloakIdentityService {
       if (!workspaces || typeof workspaces !== 'object' || Array.isArray(workspaces) ||
           Object.entries(workspaces).some(([group, id]) => !group || typeof id !== 'string' || !id)) throw new Error();
       if (!clientSecret || !clientUuid || !tokenUrl || !base) throw new Error();
-      return { clientId, clientSecret, clientUuid, tokenUrl, adminUrl: base + '/admin/realms/' + encodeURIComponent(realm), workspaces: workspaces as Record<string, string> };
+      return { clientId, clientSecret, clientUuid, tokenUrl, adminUrl: buildKeycloakRealmAdminUrl(base, realm), workspaces: workspaces as Record<string, string> };
     } catch {
       throw new ServiceUnavailableException('Keycloak identity configuration is incomplete');
     }

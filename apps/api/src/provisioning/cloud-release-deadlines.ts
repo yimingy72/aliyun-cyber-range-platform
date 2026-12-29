@@ -1,7 +1,6 @@
-import type { CloudProvider, HostCloudReleaseDeadline } from '../admin/admin.repository';
+import type { CloudProvider, HostCloudReleaseDeadline } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 import { cloudItems, cloudTotal, imageRpc } from '../admin/aliyun-image-rpc';
-import { requestTencentCloud } from '../admin/tencent-cloud-client';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 
 const MINUTE = 60_000;
@@ -16,8 +15,8 @@ function utcTime(value: string) {
 }
 const iso = (time: number) => new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-export function hasSingleInstanceLaunchWindow(provider: CloudProvider, expiresAt: Date, now = Date.now()) {
-  return expiresAt.getTime() - now > (provider === 'tencent_cloud' ? 10 * MINUTE : 0);
+export function hasSingleInstanceLaunchWindow(_provider: CloudProvider, expiresAt: Date, now = Date.now()) {
+  return expiresAt.getTime() - now > 0;
 }
 
 export function assertPlatformExpirationSupportsCloudDeadline(provider: CloudProvider, platformExpiresAt: string, now = new Date()) {
@@ -46,9 +45,7 @@ export function createHostCloudReleaseDeadline(input: { provider: CloudProvider;
       reason: 'platform_managed_expiry',
     };
   }
-  const deadline = input.provider === 'alibaba_cloud'
-    ? Math.ceil(Math.max(expiresAt + 5 * MINUTE, startedAt + 30 * MINUTE + REQUEST_MARGIN_MS) / MINUTE) * MINUTE
-    : expiresAt + 5 * MINUTE;
+  const deadline = Math.ceil(Math.max(expiresAt + 5 * MINUTE, startedAt + 30 * MINUTE + REQUEST_MARGIN_MS) / MINUTE) * MINUTE;
   return { provider: input.provider, platformExpiresAt: new Date(expiresAt).toISOString(), creationPhaseStartedAt: new Date(startedAt).toISOString(),
     cloudReleaseAt: iso(deadline), sourceProvisionJobId: input.sourceProvisionJobId, status: 'unverified' };
 }
@@ -58,7 +55,7 @@ export function assertCloudReleaseDeadlineCanCreate(record: HostCloudReleaseDead
   if (record.provider === 'openstack') return;
   const remaining = utcTime(record.cloudReleaseAt) - now.getTime();
   if (record.provider === 'alibaba_cloud' && remaining > ALIBABA_MAX_RELEASE_DELAY_MS) throw new Error('Frozen Alibaba cloud release deadline exceeds the 1095-day provider limit');
-  if (remaining < (record.provider === 'alibaba_cloud' ? 30 * MINUTE + 15_000 : 5 * MINUTE + 15_000))
+  if (remaining < 30 * MINUTE + 15_000)
     throw new Error('Frozen cloud release deadline is too close; it cannot be extended by retry');
 }
 
@@ -82,7 +79,7 @@ export async function verifyCloudReleaseDeadlines(input: { account: ResolvedProv
     }
     return result;
   }
-  const validIdentity = new Set(ids).size === ids.length && ids.every(id => (provider === 'alibaba_cloud' ? /^i-[A-Za-z0-9-]+$/ : /^ins-[a-z0-9]+$/).test(id));
+  const validIdentity = new Set(ids).size === ids.length && ids.every(id => /^i-[A-Za-z0-9-]+$/.test(id));
   for (const [key, record] of Object.entries(result)) {
     record.lastCheckedAt = now.toISOString();
     record.status = record.cloudReleaseAt ? 'unverified' : 'not_configured';
@@ -91,38 +88,21 @@ export async function verifyCloudReleaseDeadlines(input: { account: ResolvedProv
     if (!validIdentity || record.provider !== provider || !input.hostIds[key]) { delete record.instanceId; record.reason = 'instance_identity_unavailable'; continue; }
     record.instanceId = input.hostIds[key];
   }
-  if (!validIdentity) return result;
+  if (!validIdentity || provider !== 'alibaba_cloud') return result;
   try {
     for (let offset = 0; offset < ids.length; offset += 100) {
       const batch = ids.slice(offset, offset + 100);
-      if (provider === 'alibaba_cloud') {
-        const response = await imageRpc({ ...input.account, regionId: input.account.defaultRegion }, 'DescribeInstances', { RegionId: input.account.defaultRegion, InstanceIds: JSON.stringify(batch), PageSize: '100' });
-        const instances = cloudItems<{ InstanceId?: string; AutoReleaseTime?: string }>(response, 'Instances', 'Instance');
-        if (cloudTotal(response) !== instances.length || instances.some(item => !item.InstanceId || !batch.includes(item.InstanceId)) || new Set(instances.map(item => item.InstanceId)).size !== instances.length)
-          throw new Error('Incomplete native deadline inventory');
-        for (const [key, record] of Object.entries(result)) if (record.instanceId && batch.includes(record.instanceId)) {
-          const item = instances.find(item => item.InstanceId === record.instanceId);
-          if (!item) { record.reason = 'instance_not_found'; continue; }
-          if (!item.AutoReleaseTime) { record.status = 'not_configured'; record.reason = 'timer_not_configured'; continue; }
-          record.reason = 'timer_mismatch';
-          if (Date.parse(item.AutoReleaseTime) === utcTime(record.cloudReleaseAt)) {
-            record.status = 'verified'; record.verifiedAt = now.toISOString(); delete record.reason;
-          }
-        }
-      } else {
-        const response = await requestTencentCloud<{ ActionTimers?: Array<{ InstanceId?: string; TimerAction?: string; ActionTime?: string; Status?: string; ActionTimerId?: string }> }>({
-          service: 'cvm', version: '2017-03-12', action: 'DescribeInstancesActionTimer', regionId: input.account.defaultRegion,
-          accessKeyId: input.account.accessKeyId, accessKeySecret: input.account.accessKeySecret, parameters: { InstanceIds: batch },
-        });
-        if (!Array.isArray(response.ActionTimers) || response.ActionTimers.some(timer => !timer.InstanceId || !batch.includes(timer.InstanceId) || typeof timer.ActionTimerId !== 'string'))
-          throw new Error('Malformed native timer inventory');
-        for (const record of Object.values(result)) if (record.instanceId && batch.includes(record.instanceId)) {
-          const timers = response.ActionTimers.filter(timer => timer.InstanceId === record.instanceId && timer.TimerAction === 'TerminateInstances');
-          if (!timers.length) { record.status = 'not_configured'; record.reason = 'timer_not_configured'; continue; }
-          record.reason = 'timer_mismatch';
-          if (timers.length === 1 && timers[0].Status === 'UNDO' && Date.parse(timers[0].ActionTime ?? '') === utcTime(record.cloudReleaseAt)) {
-            record.status = 'verified'; record.verifiedAt = now.toISOString(); delete record.reason;
-          }
+      const response = await imageRpc({ ...input.account, regionId: input.account.defaultRegion }, 'DescribeInstances', { RegionId: input.account.defaultRegion, InstanceIds: JSON.stringify(batch), PageSize: '100' });
+      const instances = cloudItems<{ InstanceId?: string; AutoReleaseTime?: string }>(response, 'Instances', 'Instance');
+      if (cloudTotal(response) !== instances.length || instances.some(item => !item.InstanceId || !batch.includes(item.InstanceId)) || new Set(instances.map(item => item.InstanceId)).size !== instances.length)
+        throw new Error('Incomplete native deadline inventory');
+      for (const [, record] of Object.entries(result)) if (record.instanceId && batch.includes(record.instanceId)) {
+        const item = instances.find(item => item.InstanceId === record.instanceId);
+        if (!item) { record.reason = 'instance_not_found'; continue; }
+        if (!item.AutoReleaseTime) { record.status = 'not_configured'; record.reason = 'timer_not_configured'; continue; }
+        record.reason = 'timer_mismatch';
+        if (Date.parse(item.AutoReleaseTime) === utcTime(record.cloudReleaseAt)) {
+          record.status = 'verified'; record.verifiedAt = now.toISOString(); delete record.reason;
         }
       }
     }

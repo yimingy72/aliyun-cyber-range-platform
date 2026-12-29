@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { BillingLedgerResourceRecord, PackedImageArtifactRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, PackedImageArtifactRecord } from './admin-record.types';
 import type { PlatformBillingProof } from './billing-platform-scope';
 import { billRegionConflict, billRegionId } from './billing-platform-scope';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery, formatAliyunTimestamp as isoSecond } from './aliyun-rpc-client';
 import { billingDayText } from './billing-window';
 
 // ActionTrail only retains 90 days of management events. Current DescribeSnapshots cannot prove
@@ -18,7 +18,6 @@ const names = (values: unknown, prefix?: string): values is string[] => Array.is
 const sorted = (values: string[]) => [...values].sort();
 const sameIds = (left: string[], right: string[]) => JSON.stringify(sorted(left)) === JSON.stringify(sorted(right));
 const namespace = (value: { cloudWorkspaceId?: string }) => value.cloudWorkspaceId ?? 'legacy-unbound';
-const isoSecond = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const DAY = 86_400_000;
 const AUDIT_DELAY = 15 * 60_000;
 
@@ -63,9 +62,15 @@ export function aliyunPackSnapshotBaselineIssue(source: PackSource & Pick<Packed
 type Dependencies = { fetch?: typeof fetch; pause?: () => Promise<void>; now?: () => Date; archivedHistory?: AliyunSnapshotHistory | null };
 async function rpc(credentials: Credentials, regionId: string, service: 'ecs' | 'actiontrail', action: string, parameters: Record<string, string>, dependencies: Dependencies) {
   if (credentials.provider !== 'alibaba_cloud' || !credentials.accountUid || !REGION.test(regionId)) throw new Error('INVALID_SNAPSHOT_EVIDENCE_CONTEXT');
-  const query = signAliyunRpcQuery({ Action: action, AccessKeyId: credentials.accessKeyId, Format: 'JSON', RegionId: regionId,
-    SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0', Timestamp: isoSecond((dependencies.now ?? (() => new Date()))()),
-    Version: service === 'ecs' ? '2014-05-26' : '2020-07-06', ...parameters }, credentials.accessKeySecret);
+  const query = buildAliyunSignedRpcQuery({
+    action,
+    service,
+    accessKeyId: credentials.accessKeyId,
+    accessKeySecret: credentials.accessKeySecret,
+    regionId,
+    timestamp: (dependencies.now ?? (() => new Date()))(),
+    parameters,
+  });
   const response = await (dependencies.fetch ?? fetch)(`https://${service}.${regionId}.aliyuncs.com/?${query}`, { method: 'GET', signal: AbortSignal.timeout(30_000) });
   const body: unknown = await response.json();
   if (!response.ok || !object(body) || body.Code != null && body.Code !== 'Success' || !ID.test(text(body.RequestId))

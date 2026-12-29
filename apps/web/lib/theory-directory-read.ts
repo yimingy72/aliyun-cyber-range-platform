@@ -1,11 +1,10 @@
-import { createAdminHeaders, readJson } from './admin-api';
+import { apiRequest } from './api-client';
 import type { AdminProfile } from './admin-types';
 
 export const directoryCachePrefix = { teaching: 'teaching:directory:', learning: 'learning:directory:' };
 
-export async function readTheoryDirectory<T>(base: string, token: string, workspaceId: string | null, path: string, signal?: AbortSignal) {
-  const response = await fetch(`${base}${path}`, { headers: createAdminHeaders(token, workspaceId), cache: 'no-store', signal });
-  return response.status === 204 ? undefined as T : readJson<T>(response);
+export function readTheoryDirectory<T>(base: string, token: string, workspaceId: string | null, path: string, signal?: AbortSignal) {
+  return apiRequest<T>(base, token, path, { workspaceId, cache: 'no-store', signal });
 }
 
 export function allowedTheoryPermission(profile: AdminProfile | null, workspaceId: string | undefined, permission: string, classId?: string) {
@@ -14,8 +13,7 @@ export function allowedTheoryPermission(profile: AdminProfile | null, workspaceI
     profile?.rbacMode !== 'enforce' ||
     !profile.modules?.includes('teaching') ||
     (!profile.isPlatformManager && profile.cloudWorkspaceId !== workspaceId)
-  )
-    return false;
+  ) return false;
   const grants = profile.permissionGrants ?? [];
   const matches = (target?: string) =>
     ['module.teaching.access', permission].every((key) =>
@@ -28,9 +26,5 @@ export function allowedTheoryPermission(profile: AdminProfile | null, workspaceI
       ),
     );
   if (classId) return matches(classId);
-  return (
-    matches() ||
-    (profile.cloudWorkspaceId === workspaceId &&
-      grants.some((grant) => grant.scopeType === 'class' && matches(grant.scopeId)))
-  );
+  return matches() || (profile.cloudWorkspaceId === workspaceId && grants.some((grant) => grant.scopeType === 'class' && matches(grant.scopeId)));
 }

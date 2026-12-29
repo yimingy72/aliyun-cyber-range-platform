@@ -109,11 +109,12 @@ export function AdminDialog({
 type AdminConfirmationDialogProps = {
   open: boolean;
   title: string;
-  description: string;
+  description?: string;
   confirmLabel: string;
   cancelLabel?: string;
   returnFocusId?: string;
   pending: boolean;
+  children?: React.ReactNode;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 };
@@ -126,6 +127,7 @@ export function AdminConfirmationDialog({
   cancelLabel = '取消',
   returnFocusId,
   pending,
+  children,
   onOpenChange,
   onConfirm,
 }: AdminConfirmationDialogProps) {
@@ -148,6 +150,8 @@ export function AdminConfirmationDialog({
       size="compact"
       title={title}
       onOpenChange={onOpenChange}
-    />
+    >
+      {children}
+    </AdminDialog>
   );
 }

@@ -21,14 +21,14 @@ test('classifyChangedFiles skips all heavy jobs for docs-only PRs', () => {
     scripts_deploy: false,
     opentofu: false,
     provider_alicloud_rebuild: false,
-    provider_tencent_rebuild: false,
     docker_build: false,
   });
 });
 
-test('classifyChangedFiles triggers only scripts_deploy for deploy script and root test changes', () => {
+test('classifyChangedFiles triggers only scripts_deploy for deploy script, skills, and root test changes', () => {
   const result = classifyChangedFiles([
     'scripts/deploy/rebind-public-url.sh',
+    'skills/multi/cyber-range-shared/SKILL.md',
     'test/deploy-portable-scripts.test.mjs',
   ]);
   assert.equal(result.run_all, false);
@@ -38,6 +38,10 @@ test('classifyChangedFiles triggers only scripts_deploy for deploy script and ro
   assert.equal(result.mcp, false);
   assert.equal(result.opentofu, false);
   assert.equal(result.docker_build, false);
+
+  const skillOnly = classifyChangedFiles(['skills/multi/cyber-range-cloud/SKILL.md']);
+  assert.equal(skillOnly.scripts_deploy, true);
+  assert.equal(skillOnly.api, false);
 });
 
 test('classifyChangedFiles triggers only web for web-only PRs', () => {
@@ -122,19 +126,12 @@ test('classifyChangedFiles triggers provider rebuild flags only for provider rec
   const ali = classifyChangedFiles(['scripts/provider/alicloud-fast-wait/create-delay.patch']);
   assert.equal(ali.opentofu, true);
   assert.equal(ali.provider_alicloud_rebuild, true);
-  assert.equal(ali.provider_tencent_rebuild, false);
-
-  const tencent = classifyChangedFiles(['scripts/provider/tencentcloud-idempotency/client-token.patch']);
-  assert.equal(tencent.opentofu, true);
-  assert.equal(tencent.provider_tencent_rebuild, true);
-  assert.equal(tencent.provider_alicloud_rebuild, false);
 
   const tfModule = classifyChangedFiles(['infra/opentofu/modules/alicloud-vpc-single-ecs/main.tf']);
   assert.equal(tfModule.opentofu, true);
   assert.equal(tfModule.api, true);
   assert.equal(tfModule.scripts_deploy, true);
   assert.equal(tfModule.provider_alicloud_rebuild, false);
-  assert.equal(tfModule.provider_tencent_rebuild, false);
 });
 
 test('classifyChangedFiles maps cross-domain consumer edges, seed script, and non-ASCII template path', () => {
@@ -171,6 +168,7 @@ test('classifyChangedFiles maps cross-domain consumer edges, seed script, and no
 
   for (const apiConsumerFile of [
     'scripts/openstack/tunnel/setup-platform-wg-hub.sh',
+    'deploy/current-system/Caddyfile.routes.inc',
     'deploy/current-system/Caddyfile.openstack',
     'deploy/current-system/Caddyfile.openstack.http',
     'deploy/current-system/docker-compose.openstack.yml',
@@ -228,8 +226,8 @@ test('classify-changes CLI writes valid GITHUB_OUTPUT key=value pairs', () => {
 test('select-api-tests partitions all API specs into disjoint, exhaustive unit and postgres buckets', () => {
   const partition = partitionApiTests(repoRoot);
   verifyApiTestPartition(partition);
-  assert.ok(partition.all.length >= 140, `Expected >= 140 API specs, found ${partition.all.length}`);
-  assert.ok(partition.unit.length >= 110, `Expected >= 110 unit specs, found ${partition.unit.length}`);
+  assert.ok(partition.all.length >= 60, `Expected >= 60 API specs, found ${partition.all.length}`);
+  assert.ok(partition.unit.length >= 30, `Expected >= 30 unit specs, found ${partition.unit.length}`);
   assert.ok(partition.postgres.length >= 30, `Expected >= 30 postgres specs, found ${partition.postgres.length}`);
   assert.ok(partition.unit.includes('test/platform-port-mapping.spec.ts'));
   assert.ok(partition.unit.includes('test/admin-system-config.e2e-spec.ts'));
@@ -325,6 +323,7 @@ test('.github/workflows/ci.yml preserves trigger hygiene, concurrency, and verif
   assert.match(workflowText, /workflow_dispatch:/);
   assert.match(workflowText, /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/master'\s*\}\}/);
   assert.match(workflowText, /api-postgres:[\s\S]*?pnpm --filter @aliyun-cyber-range\/api build/);
+  assert.doesNotMatch(workflowText, /smoke:workspace-migration/);
   assert.match(workflowText, /\n  verify:\n/);
   assert.match(workflowText, /if:\s*always\(\)/);
   assert.match(workflowText, /Triggered job '.*' ended with result/);

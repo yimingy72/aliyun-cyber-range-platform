@@ -1,7 +1,15 @@
 import { createHttpApp } from './http-app';
 import { readConfig } from './config';
+import { runSchemaCli } from './schema-cli';
 
 async function main() {
+  if (process.argv[2] === 'schema') {
+    const result = runSchemaCli(process.argv.slice(3));
+    process.stdout.write(`${result.stdout}\n`);
+    process.exitCode = result.exitCode;
+    return;
+  }
+
   const config = readConfig();
   const app = createHttpApp(config);
 

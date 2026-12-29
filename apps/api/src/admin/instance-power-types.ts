@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import type { CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
-import type { RangeInstanceRecord, ProvisionJobRecord } from './admin.repository';
+import type { RangeInstanceRecord, ProvisionJobRecord } from './admin-record.types';
 
 export type PowerAction = 'economical_stop' | 'resume';
 export type WorkspaceTiming = 'schedule' | 'expiry';

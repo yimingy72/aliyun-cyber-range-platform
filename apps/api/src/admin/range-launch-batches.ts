@@ -1,4 +1,4 @@
-import type { RangeInstanceRecord, RangeLaunchReceipt } from './admin.repository';
+import type { RangeInstanceRecord, RangeLaunchReceipt } from './admin-record.types';
 
 export type RangeLaunchBatch = { id: string; name: string; index: number; quantity: number };
 

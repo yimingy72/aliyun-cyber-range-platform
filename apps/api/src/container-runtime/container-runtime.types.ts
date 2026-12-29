@@ -132,9 +132,7 @@ export interface DockerIsolatedBridgeNetworkSpec {
 }
 
 export interface DockerContainerEndpointConfig {
-  IPAMConfig?: {
-    IPv4Address?: string;
-  };
+  IPAMConfig?: { IPv4Address?: string };
   Aliases?: string[];
 }
 
@@ -149,9 +147,7 @@ export interface DockerContainerCreateOptions {
   networkName: string;
   hostPlacement?: ContainerHostPlacement;
   fixedIp?: string;
-  /** Caller-declared container ports. On shared_single hosts, hostPort/hostIp are stripped (P1-2). */
   ports?: OpenStackContainerPortExposure[];
-  /** Scheduler-allocated controlled host port bindings (sole PortBindings source on shared_single). */
   platformAllocatedPorts?: OpenStackContainerPortExposure[];
   env?: Record<string, string>;
   command?: string[];
@@ -192,14 +188,7 @@ export interface DockerContainerInspectResult {
     FinishedAt?: string;
   };
   NetworkSettings?: {
-    Networks?: Record<
-      string,
-      {
-        NetworkID?: string;
-        IPAddress?: string;
-        Gateway?: string;
-      }
-    >;
+    Networks?: Record<string, { NetworkID?: string; IPAddress?: string; Gateway?: string }>;
   };
 }
 
@@ -228,7 +217,6 @@ export interface DockerExecCreateOptions {
   workingDir?: string;
   env?: Record<string, string>;
   tty?: boolean;
-  /** Initial PTY dimensions as [rows, cols] per Docker Engine API ConsoleSize. */
   consoleSize?: [number, number];
   privileged?: boolean;
   hostPlacement?: ContainerHostPlacement;
@@ -297,12 +285,6 @@ export interface PoolInfrastructureContract {
   flavorId?: string;
   flavorName?: string;
   availabilityZone?: string;
-  /**
-   * Separated-deployment mode (platform deployed outside the OpenStack management subnet):
-   * binds a Neutron Floating IP onto the container host management port, restricts TCP 2376
-   * and Caddy proxy ingress strictly to `platformSourceCidrs` (never 0.0.0.0/0), and injects
-   * internal CA trust for the platform bootstrap callback and private OCI Registry.
-   */
   externalPlatformMode?: boolean;
   externalNetworkId?: string;
   platformSourceCidrs?: string[];
@@ -352,7 +334,6 @@ export interface ContainerHostRecord {
   availabilityZone: string;
   role?: string;
   state: ContainerHostState;
-  /** P0-4: Explicitly tracks whether dockerd on this host was booted with userns-remap enabled. */
   usernsRemapEnabled: boolean;
   leasedRangeInstanceId: string | null;
   leasedSingleInstanceId?: string | null;
@@ -397,7 +378,6 @@ export interface PlannedReservedNeutronPort {
   subnetId?: string;
   fixedIp: string;
   nodeKey: string;
-  /** P1-4: Empty string by default for ML2/OVN virtual-port FIP compatibility; ownership tracked via tags/description. */
   deviceOwner: string;
   description: string;
   owner: 'opentofu_range_state';
@@ -433,7 +413,6 @@ export interface PlannedContainerNftablesPolicy {
   outputChainName: string;
   inputRules: string[];
   outputRules: string[];
-  /** Executed inside container netns via `nsenter --net=/proc/<pid>/ns/net nft -f -`. */
   applyScript: string;
   teardownCommands: string[];
 }

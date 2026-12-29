@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery, formatAliyunTimestamp as iso } from './aliyun-rpc-client';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const identity = (value: unknown) => /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(text(value));
-const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const keys = ['InstanceId', 'InstanceIds', 'InstanceType', 'AllocationId', 'DiskId', 'NatGatewayId', 'InternetChargeType',
   'Bandwidth', 'ISP', 'Isp', 'PublicIpAddressPoolId', 'CommonBandwidthPackageId', 'ChargeType', 'AutoReleaseTime', 'ReleaseTime'];
 
@@ -38,11 +37,15 @@ export async function readAliyunResourceCloudEvents(context: SystemCloudAccountC
   try {
     for (let page = 0; page < 100; page++) {
       await (dependencies.pause ?? (() => new Promise(resolve => setTimeout(resolve, 600))))();
-      const query = signAliyunRpcQuery({ Action: 'LookupEvents', Version: '2020-07-06', AccessKeyId: context.accessKeyId,
-        Format: 'JSON', RegionId: ledger.regionId, SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(),
-        SignatureVersion: '1.0', Timestamp: iso(now), StartTime: result.startAt, EndTime: result.endAt,
-        MaxResults: '50', Direction: 'FORWARD', 'LookupAttribute.1.Key': 'ResourceName', 'LookupAttribute.1.Value': ledger.cloudResourceId,
-        ...(nextToken ? { NextToken: nextToken } : {}) }, context.accessKeySecret);
+      const query = buildAliyunSignedRpcQuery({
+        action: 'LookupEvents', service: 'actiontrail', accessKeyId: context.accessKeyId,
+        accessKeySecret: context.accessKeySecret, regionId: ledger.regionId, timestamp: now,
+        parameters: {
+          StartTime: result.startAt, EndTime: result.endAt, MaxResults: '50', Direction: 'FORWARD',
+          'LookupAttribute.1.Key': 'ResourceName', 'LookupAttribute.1.Value': ledger.cloudResourceId,
+          ...(nextToken ? { NextToken: nextToken } : {}),
+        },
+      });
       const response = await (dependencies.fetch ?? fetch)(`https://actiontrail.${ledger.regionId}.aliyuncs.com/?${query}`, { signal: AbortSignal.timeout(30000) });
       const body: unknown = await response.json();
       if (!response.ok || !object(body) || body.Code != null && body.Code !== 'Success') {

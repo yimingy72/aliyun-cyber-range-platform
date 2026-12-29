@@ -1,7 +1,15 @@
-import type { ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview, ResourceReclaimResult } from './resource-alerts';
 import type {
-  AdminUser,
+  ResourceAlert,
+  ResourceAlertStatus,
+  ResourcePatrol,
+  ResourceReclaimPreview,
+  ResourceReclaimResult,
+} from './resource-alerts';
+import type { McpRuntimePolicySnapshot } from './mcp-management';
+import type {
+  AcrImageCatalog,
   BillingAnomaly,
+  BillingDateRange,
   BillingEntriesInput,
   BillingGroupInput,
   BillingLaunchGroup,
@@ -11,76 +19,115 @@ import type {
   BillingUserSummary,
   BillingWindowInput,
   BindOssBillingInput,
-  OssBillingBinding,
-  CloudConfigSnapshot,
   CloudAccountContext,
-  SaveTencentCloudAccountInput,
-  SaveCloudAccountInput,
-  CloudWorkspaceView,
   CloudAccountRemovalResult,
-  TencentCloudRegionsInput,
-  TencentCloudRegionsPayload,
-  TencentCloudImagesInput,
-  TencentCloudImagesPayload,
+  CloudConfigSnapshot,
+  CloudWorkspaceView,
   CollectPlatformImageInput,
   CreateRangeTemplateInput,
-  SaveRangeInstanceAsTemplateInput,
-  RangeInstanceChangePreview,
-  SaveRangeInstanceAsTemplateResult,
-  CreateAdminUserInput,
   GetRangeInstanceOptions,
-  InstanceMode,
-  InstanceTypeAvailabilitySnapshot,
-  InstanceView,
-  InstanceOwnerFilter,
-  InstanceSource,
   ImageCatalogScope,
   ImageCatalogScopePayload,
   ImageImportJob,
   ImageImportJobListPayload,
+  InstanceMode,
+  InstanceOwnerFilter,
+  InstanceSource,
+  InstanceTypeAvailabilitySnapshot,
+  InstanceView,
   LaunchRangeInput,
   LaunchSingleInstancesInput,
-  OperationRequest,
-  SingleTimingAction,
-  PaginatedResult,
-  PlatformApiClientLike,
-  PlatformApiClientOptions,
-  PlatformImageAsset,
-  PlatformContainerImage,
-  AcrImageCatalog,
-  MogongContainerPreview,
-  MogongContainerCollectResult,
-  PlatformImageTag,
-  PlatformImageView,
-  ProvisionJob,
-  RangeAccessPayload,
-  RangeInstance,
-  RangeInstanceNodeActionPayload,
-  RangeNodeResetPreview,
-  RangeTemplate,
-  RangeTemplateView,
-  ResetAdminUserPasswordInput,
-  SingleInstanceActionPayload,
-  SingleInstanceListPayload,
-  SaveRangeInstanceDraftInput,
-  SaveRangeTemplateTopologyInput,
-  SingleInstanceCloudResourceStatus,
-  UpdateAdminUserRoleInput,
-  UpdateAdminUserStatusInput,
-  UpdateRangeTemplateInput,
   OpenStackConnectionTestInput,
   OpenStackConnectionTestResult,
   OpenStackDiscoverInput,
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
-  CreateOpenStackPricingVersionInput,
-  OpenStackPricingVersion,
-  OpenStackContainerImage,
-  OpenStackContainerImageListResponse,
   OpenStackRegistryTestInput,
   OpenStackRegistryTestResult,
-  RegisterOpenStackContainerImageInput,
+  OperationRequest,
+  OssBillingBinding,
+  PaginatedResult,
+  PlatformApiClientLike,
+  PlatformApiClientOptions,
+  PlatformContainerImage,
+  PlatformImageAsset,
+  PlatformImageTag,
+  PlatformImageView,
+  ProvisionJob,
+  RangeAccessPayload,
+  RangeInstance,
+  RangeInstanceChangePreview,
+  RangeInstanceNodeActionPayload,
+  RangeNodeAction,
+  RangeNodeResetPreview,
+  RangeTemplate,
+  RangeTemplateView,
+  SaveCloudAccountInput,
+  SaveRangeInstanceAsTemplateInput,
+  SaveRangeInstanceAsTemplateResult,
+  SaveRangeInstanceDraftInput,
+  SaveRangeTemplateTopologyInput,
+  SingleInstanceActionPayload,
+  SingleInstanceCloudResourceStatus,
+  SingleInstanceListPayload,
+  SingleTimingAction,
+  TeachingListQuery,
+  UpdateRangeTemplateInput,
 } from './types';
+
+type QueryValue = string | number | boolean | undefined;
+type RequestInitOptions = {
+  method?: string;
+  body?: string;
+  operation?: OperationRequest;
+  signal?: AbortSignal;
+};
+
+const seg = (id: string) => encodeURIComponent(id);
+
+const BILLING_DATE_KEYS = ['startAt', 'endAt'] as const;
+const BILLING_WINDOW_KEYS = ['startAt', 'endAt', 'page', 'pageSize'] as const;
+const BILLING_GROUP_KEYS = ['startAt', 'endAt', 'page', 'pageSize', 'userId'] as const;
+const BILLING_ENTRIES_KEYS = ['startAt', 'endAt', 'page', 'pageSize', 'userId', 'view', 'groupBy', 'billStatus'] as const;
+const BILLING_OMIT_FALSY_KEYS = ['startAt', 'endAt', 'userId', 'view', 'groupBy', 'billStatus'] as const;
+
+function withQuery(path: string, params?: Record<string, QueryValue>): string {
+  if (!params) return path;
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    query.set(key, String(value));
+  }
+  const search = query.toString();
+  return search ? `${path}?${search}` : path;
+}
+
+function pickQuery<T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+  omitFalsy: readonly string[] = [],
+): Record<string, QueryValue> | undefined {
+  if (!input) return undefined;
+  const falsySet = omitFalsy.length > 0 ? new Set(omitFalsy) : null;
+  const params: Record<string, QueryValue> = {};
+  for (const key of keys) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (falsySet?.has(key) && !value) continue;
+    params[key] = value as QueryValue;
+  }
+  return params;
+}
+
+const pickTruthyQuery = <T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+) => pickQuery(input, keys, keys);
+
+const pickBillingQuery = <T extends Record<string, unknown>, K extends keyof T & string>(
+  input: T | undefined,
+  keys: readonly K[],
+) => pickQuery(input, keys, BILLING_OMIT_FALSY_KEYS);
 
 export class PlatformApiError extends Error {
   constructor(
@@ -94,47 +141,6 @@ export class PlatformApiError extends Error {
 }
 
 export class PlatformApiClient implements PlatformApiClientLike {
-  async listPlatformContainerImages() {
-    return (await this.request<{ items: PlatformContainerImage[] }>('/admin/platform-container-images')).items;
-  }
-  listAcrImageCatalog(filters: { page?: number; pageSize?: 20 | 50 | 100; search?: string } = {}) {
-    const query = new URLSearchParams();
-    if (filters.page !== undefined) query.set('page', String(filters.page));
-    if (filters.pageSize !== undefined) query.set('pageSize', String(filters.pageSize));
-    if (filters.search) query.set('search', filters.search);
-    return this.request<AcrImageCatalog>(`/admin/image-catalog/acr${query.size ? '?' + query : ''}`);
-  }
-  syncAcrImageCatalog() {
-    return this.request<{ state: 'running' }>('/admin/image-catalog/acr/sync', { method: 'POST' });
-  }
-  previewMogongContainers() {
-    return this.request<MogongContainerPreview>('/admin/image-catalog/mogong/containers/preview');
-  }
-  collectMogongContainers(catalogDigest: string, operation?: OperationRequest) {
-    return this.request<MogongContainerCollectResult>('/admin/image-catalog/mogong/containers/collect-all', {
-      method: 'POST', body: JSON.stringify({ catalogDigest }), operation,
-    });
-  }
-  getResourcePatrol() { return this.request<ResourcePatrol>('/admin/resource-alerts/patrol'); }
-  setResourcePatrolManager(managerUserId?: string) {
-    return this.request<ResourcePatrol>('/admin/resource-alerts/patrol', { method: 'POST', body: JSON.stringify({ managerUserId }) });
-  }
-  listResourceAlerts(status?: ResourceAlertStatus) {
-    return this.request<ResourceAlert[]>(`/admin/resource-alerts${status ? `?status=${encodeURIComponent(status)}` : ''}`);
-  }
-  previewResourceReclaim(alertId: string) {
-    return this.request<ResourceReclaimPreview>(`/admin/resource-alerts/${encodeURIComponent(alertId)}/preview`);
-  }
-  reclaimResourceAlert(alertId: string, planDigest: string, operation: OperationRequest) {
-    return this.request<ResourceReclaimResult>(`/admin/resource-alerts/${encodeURIComponent(alertId)}/reclaim`,
-      { method: 'POST', body: JSON.stringify({ planDigest }), operation });
-  }
-  renameTeachingLearner(userId: string, displayName: string) {
-    return this.request<Record<string, unknown>>(`/admin/teaching/learners/${encodeURIComponent(userId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ displayName }),
-    });
-  }
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
@@ -150,209 +156,187 @@ export class PlatformApiClient implements PlatformApiClientLike {
     this.cloudWorkspaceId = options.cloudWorkspaceId?.trim();
   }
 
-  listRangeTemplates(view: RangeTemplateView = 'platform') {
-    return this.request<RangeTemplate[]>(`/admin/scenarios?view=${encodeURIComponent(view)}`);
+  // ---- Container / ACR / Resource Alerts ----
+
+  async listPlatformContainerImages() {
+    return (await this.get<{ items: PlatformContainerImage[] }>('/admin/platform-container-images')).items;
   }
 
-  async getRangeTemplate(id: string) {
-    try {
-      return await this.request<RangeTemplate>(`/admin/scenarios/${encodeURIComponent(id)}`);
-    } catch (error) {
-      if (error instanceof PlatformApiError && error.status === 404) {
-        return null;
-      }
+  listAcrImageCatalog(filters: { page?: number; pageSize?: 20 | 50 | 100; search?: string } = {}) {
+    return this.get<AcrImageCatalog>('/admin/image-catalog/acr', pickQuery(filters, ['page', 'pageSize', 'search'], ['search']));
+  }
 
-      throw error;
-    }
+  syncAcrImageCatalog() {
+    return this.post<{ state: 'running' }>('/admin/image-catalog/acr/sync');
+  }
+
+  getResourcePatrol() {
+    return this.get<ResourcePatrol>('/admin/resource-alerts/patrol');
+  }
+
+  setResourcePatrolManager(managerUserId?: string) {
+    return this.post<ResourcePatrol>('/admin/resource-alerts/patrol', { managerUserId });
+  }
+
+  listResourceAlerts(status?: ResourceAlertStatus) {
+    return this.get<ResourceAlert[]>('/admin/resource-alerts', { status: status || undefined });
+  }
+
+  previewResourceReclaim(alertId: string) {
+    return this.get<ResourceReclaimPreview>(`/admin/resource-alerts/${seg(alertId)}/preview`);
+  }
+
+  reclaimResourceAlert(alertId: string, planDigest: string, operation: OperationRequest) {
+    return this.post<ResourceReclaimResult>(`/admin/resource-alerts/${seg(alertId)}/reclaim`, { planDigest }, operation);
+  }
+
+  // ---- Range Templates ----
+
+  listRangeTemplates(view: RangeTemplateView = 'platform') {
+    return this.get<RangeTemplate[]>('/admin/scenarios', { view });
+  }
+
+  getRangeTemplate(id: string) {
+    return this.getOrNull<RangeTemplate>(`/admin/scenarios/${seg(id)}`);
   }
 
   createRangeTemplate(payload: CreateRangeTemplateInput, operation?: OperationRequest) {
-    return this.request<RangeTemplate>('/admin/scenarios', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.post<RangeTemplate>('/admin/scenarios', payload, operation);
   }
 
   updateRangeTemplate(id: string, payload: UpdateRangeTemplateInput, operation?: OperationRequest) {
-    return this.request<RangeTemplate>(`/admin/scenarios/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.patch<RangeTemplate>(`/admin/scenarios/${seg(id)}`, payload, operation);
   }
 
   cloneRangeTemplate(id: string, operation?: OperationRequest) {
-    return this.templateAction<RangeTemplate>(id, 'clone', operation);
+    return this.post<RangeTemplate>(`/admin/scenarios/${seg(id)}/clone`, {}, operation);
   }
 
   saveRangeTemplateTopology(id: string, payload: SaveRangeTemplateTopologyInput, operation?: OperationRequest) {
-    return this.request<RangeTemplate>(`/admin/scenarios/${encodeURIComponent(id)}/validate-and-save`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.post<RangeTemplate>(`/admin/scenarios/${seg(id)}/validate-and-save`, payload, operation);
   }
 
   publishRangeTemplate(id: string, expectedRevision: number, operation?: OperationRequest) {
-    return this.templateRevisionAction(id, 'share', expectedRevision, operation);
+    return this.post<RangeTemplate>(`/admin/scenarios/${seg(id)}/share`, { expectedRevision }, operation);
   }
 
   returnRangeTemplateToPrivate(id: string, expectedRevision: number, operation?: OperationRequest) {
-    return this.templateRevisionAction(id, 'unshare', expectedRevision, operation);
+    return this.post<RangeTemplate>(`/admin/scenarios/${seg(id)}/unshare`, { expectedRevision }, operation);
   }
 
   async removeRangeTemplate(id: string, operation?: OperationRequest) {
-    await this.request<void>(`/admin/scenarios/${encodeURIComponent(id)}`, { method: 'DELETE', operation });
+    await this.del<void>(`/admin/scenarios/${seg(id)}`, operation);
   }
 
+  // ---- Platform Images & Catalog ----
+
   async listPlatformImages(view: PlatformImageView = 'platform') {
-    const result = await this.request<{ items: PlatformImageAsset[] }>(`/admin/platform-images?view=${encodeURIComponent(view)}`);
-    return result.items;
+    return (await this.get<{ items: PlatformImageAsset[] }>('/admin/platform-images', { view })).items;
   }
 
   async listPlatformImageTags() {
-    const result = await this.request<{ items: PlatformImageTag[] }>('/admin/platform-image-tags');
-    return result.items;
+    return (await this.get<{ items: PlatformImageTag[] }>('/admin/platform-image-tags')).items;
   }
 
   createPlatformImageTag(name: string, operation?: OperationRequest) {
-    return this.request<PlatformImageTag>('/admin/platform-image-tags', { method: 'POST', body: JSON.stringify({ name }), operation });
+    return this.post<PlatformImageTag>('/admin/platform-image-tags', { name }, operation);
   }
 
   deletePlatformImageTag(id: string, operation?: OperationRequest) {
-    return this.request<{ removed: boolean; platformImageTagId: string }>(`/admin/platform-image-tags/${encodeURIComponent(id)}`, { method: 'DELETE', operation });
+    return this.del<{ removed: boolean; platformImageTagId: string }>(`/admin/platform-image-tags/${seg(id)}`, operation);
   }
 
   setPlatformImageTags(id: string, tagIds: string[], operation?: OperationRequest) {
-    return this.request<PlatformImageAsset>(`/admin/platform-images/${encodeURIComponent(id)}/tags`, { method: 'PUT', body: JSON.stringify({ tagIds }), operation });
+    return this.put<PlatformImageAsset>(`/admin/platform-images/${seg(id)}/tags`, { tagIds }, operation);
   }
 
   collectPlatformImage(payload: CollectPlatformImageInput, operation?: OperationRequest) {
-    return this.request<PlatformImageAsset>('/admin/platform-images', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.post<PlatformImageAsset>('/admin/platform-images', payload, operation);
   }
 
   renamePlatformImage(id: string, displayName: string, operation?: OperationRequest) {
-    return this.request<PlatformImageAsset>(`/admin/platform-images/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ displayName }),
-      operation,
-    });
+    return this.patch<PlatformImageAsset>(`/admin/platform-images/${seg(id)}`, { displayName }, operation);
   }
 
   publishPlatformImage(id: string, operation?: OperationRequest) {
-    return this.request<PlatformImageAsset>(`/admin/platform-images/${encodeURIComponent(id)}/publish`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<PlatformImageAsset>(`/admin/platform-images/${seg(id)}/publish`, {}, operation);
   }
 
   unpublishPlatformImage(id: string, operation?: OperationRequest) {
-    return this.request<PlatformImageAsset>(`/admin/platform-images/${encodeURIComponent(id)}/unpublish`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<PlatformImageAsset>(`/admin/platform-images/${seg(id)}/unpublish`, {}, operation);
   }
 
   deleteOwnedPlatformImage(id: string, operation?: OperationRequest) {
-    return this.request<{ removed: boolean; snapshotId: string }>(`/admin/platform-images/${encodeURIComponent(id)}/cloud-image`, {
-      method: 'DELETE',
-      operation,
-    });
+    return this.del<{ removed: boolean; snapshotId: string }>(`/admin/platform-images/${seg(id)}/cloud-image`, operation);
   }
 
   async removePlatformImage(id: string, operation?: OperationRequest) {
-    await this.request<void>(`/admin/platform-images/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      operation,
-    });
+    await this.del<void>(`/admin/platform-images/${seg(id)}`, operation);
   }
 
   listImageCatalog(scope: ImageCatalogScope) {
-    return this.request<ImageCatalogScopePayload>(`/admin/image-catalog/${scope}`);
+    return this.get<ImageCatalogScopePayload>(`/admin/image-catalog/${scope}`);
   }
 
   syncImageCatalog(scope: ImageCatalogScope) {
-    return this.request<ImageCatalogScopePayload>(`/admin/image-catalog/${scope}/sync`, {
-      method: 'POST',
-      body: '{}',
-    });
+    return this.post<ImageCatalogScopePayload>(`/admin/image-catalog/${scope}/sync`, {});
   }
 
-  async removeCustomImageSnapshot(snapshotId: string, options?: { deleteOwnedSnapshots?: boolean }, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/image-catalog/custom/${encodeURIComponent(snapshotId)}${options?.deleteOwnedSnapshots ? '?deleteOwnedSnapshots=true' : ''}`, {
-      method: 'DELETE',
+  removeCustomImageSnapshot(snapshotId: string, options?: { deleteOwnedSnapshots?: boolean }, operation?: OperationRequest) {
+    return this.del<Record<string, unknown>>(
+      withQuery(`/admin/image-catalog/custom/${seg(snapshotId)}`, {
+        deleteOwnedSnapshots: options?.deleteOwnedSnapshots ? true : undefined,
+      }),
       operation,
-    });
+    );
   }
 
   listImageImportJobs() {
-    return this.request<ImageImportJobListPayload>('/admin/image-imports');
+    return this.get<ImageImportJobListPayload>('/admin/image-imports');
   }
 
   retryImageImport(id: string) {
-    return this.request<ImageImportJob>(`/admin/image-imports/${encodeURIComponent(id)}/retry`, {
-      method: 'POST',
-      body: '{}',
-    });
+    return this.post<ImageImportJob>(`/admin/image-imports/${seg(id)}/retry`, {});
   }
 
+  // ---- Range Instances ----
+
   listRangeInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
-    const query = new URLSearchParams({ view });
-    if (owner) query.set('owner', owner);
-    if (source) query.set('source', source);
-    return this.request<RangeInstance[]>(`/admin/ranges?${query}`);
+    return this.get<RangeInstance[]>('/admin/ranges', { view, owner: owner || undefined, source: source || undefined });
   }
 
   getRangeInstance(id: string, options?: GetRangeInstanceOptions) {
-    const query = options?.includeNetworkDiagnostics === true ? '?includeNetworkDiagnostics=true' : '';
-    return this.request<RangeInstance>(`/admin/ranges/${encodeURIComponent(id)}${query}`);
-  }
-
-  validateRangeInstanceNodePackImage(rangeInstanceId: string, nodeId: string, payload: Pick<RangeInstanceNodeActionPayload, 'displayName' | 'description'>) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/pack-image-validation`, {
-      method: 'POST', body: JSON.stringify(payload),
+    return this.get<RangeInstance>(`/admin/ranges/${seg(id)}`, {
+      includeNetworkDiagnostics: options?.includeNetworkDiagnostics === true ? true : undefined,
     });
   }
 
-  async getRangeInstanceAccess(id: string): Promise<RangeAccessPayload> {
-    return this.request<RangeAccessPayload>(`/admin/ranges/${encodeURIComponent(id)}/access`);
+  getRangeInstanceAccess(id: string): Promise<RangeAccessPayload> {
+    return this.get<RangeAccessPayload>(`/admin/ranges/${seg(id)}/access`);
   }
 
-  saveRangeInstanceAsTemplate(id: string, payload: SaveRangeInstanceAsTemplateInput, operation: OperationRequest & { idempotencyKey: string }) {
-    return this.request<SaveRangeInstanceAsTemplateResult>(`/admin/ranges/${encodeURIComponent(id)}/templates`, {
-      method: 'POST', body: JSON.stringify(payload), operation,
-    });
+  saveRangeInstanceAsTemplate(
+    id: string,
+    payload: SaveRangeInstanceAsTemplateInput,
+    operation: OperationRequest & { idempotencyKey: string },
+  ) {
+    return this.post<SaveRangeInstanceAsTemplateResult>(`/admin/ranges/${seg(id)}/templates`, payload, operation);
   }
 
   saveRangeInstanceDraft(id: string, payload: SaveRangeInstanceDraftInput, operation?: OperationRequest) {
-    return this.request<RangeInstance>(`/admin/ranges/${encodeURIComponent(id)}/draft`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.patch<RangeInstance>(`/admin/ranges/${seg(id)}/draft`, payload, operation);
   }
 
   discardRangeInstanceDraft(id: string, expectedDraftRevision: number) {
-    return this.request<RangeInstance>(`/admin/ranges/${encodeURIComponent(id)}/draft?expectedDraftRevision=${encodeURIComponent(expectedDraftRevision)}`, { method: 'DELETE' });
+    return this.del<RangeInstance>(withQuery(`/admin/ranges/${seg(id)}/draft`, { expectedDraftRevision }));
   }
 
   previewRangeInstanceDraft(id: string, expectedDraftRevision: number) {
-    return this.request<RangeInstanceChangePreview>(`/admin/ranges/${encodeURIComponent(id)}/preview`, { method: 'POST', body: JSON.stringify({ expectedDraftRevision }) });
+    return this.post<RangeInstanceChangePreview>(`/admin/ranges/${seg(id)}/preview`, { expectedDraftRevision });
   }
 
   applyRangeInstanceDraft(id: string, expectedDraftRevision: number, previewToken: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/apply`, {
-      method: 'POST',
-      body: JSON.stringify({ expectedDraftRevision, previewToken }),
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/ranges/${seg(id)}/apply`, { expectedDraftRevision, previewToken }, operation);
   }
 
   syncRangeInstanceTemplate(
@@ -361,673 +345,416 @@ export class PlatformApiClient implements PlatformApiClientLike {
     expectedTemplateRevision: number,
     operation?: OperationRequest,
   ) {
-    return this.request<RangeTemplate>(`/admin/ranges/${encodeURIComponent(id)}/sync-template`, {
-      method: 'POST',
-      body: JSON.stringify({ expectedDraftRevision, expectedTemplateRevision }),
+    return this.post<RangeTemplate>(
+      `/admin/ranges/${seg(id)}/sync-template`,
+      { expectedDraftRevision, expectedTemplateRevision },
       operation,
-    });
+    );
   }
 
   retryRangeInstance(id: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/retry`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/ranges/${seg(id)}/retry`, {}, operation);
   }
 
   runRangeInstanceNodeAction(
     rangeInstanceId: string,
     nodeId: string,
-    action: 'start' | 'stop' | 'reboot' | 'open-vnc' | 'pack-image' | 'verify-dns' | 'apply-dns' | 'reset',
+    action: RangeNodeAction,
     payload: RangeInstanceNodeActionPayload = {},
     operation?: OperationRequest,
   ) {
-    return this.request<Record<string, unknown>>(
-      `/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/actions/${action}`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        operation,
-        ...(action === 'verify-dns' ? { signal: AbortSignal.timeout(180_000) } : {}),
-        ...(action === 'apply-dns' ? { signal: AbortSignal.timeout(240_000) } : {}),
-      },
-    );
-  }
-
-  previewRangeInstanceNodeReset(rangeInstanceId:string,nodeId:string) {
-    return this.request<RangeNodeResetPreview>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/nodes/${encodeURIComponent(nodeId)}/reset-preview`);
-  }
-
-  listSingleInstanceNetworks() {return this.request<Record<string,unknown>[]>('/admin/instances/networks');}
-  createSingleInstanceNetwork(operation?:OperationRequest) {return this.request<Record<string,unknown>>('/admin/instances/networks/ensure',{method:'POST',body:'{}',operation});}
-  registerSingleInstanceNetworkCleanup(id:string,payload:{runId:string;createdAfter:string;ownerUserIds:string[]}) {return this.request<Record<string,unknown>>(`/admin/instances/networks/${encodeURIComponent(id)}/register-cleanup`,{method:'POST',body:JSON.stringify(payload)});}
-  destroySingleInstanceNetwork(id:string,cleanupRunId:string,operation?:OperationRequest) {
-    return this.request<Record<string,unknown>>(`/admin/instances/networks/${encodeURIComponent(id)}/destroy`,{method:'POST',body:JSON.stringify({cleanupRunId}),operation});
-  }
-
-  listSingleInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
-    const query = new URLSearchParams({ view });
-    if (owner) query.set('owner', owner);
-    if (source) query.set('source', source);
-    return this.request<SingleInstanceListPayload>(`/admin/instances?${query}`);
-  }
-
-  async getSingleInstance(id: string) {
-    try { return await this.request<RangeInstance>(`/admin/instances/${encodeURIComponent(id)}`); }
-    catch (error) { if (error instanceof PlatformApiError && error.status === 404) return null; throw error; }
-  }
-
-  getSingleInstanceCloudResourceStatus(id: string): Promise<SingleInstanceCloudResourceStatus> {
-    return this.request<SingleInstanceCloudResourceStatus>(
-      `/admin/instances/${encodeURIComponent(id)}/cloud-resource-status`,
-    );
-  }
-
-  async getSingleInstanceAccess(id: string): Promise<RangeAccessPayload> {
-    return this.request<RangeAccessPayload>(`/admin/instances/${encodeURIComponent(id)}/access`);
-  }
-
-  getInstanceTypeAvailability(cpu: number, memory: number) {
-    return this.request<InstanceTypeAvailabilitySnapshot>(
-      `/admin/system-config/instance-type-availability?cpu=${encodeURIComponent(cpu)}&memory=${encodeURIComponent(memory)}`,
-    );
-  }
-
-  listProvisionJobs(instanceMode?: InstanceMode) {
-    const query = instanceMode ? `?instanceMode=${encodeURIComponent(instanceMode)}` : '';
-    return this.request<ProvisionJob[]>(`/admin/provision-jobs${query}`);
-  }
-
-  getProvisionJob(id: string, options?: { includeEvidence?: boolean; includeCloudEvents?: boolean; cloudResourceIds?: string[] }) {
-    const query = new URLSearchParams();
-    if (options?.includeEvidence !== undefined) query.set('includeEvidence', String(options.includeEvidence));
-    if (options?.includeCloudEvents !== undefined) query.set('includeCloudEvents', String(options.includeCloudEvents));
-    if (options?.cloudResourceIds !== undefined) query.set('cloudResourceIds', options.cloudResourceIds.join(','));
-    return this.request<ProvisionJob>(`/admin/provision-jobs/${encodeURIComponent(id)}${query.size ? '?' + query : ''}`);
-  }
-
-  fetchCloudConfig() {
-    return this.request<CloudConfigSnapshot>('/admin/system-config');
-  }
-
-  getMcpConfig() {
-    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config');
-  }
-
-  getMcpStatus() {
-    return this.request<{ enabled: boolean; serviceStatus: import('./mcp-management').McpServiceHealthStatus; updatedAt: string | null }>('/admin/mcp/status');
-  }
-
-  getMcpTools() {
-    return this.request<{ enabled: boolean; canManage: boolean; summary: import('./mcp-management').McpManagementConfigView['summary']; groups: import('./mcp-management').McpToolGroupSummary[]; tools: import('./mcp-management').McpToolStateItem[] }>('/admin/mcp/tools');
-  }
-
-  getMcpRuntimePolicy() {
-    return this.request<import('./mcp-management').McpRuntimePolicySnapshot>('/admin/mcp/runtime-policy');
-  }
-
-  updateMcpConfig(payload: import('./mcp-management').UpdateMcpConfigInput) {
-    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  listTeachingClasses(query?: { search?: string; status?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.search) params.set('search', query.search);
-    if (query?.status) params.set('status', query.status);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/classes${params.size ? `?${params}` : ''}`);
-  }
-
-  listTeachingLearners(query?: { classId?: string; search?: string; status?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.classId) params.set('classId', query.classId);
-    if (query?.search) params.set('search', query.search);
-    if (query?.status) params.set('status', query.status);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/learners${params.size ? `?${params}` : ''}`);
-  }
-
-  listTeachingQuestions(query?: { search?: string; type?: string; visibility?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.search) params.set('search', query.search);
-    if (query?.type) params.set('type', query.type);
-    if (query?.visibility) params.set('visibility', query.visibility);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/theory/questions${params.size ? `?${params}` : ''}`);
-  }
-
-  listTeachingPapers(query?: { search?: string; visibility?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.search) params.set('search', query.search);
-    if (query?.visibility) params.set('visibility', query.visibility);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/theory/papers${params.size ? `?${params}` : ''}`);
-  }
-
-  listTeachingTasks(query?: { classId?: string; search?: string; kind?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.classId) params.set('classId', query.classId);
-    if (query?.search) params.set('search', query.search);
-    if (query?.kind) params.set('kind', query.kind);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/theory/tasks${params.size ? `?${params}` : ''}`);
-  }
-
-  listTeachingInstances(mode: 'single' | 'range', query?: { classId?: string; search?: string; page?: number; pageSize?: number }) {
-    const params = new URLSearchParams();
-    if (query?.classId) params.set('classId', query.classId);
-    if (query?.search) params.set('search', query.search);
-    if (query?.page) params.set('page', String(query.page));
-    if (query?.pageSize) params.set('pageSize', String(query.pageSize));
-    return this.request<unknown>(`/admin/teaching/instances/${mode}${params.size ? `?${params}` : ''}`);
-  }
-
-  listCloudAccountContexts(includeInactive = false) {
-    return this.request<CloudAccountContext[]>(`/admin/cloud-contexts${includeInactive ? '?includeInactive=true' : ''}`);
-  }
-
-  saveTencentCloudAccount(payload: SaveTencentCloudAccountInput, operation?: OperationRequest) {
-    return this.request<CloudAccountContext>('/admin/cloud-contexts', { method: 'POST', body: JSON.stringify(payload), operation });
-  }
-
-  saveCloudAccountBinding(payload: SaveCloudAccountInput, operation?: OperationRequest) {
-    return this.request<CloudAccountContext>('/admin/cloud-contexts', { method: 'POST', body: JSON.stringify(payload), operation });
-  }
-
-  listCloudWorkspaces() { return this.request<CloudWorkspaceView[]>('/admin/cloud-workspaces'); }
-  getCurrentCloudWorkspace() { return this.request<CloudWorkspaceView | null>('/admin/cloud-workspaces/current'); }
-  switchCloudWorkspace(id: string) {
-    return this.request<CloudWorkspaceView>(`/admin/cloud-workspaces/${encodeURIComponent(id)}/switch`, { method: 'POST', body: '{}' });
-  }
-  deleteCloudWorkspace(id: string, operation?: OperationRequest) {
-    return this.request<CloudAccountRemovalResult>(`/admin/cloud-workspaces/${encodeURIComponent(id)}`, { method: 'DELETE', operation });
-  }
-
-  discoverTencentCloudRegions(payload: TencentCloudRegionsInput) {
-    return this.request<TencentCloudRegionsPayload>('/admin/tencent-cloud/regions/query', { method: 'POST', body: JSON.stringify(payload) });
-  }
-
-  listTencentCloudImages(input: TencentCloudImagesInput) {
-    const params = new URLSearchParams({ scope: input.scope });
-    if (input.offset !== undefined) params.set('offset', String(input.offset));
-    if (input.limit !== undefined) params.set('limit', String(input.limit));
-    return this.request<TencentCloudImagesPayload>(`/admin/tencent-cloud/contexts/${encodeURIComponent(input.cloudAccountContextId)}/images?${params}`);
-  }
-
-  testOpenStackConnection(payload: OpenStackConnectionTestInput) {
-    return this.request<OpenStackConnectionTestResult>('/admin/openstack/test-connection', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  testSavedOpenStackConnection(contextId: string) {
-    return this.request<OpenStackConnectionTestResult>(
-      `/admin/openstack/contexts/${encodeURIComponent(contextId)}/test-connection`,
-      { method: 'POST' },
-    );
-  }
-
-  testOpenStackRegistryConnection(payload: OpenStackRegistryTestInput) {
-    return this.request<OpenStackRegistryTestResult>('/admin/openstack/test-registry', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  discoverOpenStackResources(payload: OpenStackDiscoverInput) {
-    return this.request<OpenStackDiscoveryPayload>('/admin/openstack/discover', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  getOpenStackPricing() {
-    return this.request<OpenStackPricingListResponse>('/admin/billing/openstack-pricing');
-  }
-
-  createOpenStackPricingVersion(
-    payload: CreateOpenStackPricingVersionInput,
-    operation?: OperationRequest,
-  ) {
-    return this.request<OpenStackPricingVersion>('/admin/billing/openstack-pricing', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    const signal =
+      action === 'verify-dns'
+        ? AbortSignal.timeout(180_000)
+        : action === 'apply-dns'
+          ? AbortSignal.timeout(240_000)
+          : undefined;
+    return this.post<Record<string, unknown>>(
+      `/admin/ranges/${seg(rangeInstanceId)}/nodes/${seg(nodeId)}/actions/${action}`,
+      payload,
       operation,
-    });
-  }
-
-  listOpenStackContainerImages(search?: string) {
-    const query = search ? `?search=${encodeURIComponent(search)}` : '';
-    return this.request<OpenStackContainerImageListResponse>(
-      `/admin/openstack/container-images${query}`,
+      signal,
     );
   }
 
-  syncOpenStackContainerImages(registryUrl?: string) {
-    return this.request<{
-      registryUrl: string;
-      repositoriesScanned: number;
-      syncedCount: number;
-      items: OpenStackContainerImage[];
-    }>('/admin/openstack/container-images/sync', {
-      method: 'POST',
-      body: JSON.stringify(registryUrl ? { registryUrl } : {}),
-    });
-  }
-
-  registerOpenStackContainerImage(payload: RegisterOpenStackContainerImageInput) {
-    return this.request<OpenStackContainerImage>('/admin/openstack/container-images', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  deleteOpenStackContainerImage(id: string, deleteFromRegistry = false) {
-    const query = deleteFromRegistry ? '?deleteFromRegistry=true' : '';
-    return this.request<{
-      removed: boolean;
-      id: string;
-      imageReference: string;
-      deletedFromRegistry: boolean;
-    }>(`/admin/openstack/container-images/${encodeURIComponent(id)}${query}`, {
-      method: 'DELETE',
-    });
-  }
-
-  listOpenStackContainerHosts(poolId?: string) {
-    const query = poolId ? `?poolId=${encodeURIComponent(poolId)}` : '';
-    return this.request<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>(
-      `/admin/openstack/containers/hosts${query}`,
-    );
-  }
-
-  listOpenStackContainerLeases(includeReleased = false) {
-    const query = includeReleased ? '?includeReleased=true' : '';
-    return this.request<{ items: Record<string, unknown>[] }>(
-      `/admin/openstack/containers/leases${query}`,
-    );
-  }
-
-  listOpenStackPortMappings(query?: {
-    resourceType?: import('./types').PlatformPortMappingResourceType;
-    resourceId?: string;
-  }) {
-    const params = new URLSearchParams();
-    if (query?.resourceType) params.set('resourceType', query.resourceType);
-    if (query?.resourceId) params.set('resourceId', query.resourceId);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    return this.request<{
-      targetAccessMode: import('./types').OpenStackTargetAccessMode;
-      items: import('./types').PlatformAccessEntry[];
-    }>(`/admin/openstack/port-mappings${suffix}`);
-  }
-
-  createOpenStackPortMapping(payload: import('./types').CreatePlatformPortMappingInput) {
-    return this.request<import('./types').PlatformAccessEntry>('/admin/openstack/port-mappings', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  deleteOpenStackPortMapping(id: string) {
-    return this.request<{ ok: true; id: string; released: boolean }>(
-      `/admin/openstack/port-mappings/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    );
-  }
-
-  getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number) {
-    return this.request<InstanceTypeAvailabilitySnapshot>(`/admin/cloud-contexts/${encodeURIComponent(id)}/instance-type-availability?${new URLSearchParams({ cpu: String(cpu), memory: String(memory) })}`);
-  }
-
-  saveCloudConfig(payload: CloudConfigSnapshot, operation?: OperationRequest) {
-    return this.request<CloudConfigSnapshot>('/admin/system-config', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  getBillingSummary(input: BillingWindowInput = {}) {
-    return this.request<BillingSummary>(this.billingPath('summary', input));
-  }
-  listBillingEntries(input: BillingEntriesInput = {}) {
-    return this.request<Record<string, unknown>>(this.billingPath('entries', input));
-  }
-  getBillingEntryDetail(entryId: string, input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
-    return this.request<Record<string, unknown>>(this.billingPath(`entries/${encodeURIComponent(entryId)}`, input));
-  }
-
-  diagnoseBillingMonth(input: { billingCycle: string; ledgerIds: string[] }) {
-    const query = new URLSearchParams({ billingCycle: input.billingCycle, ledgerIds: input.ledgerIds.join(',') });
-    return this.request<Record<string, unknown>>(`/admin/billing/diagnostics/monthly?${query}`);
-  }
-
-  listBillingUsers(input: BillingWindowInput = {}) {
-    return this.request<PaginatedResult<BillingUserSummary>>(this.billingPath('users', input));
-  }
-
-  getBillingUserSummary(userId: string, input: BillingWindowInput = {}) {
-    return this.request<BillingUserSummary>(this.billingPath(`users/${encodeURIComponent(userId)}`, input));
-  }
-
-  listBillingUserGroups(input: BillingGroupInput = {}) {
-    return this.request<PaginatedResult<BillingLaunchGroup>>(this.billingPath('user-groups', input));
-  }
-
-  listBillingPlatformGroups(input: BillingWindowInput = {}) {
-    return this.request<PaginatedResult<BillingLaunchGroup>>(this.billingPath('platform/groups', input));
-  }
-
-  listBillingUserItems(userId: string, input: BillingWindowInput = {}) {
-    return this.request<BillingLineItem[]>(this.billingPath(`users/${encodeURIComponent(userId)}/items`, input));
-  }
-
-  listBillingPlatformItems(input: BillingWindowInput = {}) {
-    return this.request<BillingLineItem[]>(this.billingPath('platform/items', input));
-  }
-
-  listBillingAnomalies(input: BillingWindowInput = {}) {
-    return this.request<BillingAnomaly[]>(this.billingPath('anomalies', input));
-  }
-
-  syncBilling(input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
-    return this.request<BillingSyncResult>('/admin/billing/sync', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-  }
-
-  listOssBillingBindings() { return this.request<OssBillingBinding[]>('/admin/billing/oss-binding'); }
-
-  bindOssBilling(payload: BindOssBillingInput, operation?: OperationRequest) {
-    return this.request<OssBillingBinding>('/admin/billing/oss-binding', { method: 'POST', body: JSON.stringify(payload), operation });
-  }
-
-  createDedicatedOssBucket(payload: { dedicated: true }, operation?: OperationRequest) {
-    return this.request<OssBillingBinding>('/admin/billing/oss-binding/create', { method: 'POST', body: JSON.stringify(payload), operation });
-  }
-
-  endOssBillingBinding(ledgerId: string, operation?: OperationRequest) {
-    return this.request<OssBillingBinding>(`/admin/billing/oss-binding/${encodeURIComponent(ledgerId)}/end`, { method: 'POST', body: '{}', operation });
-  }
-
-  exportPlatformBillingCsv(input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
-    return this.requestText(this.billingPath('export/platform.csv', input));
-  }
-
-  exportBillingUsersCsv(input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
-    return this.requestText(this.billingPath('export/users.csv', input));
-  }
-
-  exportBillingUserItemsCsv(userId: string, input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
-    return this.requestText(this.billingPath(`export/users/${encodeURIComponent(userId)}.csv`, input));
-  }
-
-  listAdminUsers() {
-    return this.request<AdminUser[]>('/admin/users');
-  }
-
-  createAdminUser(payload: CreateAdminUserInput, operation?: OperationRequest) {
-    return this.request<AdminUser>('/admin/users', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  updateAdminUserRole(id: string, payload: UpdateAdminUserRoleInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/role`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  updateAdminUserStatus(id: string, payload: UpdateAdminUserStatusInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  resetAdminUserPassword(id: string, payload: ResetAdminUserPasswordInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/reset-password`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+  previewRangeInstanceNodeReset(rangeInstanceId: string, nodeId: string) {
+    return this.get<RangeNodeResetPreview>(`/admin/ranges/${seg(rangeInstanceId)}/nodes/${seg(nodeId)}/reset-preview`);
   }
 
   launchRange(payload: LaunchRangeInput, operation?: OperationRequest) {
-    return this.request<RangeInstance>('/admin/ranges/launch', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.post<RangeInstance>('/admin/ranges/launch', payload, operation);
   }
 
   listDelegatedRangeNodes(id: string) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/delegated/node-power`);
+    return this.get<Record<string, unknown>>(`/admin/ranges/${seg(id)}/delegated/node-power`);
   }
 
   changeDelegatedRangeNode(id: string, nodeId: string, action: 'start' | 'stop' | 'reboot', operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(id)}/delegated/nodes/${encodeURIComponent(nodeId)}/power`, {
-      method: 'POST', body: JSON.stringify({ action }), operation,
-    });
+    return this.post<Record<string, unknown>>(
+      `/admin/ranges/${seg(id)}/delegated/nodes/${seg(nodeId)}/power`,
+      { action },
+      operation,
+    );
   }
 
   releaseDelegatedRange(rangeInstanceId: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/delegated-release`, { method: 'POST', body: '{}', operation });
+    return this.post<Record<string, unknown>>(`/admin/ranges/${seg(rangeInstanceId)}/delegated-release`, {}, operation);
   }
 
   destroyRange(rangeInstanceId: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/ranges/${encodeURIComponent(rangeInstanceId)}/destroy`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/ranges/${seg(rangeInstanceId)}/destroy`, {}, operation);
+  }
+
+  // ---- Single Instances & Networks ----
+
+  listSingleInstanceNetworks() {
+    return this.get<Record<string, unknown>[]>('/admin/instances/networks');
+  }
+
+  createSingleInstanceNetwork(operation?: OperationRequest) {
+    return this.post<Record<string, unknown>>('/admin/instances/networks/ensure', {}, operation);
+  }
+
+  registerSingleInstanceNetworkCleanup(id: string, payload: { runId: string; createdAfter: string; ownerUserIds: string[] }) {
+    return this.post<Record<string, unknown>>(`/admin/instances/networks/${seg(id)}/register-cleanup`, payload);
+  }
+
+  destroySingleInstanceNetwork(id: string, cleanupRunId: string, operation?: OperationRequest) {
+    return this.post<Record<string, unknown>>(`/admin/instances/networks/${seg(id)}/destroy`, { cleanupRunId }, operation);
+  }
+
+  listSingleInstances(view: InstanceView = 'active', owner?: InstanceOwnerFilter, source?: InstanceSource) {
+    return this.get<SingleInstanceListPayload>('/admin/instances', { view, owner: owner || undefined, source: source || undefined });
+  }
+
+  getSingleInstance(id: string) {
+    return this.getOrNull<RangeInstance>(`/admin/instances/${seg(id)}`);
+  }
+
+  getSingleInstanceCloudResourceStatus(id: string): Promise<SingleInstanceCloudResourceStatus> {
+    return this.get<SingleInstanceCloudResourceStatus>(`/admin/instances/${seg(id)}/cloud-resource-status`);
+  }
+
+  getSingleInstanceAccess(id: string): Promise<RangeAccessPayload> {
+    return this.get<RangeAccessPayload>(`/admin/instances/${seg(id)}/access`);
   }
 
   launchSingleInstances(payload: LaunchSingleInstancesInput, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>('/admin/instances/launch', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
+    return this.post<Record<string, unknown>>('/admin/instances/launch', payload, operation);
   }
 
   destroySingleInstance(id: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instances/${encodeURIComponent(id)}/destroy`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/destroy`, {}, operation);
   }
 
   destroySingleInstanceBatch(id: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instances/batches/${encodeURIComponent(id)}/destroy-all`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/instances/batches/${seg(id)}/destroy-all`, {}, operation);
   }
 
   retrySingleInstance(id: string, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instances/${encodeURIComponent(id)}/retry`, {
-      method: 'POST',
-      body: '{}',
-      operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/retry`, {}, operation);
   }
 
   rebootSingleInstance(id: string, payload: SingleInstanceActionPayload = {}, operation?: OperationRequest) {
-    return this.action(id, 'reboot', payload, operation);
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/actions/reboot`, payload, operation);
   }
 
   changeSingleInstancePower(id: string, action: 'economical_stop' | 'resume', operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instances/${encodeURIComponent(id)}/actions/power`, {
-      method: 'POST', body: JSON.stringify({ action }), operation,
-    });
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/actions/power`, { action }, operation);
   }
 
   getSingleInstanceTiming(id: string, kind: 'power' | 'expiry') {
-    return this.request<Record<string, unknown>>(`/admin/instance-${kind}/single/${encodeURIComponent(id)}`);
+    return this.get<Record<string, unknown>>(`/admin/instance-${kind}/single/${seg(id)}`);
   }
 
   previewSingleInstanceTiming(id: string, action: SingleTimingAction, at: string) {
     const expiry = action === 'change_expiry';
-    const query = new URLSearchParams(expiry ? { expiresAt: at } : { action, scheduledAt: at });
-    return this.request<Record<string, unknown>>(`/admin/instance-${expiry ? 'expiry' : 'power'}/single/${encodeURIComponent(id)}/preview?${query}`);
+    return this.get<Record<string, unknown>>(
+      `/admin/instance-${expiry ? 'expiry' : 'power'}/single/${seg(id)}/preview`,
+      expiry ? { expiresAt: at } : { action, scheduledAt: at },
+    );
   }
 
   submitSingleInstanceTiming(id: string, action: SingleTimingAction, at: string, planDigest: string, operation?: OperationRequest) {
     const expiry = action === 'change_expiry';
-    return this.request<Record<string, unknown>>(`/admin/instance-${expiry ? 'expiry' : 'power'}/single/${encodeURIComponent(id)}`, {
-      method: 'POST', body: JSON.stringify(expiry ? { expiresAt: at, planDigest } : { action, scheduledAt: at, planDigest }), operation,
-    });
+    return this.post<Record<string, unknown>>(
+      `/admin/instance-${expiry ? 'expiry' : 'power'}/single/${seg(id)}`,
+      expiry ? { expiresAt: at, planDigest } : { action, scheduledAt: at, planDigest },
+      operation,
+    );
   }
 
   cancelSingleInstanceSchedule(id: string, scheduleId: string, revision: number, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instance-power/single/${encodeURIComponent(id)}/cancel`, {
-      method: 'POST', body: JSON.stringify({ schedules: [{ instanceId: id, scheduleId, revision }] }), operation,
-    });
+    return this.post<Record<string, unknown>>(
+      `/admin/instance-power/single/${seg(id)}/cancel`,
+      { schedules: [{ instanceId: id, scheduleId, revision }] },
+      operation,
+    );
   }
 
   openSingleInstanceVnc(id: string, payload: SingleInstanceActionPayload = {}) {
-    return this.action(id, 'open-vnc', payload);
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/actions/open-vnc`, payload);
   }
 
   packSingleInstanceImage(id: string, payload: SingleInstanceActionPayload = {}, operation?: OperationRequest) {
-    return this.action(id, 'pack-image', payload, operation);
+    return this.post<Record<string, unknown>>(`/admin/instances/${seg(id)}/actions/pack-image`, payload, operation);
   }
 
-  private action(id: string, action: 'reboot' | 'open-vnc' | 'pack-image', payload: SingleInstanceActionPayload, operation?: OperationRequest) {
-    return this.request<Record<string, unknown>>(`/admin/instances/${encodeURIComponent(id)}/actions/${action}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
+  // ---- Jobs, Settings, Workspaces & OpenStack ----
+
+  getInstanceTypeAvailability(cpu: number, memory: number) {
+    return this.get<InstanceTypeAvailabilitySnapshot>('/admin/system-config/instance-type-availability', { cpu, memory });
+  }
+
+  listProvisionJobs(instanceMode?: InstanceMode) {
+    return this.get<ProvisionJob[]>('/admin/provision-jobs', { instanceMode: instanceMode || undefined });
+  }
+
+  getProvisionJob(id: string, options?: { includeEvidence?: boolean; includeCloudEvents?: boolean; cloudResourceIds?: string[] }) {
+    return this.get<ProvisionJob>(`/admin/provision-jobs/${seg(id)}`, {
+      includeEvidence: options?.includeEvidence,
+      includeCloudEvents: options?.includeCloudEvents,
+      cloudResourceIds: options?.cloudResourceIds !== undefined ? options.cloudResourceIds.join(',') : undefined,
     });
   }
 
-  private templateAction<T>(id: string, action: 'clone', operation?: OperationRequest) {
-    return this.request<T>(`/admin/scenarios/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: '{}',
-      operation,
+  fetchCloudConfig() {
+    return this.get<CloudConfigSnapshot>('/admin/system-config');
+  }
+
+  saveCloudConfig(payload: CloudConfigSnapshot, operation?: OperationRequest) {
+    return this.patch<CloudConfigSnapshot>('/admin/system-config', payload, operation);
+  }
+
+  getMcpRuntimePolicy() {
+    return this.get<McpRuntimePolicySnapshot>('/admin/mcp/runtime-policy');
+  }
+
+  listCloudAccountContexts(includeInactive = false) {
+    return this.get<CloudAccountContext[]>('/admin/cloud-contexts', {
+      includeInactive: includeInactive ? true : undefined,
     });
   }
 
-  private templateRevisionAction(id: string, action: 'share' | 'unshare', expectedRevision: number, operation?: OperationRequest) {
-    return this.request<RangeTemplate>(`/admin/scenarios/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({ expectedRevision }),
-      operation,
+  saveCloudAccountBinding(payload: SaveCloudAccountInput, operation?: OperationRequest) {
+    return this.post<CloudAccountContext>('/admin/cloud-contexts', payload, operation);
+  }
+
+  listCloudWorkspaces() {
+    return this.get<CloudWorkspaceView[]>('/admin/cloud-workspaces');
+  }
+
+  getCurrentCloudWorkspace() {
+    return this.get<CloudWorkspaceView | null>('/admin/cloud-workspaces/current');
+  }
+
+  switchCloudWorkspace(id: string) {
+    return this.post<CloudWorkspaceView>(`/admin/cloud-workspaces/${seg(id)}/switch`, {});
+  }
+
+  deleteCloudWorkspace(id: string, operation?: OperationRequest) {
+    return this.del<CloudAccountRemovalResult>(`/admin/cloud-workspaces/${seg(id)}`, operation);
+  }
+
+  getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number) {
+    return this.get<InstanceTypeAvailabilitySnapshot>(`/admin/cloud-contexts/${seg(id)}/instance-type-availability`, { cpu, memory });
+  }
+
+  testOpenStackConnection(payload: OpenStackConnectionTestInput) {
+    return this.post<OpenStackConnectionTestResult>('/admin/openstack/test-connection', payload);
+  }
+
+  testSavedOpenStackConnection(contextId: string) {
+    return this.post<OpenStackConnectionTestResult>(`/admin/openstack/contexts/${seg(contextId)}/test-connection`);
+  }
+
+  testOpenStackRegistryConnection(payload: OpenStackRegistryTestInput) {
+    return this.post<OpenStackRegistryTestResult>('/admin/openstack/test-registry', payload);
+  }
+
+  discoverOpenStackResources(payload: OpenStackDiscoverInput) {
+    return this.post<OpenStackDiscoveryPayload>('/admin/openstack/discover', payload);
+  }
+
+  getOpenStackPricing() {
+    return this.get<OpenStackPricingListResponse>('/admin/billing/openstack-pricing');
+  }
+
+  // ---- Teaching ----
+
+  listTeachingClasses(query?: TeachingListQuery & { status?: string }) {
+    return this.get<unknown>('/admin/teaching/classes', pickTruthyQuery(query, ['search', 'status', 'page', 'pageSize']));
+  }
+
+  listTeachingLearners(query?: TeachingListQuery & { classId?: string; status?: string }) {
+    return this.get<unknown>('/admin/teaching/learners', pickTruthyQuery(query, ['classId', 'search', 'status', 'page', 'pageSize']));
+  }
+
+  listTeachingQuestions(query?: TeachingListQuery & { type?: string; visibility?: string }) {
+    return this.get<unknown>('/admin/teaching/theory/questions', pickTruthyQuery(query, ['search', 'type', 'visibility', 'page', 'pageSize']));
+  }
+
+  listTeachingPapers(query?: TeachingListQuery & { visibility?: string }) {
+    return this.get<unknown>('/admin/teaching/theory/papers', pickTruthyQuery(query, ['search', 'visibility', 'page', 'pageSize']));
+  }
+
+  listTeachingTasks(query?: TeachingListQuery & { classId?: string; kind?: string }) {
+    return this.get<unknown>('/admin/teaching/theory/tasks', pickTruthyQuery(query, ['classId', 'search', 'kind', 'page', 'pageSize']));
+  }
+
+  listTeachingInstances(mode: 'single' | 'range', query?: TeachingListQuery & { classId?: string }) {
+    return this.get<unknown>(`/admin/teaching/instances/${mode}`, pickTruthyQuery(query, ['classId', 'search', 'page', 'pageSize']));
+  }
+
+  // ---- Billing ----
+
+  getBillingSummary(input: BillingWindowInput = {}) {
+    return this.get<BillingSummary>('/admin/billing/summary', pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  listBillingEntries(input: BillingEntriesInput = {}) {
+    return this.get<Record<string, unknown>>('/admin/billing/entries', pickBillingQuery(input, BILLING_ENTRIES_KEYS));
+  }
+
+  getBillingEntryDetail(entryId: string, input: BillingDateRange = {}) {
+    return this.get<Record<string, unknown>>(`/admin/billing/entries/${seg(entryId)}`, pickBillingQuery(input, BILLING_DATE_KEYS));
+  }
+
+  diagnoseBillingMonth(input: { billingCycle: string; ledgerIds: string[] }) {
+    return this.get<Record<string, unknown>>('/admin/billing/diagnostics/monthly', {
+      billingCycle: input.billingCycle,
+      ledgerIds: input.ledgerIds.join(','),
     });
   }
 
-  private billingPath(path: string, input: BillingWindowInput | BillingEntriesInput) {
-    const query = new URLSearchParams();
-
-    if (input.startAt) {
-      query.set('startAt', input.startAt);
-    }
-
-    if (input.endAt) {
-      query.set('endAt', input.endAt);
-    }
-
-    if (input.page !== undefined) {
-      query.set('page', String(input.page));
-    }
-
-    if (input.pageSize !== undefined) {
-      query.set('pageSize', String(input.pageSize));
-    }
-
-    if ('userId' in input && input.userId) {
-      query.set('userId', input.userId);
-    }
-    for (const key of ['view', 'groupBy', 'billStatus'] as const) if (key in input && (input as BillingEntriesInput)[key]) {
-      query.set(key, (input as BillingEntriesInput)[key]!);
-    }
-
-    const search = query.toString();
-    return `/admin/billing/${path}${search ? `?${search}` : ''}`;
+  listBillingUsers(input: BillingWindowInput = {}) {
+    return this.get<PaginatedResult<BillingUserSummary>>('/admin/billing/users', pickBillingQuery(input, BILLING_WINDOW_KEYS));
   }
 
-  private async request<T>(path: string, init?: { method?: string; body?: string; operation?: OperationRequest; signal?: AbortSignal }) {
+  getBillingUserSummary(userId: string, input: BillingWindowInput = {}) {
+    return this.get<BillingUserSummary>(`/admin/billing/users/${seg(userId)}`, pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  listBillingUserGroups(input: BillingGroupInput = {}) {
+    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/user-groups', pickBillingQuery(input, BILLING_GROUP_KEYS));
+  }
+
+  listBillingPlatformGroups(input: BillingWindowInput = {}) {
+    return this.get<PaginatedResult<BillingLaunchGroup>>('/admin/billing/platform/groups', pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  listBillingUserItems(userId: string, input: BillingWindowInput = {}) {
+    return this.get<BillingLineItem[]>(`/admin/billing/users/${seg(userId)}/items`, pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  listBillingPlatformItems(input: BillingWindowInput = {}) {
+    return this.get<BillingLineItem[]>('/admin/billing/platform/items', pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  listBillingAnomalies(input: BillingWindowInput = {}) {
+    return this.get<BillingAnomaly[]>('/admin/billing/anomalies', pickBillingQuery(input, BILLING_WINDOW_KEYS));
+  }
+
+  syncBilling(input: BillingDateRange = {}) {
+    return this.post<BillingSyncResult>('/admin/billing/sync', input);
+  }
+
+  listOssBillingBindings() {
+    return this.get<OssBillingBinding[]>('/admin/billing/oss-binding');
+  }
+
+  bindOssBilling(payload: BindOssBillingInput, operation?: OperationRequest) {
+    return this.post<OssBillingBinding>('/admin/billing/oss-binding', payload, operation);
+  }
+
+  createDedicatedOssBucket(payload: { dedicated: true }, operation?: OperationRequest) {
+    return this.post<OssBillingBinding>('/admin/billing/oss-binding/create', payload, operation);
+  }
+
+  endOssBillingBinding(ledgerId: string, operation?: OperationRequest) {
+    return this.post<OssBillingBinding>(`/admin/billing/oss-binding/${seg(ledgerId)}/end`, {}, operation);
+  }
+
+  exportPlatformBillingCsv(input: BillingDateRange = {}) {
+    return this.requestText(withQuery('/admin/billing/export/platform.csv', pickBillingQuery(input, BILLING_DATE_KEYS)));
+  }
+
+  exportBillingUsersCsv(input: BillingDateRange = {}) {
+    return this.requestText(withQuery('/admin/billing/export/users.csv', pickBillingQuery(input, BILLING_DATE_KEYS)));
+  }
+
+  exportBillingUserItemsCsv(userId: string, input: BillingDateRange = {}) {
+    return this.requestText(withQuery(`/admin/billing/export/users/${seg(userId)}.csv`, pickBillingQuery(input, BILLING_DATE_KEYS)));
+  }
+
+  // ---- HTTP Transport Helpers ----
+
+  private get<T>(path: string, query?: Record<string, QueryValue>) {
+    return this.request<T>(withQuery(path, query));
+  }
+
+  private async getOrNull<T>(path: string): Promise<T | null> {
+    try {
+      return await this.request<T>(path);
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  private post<T>(path: string, body?: unknown, operation?: OperationRequest, signal?: AbortSignal) {
+    return this.request<T>(path, {
+      method: 'POST',
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      operation,
+      signal,
+    });
+  }
+
+  private put<T>(path: string, body: unknown, operation?: OperationRequest) {
+    return this.request<T>(path, { method: 'PUT', body: JSON.stringify(body), operation });
+  }
+
+  private patch<T>(path: string, body: unknown, operation?: OperationRequest) {
+    return this.request<T>(path, { method: 'PATCH', body: JSON.stringify(body), operation });
+  }
+
+  private del<T>(path: string, operation?: OperationRequest) {
+    return this.request<T>(path, { method: 'DELETE', operation });
+  }
+
+  private async send(path: string, init?: RequestInitOptions): Promise<Response> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method: init?.method ?? 'GET',
       headers: this.buildHeaders(init?.operation),
       body: init?.body,
       ...(init?.signal ? { signal: init.signal } : {}),
     });
+    if (response.ok) return response;
 
-    if (!response.ok) {
-      let details: unknown = null;
-
-      try {
-        details = await response.json();
-      } catch {
-        details = await response.text().catch(() => null);
-      }
-
-      const message =
-        details && typeof details === 'object' && 'message' in details && typeof (details as { message?: unknown }).message === 'string'
-          ? (details as { message: string }).message
-          : `Platform API request failed with status ${response.status}`;
-
-      throw new PlatformApiError(response.status, message, details);
+    let details: unknown = null;
+    try {
+      details = await response.json();
+    } catch {
+      details = await response.text().catch(() => null);
     }
+    const message =
+      details && typeof details === 'object' && 'message' in details && typeof (details as { message?: unknown }).message === 'string'
+        ? (details as { message: string }).message
+        : `Platform API request failed with status ${response.status}`;
+    throw new PlatformApiError(response.status, message, details);
+  }
 
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
+  private async request<T>(path: string, init?: RequestInitOptions): Promise<T> {
+    const response = await this.send(path, init);
+    if (response.status === 204) return undefined as T;
     const text = await response.text();
-
-    if (!text.trim()) {
-      return undefined as T;
-    }
-
+    if (!text.trim()) return undefined as T;
     return unwrapConfirmedOperationResult(JSON.parse(text)) as T;
   }
 
-  private async requestText(path: string) {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: 'GET',
-      headers: this.buildHeaders(),
-    });
-
-    if (!response.ok) {
-      let details: unknown = null;
-
-      try {
-        details = await response.json();
-      } catch {
-        details = await response.text().catch(() => null);
-      }
-
-      const message =
-        details && typeof details === 'object' && 'message' in details && typeof (details as { message?: unknown }).message === 'string'
-          ? (details as { message: string }).message
-          : `Platform API request failed with status ${response.status}`;
-
-      throw new PlatformApiError(response.status, message, details);
-    }
-
+  private async requestText(path: string): Promise<string> {
+    const response = await this.send(path);
     return response.text();
   }
 
@@ -1052,7 +779,8 @@ function unwrapConfirmedOperationResult(value: unknown): unknown {
     current &&
     typeof current === 'object' &&
     !Array.isArray(current) &&
-    'operationId' in current && typeof current.operationId === 'string' &&
+    'operationId' in current &&
+    typeof current.operationId === 'string' &&
     'result' in current &&
     (current as { result?: unknown }).result !== null
   ) {
@@ -1073,7 +801,8 @@ function unwrapConfirmedOperationResult(value: unknown): unknown {
     current = (current as { result: unknown }).result;
   }
 
-  if (replayId && current && typeof current === 'object' && 'jobId' in current && typeof current.jobId === 'string')
+  if (replayId && current && typeof current === 'object' && 'jobId' in current && typeof current.jobId === 'string') {
     return { ...current, operationId: replayId };
+  }
   return current;
 }

@@ -12,7 +12,7 @@ import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../auth/clo
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
-import { PrismaAdminRepository } from '../database/prisma-admin.repository';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
 import { launchConfiguration, occupiedLearnerEnvironments, rangeLaunchConfiguration } from './learner-environment-state';
 import { lockLearnerAttemptScope, resolveLearnerInstanceTarget, type LearnerEnvironmentTarget, type LearnerInstanceTarget } from './learner-instance-scope';
 import { requirePublishedTaskImageSources } from './teaching-image-source';
@@ -155,8 +155,7 @@ export class LearnerEnvironmentService {
         provider: source.provider, accountUid: source.cloudAccountUid, actorUserId: rebuild?.actorId ?? userId }, async () => {
         const material = await range.preparePublishedTeachingLaunch({ name: `training-${randomUUID().slice(0, 12)}`, expiresAt }, rebuild?.actorId ?? userId,
           source, version as unknown as Parameters<RangeInstancesService['preparePublishedTeachingLaunch']>[3], { ...target, requestId, learnerId: userId });
-        const repository = new PrismaAdminRepository(tx as unknown as PrismaService);
-        const instance = await repository.createRangeInstance({ ...material.instance, id: rebuild?.id }, material.initialJob);
+        const instance = await new AdminTransactionsService(tx as unknown as PrismaService).createRangeInstance({ ...material.instance, id: rebuild?.id }, material.initialJob);
         await this.record(tx, request, current, requestId, instance, rebuild);
       });
     }, { timeout: 30_000, maxWait: 10_000 }));

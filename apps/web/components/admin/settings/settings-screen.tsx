@@ -6,11 +6,9 @@ import { AdminActionNotice } from '../shared/admin-action-notice';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { MoreHorizontal, Plus, RefreshCw } from 'lucide-react';
 import { deleteCloudAccount, fetchCloudWorkspaces, saveCloudAccount, saveCloudConfig } from '@/lib/admin-api';
-import { isUnauthorizedAdminError } from '@/lib/admin-screen';
 import type { CloudWorkspaceView, SaveCloudAccountInput } from '@/lib/admin-types';
+import { getErrorMessage } from '@/lib/ui-utils';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -25,6 +23,8 @@ import { AdminPaginatedList } from '../shared/admin-paginated-list';
 import { TableLoadingState } from '../shared/table-loading-state';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
 import { AdminDialog } from '../shared/admin-dialog';
+import { AdminTextField } from '../shared/form-fields';
+import { useLatestRef, useMountedRef } from '../shared/use-async-helpers';
 import { PlatformBackupSheet } from './platform-backup-sheet';
 import {
   buildOpenStackSaveInput,
@@ -45,13 +45,11 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const router = useAdminRouter();
   const session = useAdminSession();
   const current = useCloudWorkspace();
-  const legacyActive = useAdminRouteIsActive('/admin/settings/cloud');
-  const workbenchActive = useAdminRouteIsActive('/admin/workbench/settings');
-  const isPageActive = legacyActive || workbenchActive;
+  const isPageActive = useAdminRouteIsActive('/admin/workbench/settings');
   const theme = usePlatformTheme();
   const isDense = theme === 'data-dense';
   const [workspaces, setWorkspaces] = useState<CloudWorkspaceView[]>([]);
-  const [provider, setProvider] = useState<CloudWorkspaceView['provider']>(current?.workspace?.provider ?? 'alibaba_cloud');
+  const [provider, setProvider] = useState<CloudWorkspaceView['provider']>(current?.workspace?.provider === 'openstack' ? 'openstack' : 'alibaba_cloud');
   const [form, setForm] = useState(emptyForm);
   const [openStackForm, setOpenStackForm] = useState<OpenStackFormState>(() => createEmptyOpenStackForm());
   const [editing, setEditing] = useState<CloudWorkspaceView | null>(null);
@@ -68,16 +66,13 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const [refresh, setRefresh] = useState(0);
   const saving = useRef(false);
   const removing = useRef(false);
-  const alive = useRef(true);
+  const alive = useMountedRef();
   const accessKeyRef = useRef<HTMLInputElement>(null);
   const source = session.profile?.id ?? '';
-  const sourceRef = useRef(source);
-  sourceRef.current = source;
-  const workspaceRef = useRef(current?.workspace?.id);
-  workspaceRef.current = current?.workspace?.id;
+  const sourceRef = useLatestRef(source);
+  const workspaceRef = useLatestRef(current?.workspace?.id);
   const canBind = current?.isReady === true && current.profile?.isPlatformManager === true;
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     if (!isPageActive || !canBind) {
       setBucketTarget(null); setBackupTarget(null);
@@ -97,16 +92,14 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
         const items = await fetchCloudWorkspaces(apiBaseUrl, token);
         if (active) setWorkspaces(items.filter(item => item.accountUid && item.id !== 'legacy-unbound'));
       } catch (failure) {
-        if (!active) return;
-        if (isUnauthorizedAdminError(failure)) { session.logout(); router.replace('/admin/login'); }
-        else setError(failure instanceof Error ? failure.message : '绑定云账号加载失败。');
+        if (active) setError(getErrorMessage(failure, '绑定云账号加载失败。'));
       } finally { if (active) setIsLoading(false); }
     });
     return () => { active = false; };
   }, [apiBaseUrl, isPageActive, refresh, session.isReady, session.token, canBind]);
 
   function changeProvider(value: string) {
-    if (value !== 'alibaba_cloud' && value !== 'tencent_cloud' && value !== 'openstack') return;
+    if (value !== 'alibaba_cloud' && value !== 'openstack') return;
     setProvider(value); setBackupTarget(null); setBucketTarget(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setEditing(null); setShowForm(false); setDeleting(null); setActionError(null); setSuccess(null);
   }
   function edit(workspace: CloudWorkspaceView) {
@@ -136,15 +129,13 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setEditing(null); setShowForm(false); setRefresh(value => value + 1);
       setSuccess('账号已保存。');
     } catch (failure) {
-      if (!alive.current || sourceRef.current !== requestSource) return;
-      if (isUnauthorizedAdminError(failure)) { session.logout(); router.replace('/admin/login'); }
-      else setActionError(failure instanceof Error ? failure.message : '云账号保存失败。');
+      if (alive.current && sourceRef.current === requestSource) setActionError(getErrorMessage(failure, '云账号保存失败。'));
     } finally { saving.current = false; if (alive.current && sourceRef.current === requestSource) setIsSaving(false); }
   }
   async function select(workspace: CloudWorkspaceView) {
     if (!current || !canBind) return;
     setActionError(null); setSuccess(null);
-    try { await current.switchTo(workspace.id); } catch (failure) { if (alive.current) setActionError(failure instanceof Error ? failure.message : '云账号切换失败。'); }
+    try { await current.switchTo(workspace.id); } catch (failure) { if (alive.current) setActionError(getErrorMessage(failure, '云账号切换失败。')); }
   }
   async function remove() {
     const target = deleting;
@@ -162,9 +153,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
       setSuccess('账号已删除，历史数据已保留。');
       setRefresh(value => value + 1);
     } catch (failure) {
-      if (!alive.current || sourceRef.current !== requestSource) return;
-      if (isUnauthorizedAdminError(failure)) { session.logout(); router.replace('/admin/login'); }
-      else setActionError(failure instanceof Error ? failure.message : '云账号删除失败。');
+      if (alive.current && sourceRef.current === requestSource) setActionError(getErrorMessage(failure, '云账号删除失败。'));
     } finally {
       removing.current = false;
       if (alive.current && sourceRef.current === requestSource) { setIsDeleting(false); setDeleting(null); }
@@ -176,7 +165,7 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
   const backupSpace = workspaces.find(item => item.id === backupTarget && (item.provider === 'alibaba_cloud' || item.provider === 'openstack' || item.capabilities?.platformBackup === true));
   const isBusy = isSaving || isDeleting || current?.isSwitching === true;
 
-  const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="tencent_cloud">腾讯云</TabsTrigger><TabsTrigger disabled={isBusy} value="openstack">OpenStack</TabsTrigger></TabsList></Tabs>;
+  const providerTabs = <Tabs value={provider} onValueChange={changeProvider}><TabsList aria-label="云厂商" variant="line"><TabsTrigger disabled={isBusy} value="alibaba_cloud">阿里云</TabsTrigger><TabsTrigger disabled={isBusy} value="openstack">OpenStack</TabsTrigger></TabsList></Tabs>;
   const refreshAction = <Button aria-label="刷新账号" disabled={isLoading || isBusy} size="icon-sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true" /></Button>;
   const bindAction = canBind ? <Button id="range-bind-cloud-account" aria-label={'绑定' + cloudProviderLabel(provider) + '账号'} disabled={isBusy} onClick={() => { setEditing(null); setForm(emptyForm); setOpenStackForm(createEmptyOpenStackForm()); setShowForm(true); setActionError(null); setSuccess(null); }}><Plus aria-hidden="true" />绑定账号</Button> : null;
 
@@ -184,7 +173,6 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
     <AdminPageHeader title="基础配置" description="镜像按可访问区域同步。"
       action={bindAction} overview={{ metrics: [
         { label: '阿里云', tone: 'green', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'alibaba_cloud').length },
-        { label: '腾讯云', tone: 'blue', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'tencent_cloud').length },
         { label: 'OpenStack', tone: 'red', value: isLoading || error ? null : workspaces.filter(item => item.provider === 'openstack').length },
       ] }} />
     <AdminWorkbenchControls title="云账号清单" views={providerTabs} actions={refreshAction} />
@@ -263,13 +251,14 @@ export function SettingsScreen({ apiBaseUrl = 'http://localhost:3001' }: { apiBa
         ) : (
           (['accessKeyId', 'accessKeySecret'] as const).map(field => {
             const secret = field === 'accessKeySecret';
-            const label = provider === 'tencent_cloud' ? (secret ? 'SecretKey' : 'SecretId') : (secret ? 'AccessKey Secret' : 'AccessKey ID');
-            return <div className="grid gap-1.5" key={field}>
-              <Label htmlFor={`cloud-account-${field}`}>{label}</Label>
-              <Input ref={secret ? undefined : accessKeyRef} id={`cloud-account-${field}`} name={field}
-                autoComplete={secret ? 'new-password' : 'off'} disabled={isBusy} required type={secret ? 'password' : 'text'}
-                value={form[field]} onChange={event => { setForm({ ...form, [field]: event.target.value }); setActionError(null); }} />
-            </div>;
+            return (
+              <AdminTextField
+                key={field} id={`cloud-account-${field}`} name={field} label={secret ? 'AccessKey Secret' : 'AccessKey ID'}
+                inputRef={secret ? undefined : accessKeyRef} autoComplete={secret ? 'new-password' : 'off'}
+                disabled={isBusy} required type={secret ? 'password' : 'text'} value={form[field]}
+                onChange={(val) => { setForm({ ...form, [field]: val }); setActionError(null); }}
+              />
+            );
           })
         )}
         {actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}
@@ -293,13 +282,13 @@ function ImportBucketForm({ initial, returnFocusId, onClose, onSave }: { initial
     if (saving.current) return;
     saving.current = true; setPending(true); setError('');
     try { await onSave(name.trim()); onClose(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : '存储桶配置保存失败。'); }
+    catch (failure) { setError(getErrorMessage(failure, '存储桶配置保存失败。')); }
     finally { saving.current = false; setPending(false); }
   }
   return <AdminDialog open size="compact" title="镜像导入存储桶" closeLabel="关闭弹窗" returnFocusId={returnFocusId} pending={pending} onOpenChange={open => { if (!open && !saving.current) onClose(); }}
     footer={<><Button variant="outline" disabled={pending} onClick={onClose}>取消</Button><Button form="image-import-bucket-form" type="submit" disabled={pending}>保存</Button></>}>
     <form className="grid gap-2" id="image-import-bucket-form" onSubmit={submit}>
-      <Label htmlFor="image-import-bucket">OSS Bucket 名称</Label><Input id="image-import-bucket" value={name} disabled={pending} onChange={event => setName(event.target.value)} />
+      <AdminTextField id="image-import-bucket" label="OSS Bucket 名称" value={name} disabled={pending} onChange={setName} />
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
     </form>
   </AdminDialog>;

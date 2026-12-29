@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
 
 const resourceTypes: Record<string, string> = { ecs: 'ACS::ECS::Instance', disk: 'ACS::ECS::Disk', eip: 'ACS::EIP::EipAddress', nat_gateway: 'ACS::NAT::NatGateway' };
@@ -35,10 +35,14 @@ export async function readAliyunResourceConfigTimelines(context: SystemCloudAcco
     try {
       for (let page = 0; page < 100; page++) {
         await (dependencies.pause ?? (() => new Promise(resolve => setTimeout(resolve, 220))))();
-        const query = signAliyunRpcQuery({ Action: 'GetResourceConfigurationTimeline', Version: '2020-09-07', Format: 'JSON', RegionId: 'cn-shanghai',
-          AccessKeyId: context.accessKeyId, SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0',
-          Timestamp: now.toISOString().replace(/\.\d{3}Z$/, 'Z'), ResourceId: ledger.cloudResourceId, ResourceType: result.resourceType,
-          Region: ledger.regionId, StartTime: String(start), EndTime: String(end), MaxResults: '100', ...(token ? { NextToken: token } : {}) }, context.accessKeySecret);
+        const query = buildAliyunSignedRpcQuery({
+          action: 'GetResourceConfigurationTimeline', service: 'config', regionId: 'cn-shanghai',
+          accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, timestamp: now,
+          parameters: {
+            ResourceId: ledger.cloudResourceId, ResourceType: result.resourceType,
+            Region: ledger.regionId, StartTime: String(start), EndTime: String(end), MaxResults: '100', ...(token ? { NextToken: token } : {}),
+          },
+        });
         const response = await (dependencies.fetch ?? fetch)(`https://config.cn-shanghai.aliyuncs.com/?${query}`, { signal: AbortSignal.timeout(30000) });
         const body: unknown = await response.json();
         if (object(body)) { const id = safeId(body.RequestId); if (id) result.requestIds.push(id); }

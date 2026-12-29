@@ -34,6 +34,7 @@ import { PlatformThemeMenu } from './platform-theme-menu';
 import { PlatformBrand } from './platform-brand';
 import { useAdminSession } from './use-admin-session';
 import { fetchAuthenticatedAdminProfile } from '@/lib/admin-api';
+import { subscribeUnauthorized } from '@/lib/api-client';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { readInstanceSource } from '@/lib/instance-list-source';
 import { SESSION_REFRESH_BUFFER_MS } from '@/lib/admin-workspace-bootstrap';
@@ -65,7 +66,6 @@ const NAV_ICONS = {
   '/admin/instances': Server,
   '/admin/scenarios': Workflow,
   '/admin/ranges': Boxes,
-  '/admin/users': Users,
   '/admin/billing': Receipt,
   '/admin/billing/classes': Receipt,
   '/admin/teaching/billing': Receipt,
@@ -74,7 +74,7 @@ const NAV_ICONS = {
   '/admin/workbench/roles': ShieldCheck,
   '/admin/workbench/audit': FileText,
   '/admin/workbench/settings': Settings,
-  '/admin/mcp': Plug,
+  '/admin/workbench/mcp': Plug,
   '/admin/teaching/classes': Users,
   '/admin/teaching/learners': Users,
   '/admin/teaching/teachers': Users,
@@ -121,8 +121,6 @@ function loginHrefForPage(pathname: string) {
 
 function isNavigationItemActive(pathname: string, href: string) {
   if (pathname === '/admin/teaching/imports' || pathname.startsWith('/admin/teaching/imports/')) return href === '/admin/teaching/learners';
-  if (pathname === '/admin/settings/cloud') return href === '/admin/workbench/settings';
-  if (pathname === '/admin/workbench/mcp') return href === '/admin/mcp';
   if (href === '/admin/assessment' && ['/admin/assessment/records', '/admin/assessment/practice'].includes(pathname)) return false;
   if (href === '/admin' || href === '/admin/workbench') {
     return pathname === href;
@@ -213,7 +211,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
   const cloudWorkspace = useCloudWorkspace();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const isWorkspaceAdmin = cloudWorkspace?.profile?.isPlatformManager === true;
-  const isSettings = pathname === '/admin/workbench/settings' || pathname === '/admin/settings/cloud';
+  const isSettings = pathname === '/admin/workbench/settings';
   const oidcIssuer = resolveAdminOidcIssuer();
   const oidcClientId = resolveAdminOidcClientId();
   const isLoginRoute = pathname === '/admin/login';
@@ -406,6 +404,17 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
       setIsRenewingSession(false);
     }
   }
+
+  useEffect(() => {
+    if (isLoginRoute || isCallbackRoute) return;
+    return subscribeUnauthorized((failedToken) => {
+      if (loggingOutRef.current) return;
+      const stored = readAdminSession();
+      if (!stored?.token || (failedToken && stored.token !== failedToken)) return;
+      session.logout();
+      router.replace(loginHrefForPage(window.location.pathname ?? pathname));
+    });
+  }, [isCallbackRoute, isLoginRoute, pathname, router, session.logout]);
 
   useEffect(() => {
     if (

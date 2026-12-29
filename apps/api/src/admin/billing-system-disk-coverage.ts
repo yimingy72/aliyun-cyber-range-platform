@@ -1,4 +1,4 @@
-import type { AdminRepository, BillingLedgerResourceRecord, BillingLineItemRecord, RangeInstanceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingLineItemRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
 import { ledgerBillingDateMatches } from './billing-platform-scope';
 
 const namespace = (value: { cloudWorkspaceId?: string }) => value.cloudWorkspaceId ?? 'legacy-unbound';
@@ -46,8 +46,14 @@ function diskRelation(summary: unknown, diskId: string, depth = 0): { systemHost
   return { systemHosts, isDataDisk: Object.values(data).includes(diskId) || retired.isDataDisk };
 }
 
+export type SystemDiskBillingReader = {
+  listRangeInstances: () => Promise<RangeInstanceRecord[]>;
+  listProvisionJobs: () => Promise<ProvisionJobRecord[]>;
+  listProvisionJobStepLogs: (jobId: string) => Promise<ProvisionJobStepLogRecord[]>;
+};
+
 // A host bill proves its system-disk component was billed, not which historical disk it covered.
-export async function systemDiskBillingCoverage(repository: Pick<AdminRepository, 'listRangeInstances' | 'listProvisionJobs' | 'listProvisionJobStepLogs'>, disks: BillingLedgerResourceRecord[],
+export async function systemDiskBillingCoverage(repository: SystemDiskBillingReader, disks: BillingLedgerResourceRecord[],
   ledgers: BillingLedgerResourceRecord[], items: BillingLineItemRecord[]) {
   const components = items.filter(systemDiskComponent);
   const billedHostIds = new Set(components.map(item => item.matchedLedgerId));

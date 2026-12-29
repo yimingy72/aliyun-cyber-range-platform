@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import type { SessionUserProfile } from '../admin/admin-user-auth';
+import type { SessionUserProfile } from './admin-auth.types';
 
 const userScopes = [
   'templates:read', 'templates:write', 'templates:publish', 'templates:delete',
@@ -41,8 +41,6 @@ const rules: ScopeRule[] = [
   { method: 'GET', path: /^\/admin\/system-config$/, all: ['settings:read'] },
   { method: 'PATCH', path: /^\/admin\/system-config$/, all: ['settings:write'] },
   { method: 'GET', path: /^\/admin\/system-config\/instance-type-availability$/, any: ['settings:read', 'instances:read', 'instances:create', 'ranges:create', 'ranges:write'] },
-  { method: 'POST', path: /^\/admin\/tencent-cloud\/regions\/query$/, all: ['settings:read'] },
-  { method: 'GET', path: /^\/admin\/tencent-cloud\/contexts\/[^/]+\/images$/, all: ['settings:read', 'images:read'] },
   { method: 'POST', path: /^\/admin\/openstack\/(?:test-connection|test-registry|discover|contexts\/[^/]+\/test-connection)$/, all: ['settings:read'] },
   { method: 'GET', path: /^\/admin\/openstack\/flavors$/, any: ['settings:read', 'instances:read', 'instances:create', 'ranges:create', 'ranges:write'] },
   { method: 'GET', path: /^\/admin\/openstack\/contexts\/[^/]+\/(?:regions|availability-zones|external-networks|flavors|limits|images)$/, all: ['settings:read'] },
@@ -55,9 +53,6 @@ const rules: ScopeRule[] = [
   { method: 'POST', path: /^\/admin\/openstack\/containers\/single$/, all: ['instances:create'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/(?:start|stop|reset|snapshot|exec-token)$/, all: ['instances:control'] },
   { method: 'POST', path: /^\/admin\/openstack\/containers\/[^/]+\/destroy$/, all: ['instances:destroy'] },
-  { method: 'GET', path: /^\/admin\/users$/, all: ['users:read'] },
-  { method: 'POST', path: /^\/admin\/users(?:\/[^/]+\/reset-password)?$/, all: ['users:write'] },
-  { method: 'PATCH', path: /^\/admin\/users\/[^/]+\/(?:role|status)$/, all: ['users:write'] },
   { method: 'GET', path: /^\/admin\/billing\/(?:summary|users|user-groups|workspace-members|users\/[^/]+(?:\/items)?|platform\/(?:items|groups)|anomalies|export\/(?:platform\.csv|users\.csv|users\/[^/]+\.csv))$/, all: ['billing:read'] },
   { method: 'POST', path: /^\/admin\/billing\/sync$/, all: ['billing:sync'] },
   { method: 'GET', path: /^\/admin\/billing\/diagnostics\/monthly$/, all: ['billing:read'] },
@@ -79,10 +74,7 @@ const rules: ScopeRule[] = [
   { method: 'DELETE', path: /^\/admin\/platform-images\/[^/]+(?:\/cloud-image)?$/, all: ['images:write'] },
   { method: 'GET', path: /^\/admin\/image-catalog\/acr$/, all: ['images:read'] },
   { method: 'POST', path: /^\/admin\/image-catalog\/acr\/sync$/, all: ['images:read'] },
-  { method: 'GET', path: /^\/admin\/image-catalog\/(?:public|custom|mogong)$/, all: ['images:read'] },
-  { method: 'POST', path: /^\/admin\/image-catalog\/mogong\/\d+\/collect$/, all: ['images:write'] },
-  { method: 'GET', path: /^\/admin\/image-catalog\/mogong\/containers\/preview$/, all: ['images:read'] },
-  { method: 'POST', path: /^\/admin\/image-catalog\/mogong\/containers\/collect-all$/, all: ['images:write'] },
+  { method: 'GET', path: /^\/admin\/image-catalog\/(?:public|custom)$/, all: ['images:read'] },
   { method: 'POST', path: /^\/admin\/image-catalog\/(?:public|custom)\/sync$/, all: ['images:read'] },
   { method: 'DELETE', path: /^\/admin\/image-catalog\/custom\/[^/]+$/, all: ['images:write'] },
   { method: 'GET', path: /^\/admin\/image-imports(?:\/[^/]+(?:\/slo\/segments)?)?$/, any: metadataScopes('images') },
@@ -104,7 +96,6 @@ const rules: ScopeRule[] = [
   { method: 'POST', path: /^\/admin\/image-imports\/[^/]+\/(?:retry|slo\/segment-url)$/, all: ['images:write'] },
   { method: 'PUT', path: /^\/admin\/image-imports\/[^/]+\/upload-stream$/, all: ['images:write'] },
   { method: 'POST', path: /^\/admin\/image-exports(?:\/[^/]+\/cancel)?$/, all: ['images:write'] },
-  { method: 'GET', path: /^\/admin\/scenarios\/mogong-archive(?:\/\d+)?$/, all: ['templates:read'] },
   { method: 'GET', path: /^\/admin\/scenarios(?:\/[^/]+)?$/, any: metadataScopes('templates') },
   { method: 'POST', path: /^\/admin\/scenarios(?:\/[^/]+\/(?:clone|validate-and-save))?$/, all: ['templates:write'] },
   { method: 'PATCH', path: /^\/admin\/scenarios\/[^/]+$/, all: ['templates:write'] },

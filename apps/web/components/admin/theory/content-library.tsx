@@ -51,23 +51,15 @@ function listColumns(resource: Resource, mine: boolean, practical: boolean): Adm
     col('createdAt', '创建时间', '14%', 'tertiary', '9.5rem'),
     col('actions', '操作', '14%', 'primary', '9.5rem'),
   ];
-  return mine ? [
-    { id: 'title', label: '试卷名称', priority: 'primary', width: '28%', minWidth: '10rem' },
-    col('theory', '理论题', '11%', 'tertiary', '6.5rem'),
-    col('practical', '实操题', '11%', 'tertiary', '6.5rem'),
-    col('points', '总分', '9%', 'secondary', '5rem'),
-    col('status', '状态', '9%', 'secondary', '5rem'),
-    col('createdAt', '创建时间', '16%', 'tertiary', '9.5rem'),
-    col('actions', '操作', '16%', 'primary', '11rem'),
-  ] : [
-    { id: 'title', label: '试卷名称', priority: 'primary', width: '24%', minWidth: '10rem' },
-    col('theory', '理论题', '10%', 'tertiary', '6.5rem'),
-    col('practical', '实操题', '10%', 'tertiary', '6.5rem'),
-    col('points', '总分', '8%', 'secondary', '5rem'),
-    col('owner', '创建人', '11%', 'detail', '6.5rem'),
-    col('status', '状态', '8%', 'secondary', '5rem'),
-    col('createdAt', '创建时间', '14%', 'tertiary', '9.5rem'),
-    col('actions', '操作', '15%', 'primary', '11rem'),
+  return [
+    { id: 'title', label: '试卷名称', priority: 'primary', width: mine ? '28%' : '24%', minWidth: '10rem' },
+    col('theory', '理论题', mine ? '11%' : '10%', 'tertiary', '6.5rem'),
+    col('practical', '实操题', mine ? '11%' : '10%', 'tertiary', '6.5rem'),
+    col('points', '总分', mine ? '9%' : '8%', 'secondary', '5rem'),
+    ...(mine ? [] : [col('owner', '创建人', '11%', 'detail', '6.5rem')]),
+    col('status', '状态', mine ? '9%' : '8%', 'secondary', '5rem'),
+    col('createdAt', '创建时间', mine ? '16%' : '14%', 'tertiary', '9.5rem'),
+    col('actions', '操作', mine ? '16%' : '15%', 'primary', '11rem'),
   ];
 }
 
@@ -152,13 +144,17 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
   const mutation = useTheoryMutation();
   const [notice, setNotice] = useState<string | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
-  const paperToRemove = canManagePapers && remove && !background && !list.error
+  const canCreate = canRead && api.canOpen(`${path}/new`);
+  const canCreateTask = papers && api.canOpen(`${tasksPath}/new`);
+  const matchedRemove = remove && !background && !list.error
     ? list.data?.items.find(row => row.id === remove.id && row.version === remove.version && row.versionId === remove.versionId
       && row.allowedActions.edit === remove.allowedActions.edit && row.allowedActions.delete === remove.allowedActions.delete)
     : undefined;
+  const paperToRemove = papers && canManagePapers ? matchedRemove : undefined;
+  const questionToRemove = !papers && canCreate && matchedRemove?.allowedActions.edit && matchedRemove.allowedActions.delete ? matchedRemove : undefined;
   useEffect(() => {
-    if (papers && remove && !paperToRemove) setRemove(null);
-  }, [papers, remove, paperToRemove]);
+    if (remove && !(papers ? paperToRemove : questionToRemove)) setRemove(null);
+  }, [papers, remove, paperToRemove, questionToRemove]);
   const [naming, setNaming] = useState(false);
   const [creatingQuestion, setCreatingQuestion] = useState(false);
   const createFromLink = !background && !papers && current.get('create') === '1';
@@ -173,8 +169,7 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
     if (!closed) return;
     if (sameList) list.retry();
     const frame = requestAnimationFrame(() => {
-      const target = sameList && opener.current?.isConnected ? opener.current : searchBox.current;
-      target?.focus({ preventScroll: true });
+      (sameList && opener.current?.isConnected ? opener.current : searchBox.current)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [background, href, list.retry]);
@@ -192,15 +187,6 @@ function Library({ resource, listQuery, api }: LibraryProps & { api: ReturnType<
   const initialSearch = [keyword, filters.has('type') ? kindName(filters.get('type')!) : '', filters.get('knowledgeType'), filters.get('tag'),
     visibilityChoices.find(([value]) => value === filters.get('visibility'))?.[1]].filter(Boolean).join(' ');
   const itemUrl = (id: string) => `${path}/${encodeURIComponent(id)}?${new URLSearchParams({ returnTo: href })}`;
-  const canCreate = canRead && api.canOpen(`${path}/new`);
-  const canCreateTask = papers && api.canOpen(`${tasksPath}/new`);
-  const questionToRemove = !papers && canCreate && remove && !background && !list.error
-    ? list.data?.items.find(row => row.id === remove.id && row.version === remove.version && row.versionId === remove.versionId
-      && row.allowedActions.edit && row.allowedActions.delete)
-    : undefined;
-  useEffect(() => {
-    if (!papers && remove && !questionToRemove) setRemove(null);
-  }, [papers, remove, questionToRemove]);
   function copy(row: Row) {
     void mutation.run(() => api.request<{ id: string }>(`${contentApi}/${resource}/${encodeURIComponent(row.id)}/copy`, 'POST', { versionId: row.versionId }),
       saved => router.push(`${path}/${encodeURIComponent(saved.id)}?${new URLSearchParams({ returnTo: `${path}?view=mine-${resource}` })}`));

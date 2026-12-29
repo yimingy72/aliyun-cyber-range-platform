@@ -1,5 +1,6 @@
 import type { PowerPlan } from './instance-power-types';
-import type { AdminRepository, RangeInstanceRecord } from './admin.repository';
+import type { ProvisionJobRecord, RangeInstanceRecord } from './admin-record.types';
+import type { PrismaDb } from '../database/admin-transactions.service';
 
 export type ExpiryPlan = PowerPlan & {
   requestedExpiresAt: string;
@@ -14,10 +15,10 @@ export const EXPIRY_WARNINGS = [
 ];
 
 /** A recorded edit authorizes only the deadline fields, never adoption of another resource. */
-export async function verifiedExpiryEdit(repository: AdminRepository, instance: RangeInstanceRecord) {
+export async function verifiedExpiryEdit(prisma: PrismaDb, instance: RangeInstanceRecord) {
   const id = instance.resourceSummary?.expiryChangeJobId;
   if (!id) return null;
-  const job = await repository.getProvisionJobById(id), plan = job?.topologySnapshot?.expiryPlan;
+  const job = await prisma.provisionJob.findUnique({ where: { id } }) as unknown as ProvisionJobRecord | null, plan = job?.topologySnapshot?.expiryPlan;
   const source = instance.instanceMode === 'single' ? instance.singleInstanceConfig : instance.resourceSummary?.executionContext;
   if (!job || job.jobType !== 'change_expiry' || !plan || plan.version !== 1 || job.rangeInstanceId !== instance.id
     || plan.instanceId !== instance.id || job.cloudWorkspaceId !== instance.cloudWorkspaceId || plan.cloudWorkspaceId !== instance.cloudWorkspaceId
