@@ -4,21 +4,17 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, History, RefreshCw, Sparkles, XCircle } from 'lucide-react';
 import {
   cancelImageExport,
-  createAdminHeaders,
   createImageExport,
   downloadImageExportStream,
   fetchImageExport,
   fetchImageExports,
-  fetchImageImportSloSegments,
   fetchPlatformImageOpenStackProperties,
-  signImageImportSloSegmentUrl,
   updatePlatformImageOpenStackProperties,
 } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
 import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import type {
   ImageExportTask,
-  ImageImportUploadSession,
   OpenStackCompatibilityPreset,
   OpenStackGlanceHardwareProperties,
   PlatformImageAsset,

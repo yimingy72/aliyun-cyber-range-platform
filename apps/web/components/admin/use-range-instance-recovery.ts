@@ -20,6 +20,7 @@ type RecoveryScope = { apiBaseUrl: string; userId: string; workspaceId: string; 
 
 export function useRangeInstanceRecovery({
   apiBaseUrl,
+  workspaceId,
   rangeId,
   resourceKey,
   identityKey,
@@ -39,6 +40,7 @@ export function useRangeInstanceRecovery({
   setSuccessMessage,
 }: {
   apiBaseUrl: string;
+  workspaceId: string;
   rangeId: string;
   resourceKey: string;
   identityKey: string;
@@ -58,7 +60,7 @@ export function useRangeInstanceRecovery({
   setSuccessMessage: (msg: string | null) => void;
 }) {
   const sharedScreenCache = useAdminScreenCache();
-  const recoveryScope: RecoveryScope = { apiBaseUrl, userId, workspaceId: identityKey.split('\u0000')[4] ?? '', rangeId };
+  const recoveryScope: RecoveryScope = { apiBaseUrl, userId, workspaceId, rangeId };
   const recoveryContextRef = useRef({ scope: scopeKey });
   if (recoveryContextRef.current.scope !== scopeKey) recoveryContextRef.current = { scope: scopeKey };
 

@@ -946,12 +946,6 @@ html[data-platform-theme] {
     font-weight: 500;
   }
   & [data-slot='tabs-trigger']::after { display: none; }
-  & :is([data-slot='tabs-trigger'][data-state='active'], [data-cel-view-buttons] button[aria-pressed='true']) {
-    background: var(--theme-tab-active-bg);
-    color: var(--theme-tab-active-fg);
-    font-weight: var(--theme-tab-active-weight);
-    box-shadow: var(--theme-tab-active-shadow);
-  }
 
   /* Controls & buttons */
   & :is([data-slot='input'], [data-slot='select-trigger'], [data-slot='textarea']) {
@@ -1037,10 +1031,6 @@ html[data-platform-theme] {
     border-color: var(--theme-row-border);
     transition: background-color 120ms;
   }
-  & [data-slot='table-body'] > [data-slot='table-row']:not(:has(> td > .admin-list-empty)):is(:hover, :has([aria-expanded='true'])) {
-    --admin-row-surface: var(--theme-row-hover-bg);
-  }
-  & [data-slot='table-body'] > [data-slot='table-row'][data-state='selected'] { --admin-row-surface: var(--theme-row-selected-bg); }
   & [data-slot='admin-data-table-frame'] td[data-column-id] { box-shadow: none; }
   & [data-slot='admin-data-table-frame'][data-horizontal-overflow='true'] [data-slot='table-head']:is([data-column-id='actions'], [data-column-id='action']) {
     background: var(--theme-table-head-bg);

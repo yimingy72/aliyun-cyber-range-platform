@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { createAdminHeaders, isVncProxySessionEndpoint, readJson, resolveSameOriginProxyApiBaseUrl } from '@/lib/admin-api';
+import { readAdminSession } from '@/lib/admin-auth-storage';
 import type { ClassHostRights } from './class-host-access';
 import { useTheoryRead } from './theory/workspace';
 import { AdminNotice } from './shared/admin-notice';
@@ -15,18 +16,21 @@ export function WorkspaceRangeNodesDialog({ apiBaseUrl, token, workspaceId, acto
   platformPortMappings?: PlatformAccessEntry[];
   onClose: () => void;
 }) {
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   const request = useCallback(async <T,>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) => {
+    const activeToken = readAdminSession()?.token ?? tokenRef.current;
     const isProxySession = isVncProxySessionEndpoint(path);
     const effectiveBaseUrl = isProxySession ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
     return readJson<T>(await fetch(`${effectiveBaseUrl}${path}`, {
       method,
-      headers: createAdminHeaders(token, workspaceId),
+      headers: createAdminHeaders(activeToken, workspaceId),
       ...(isProxySession ? { credentials: 'include' as const } : {}),
       signal,
       cache: 'no-store',
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }));
-  }, [apiBaseUrl, workspaceId, token]);
+    }), activeToken);
+  }, [apiBaseUrl, workspaceId]);
   const endpoint = `/admin/ranges/${encodeURIComponent(rangeId)}`;
   const connect = Boolean(hostRights?.credentials || hostRights?.vnc);
   const directory = useTheoryRead<{ nodes: { id: string; label: string }[] }>(request, connect

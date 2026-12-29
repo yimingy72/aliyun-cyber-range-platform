@@ -201,7 +201,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   }
 
   const recovery = useRangeInstanceRecovery({
-    apiBaseUrl, rangeId, resourceKey, identityKey, scopeKey, detailScopeMatches: detailState.scope === identityKey,
+    apiBaseUrl, workspaceId: recoveryScope.workspaceId, rangeId, resourceKey, identityKey, scopeKey, detailScopeMatches: detailState.scope === identityKey,
     detail, isPageActive, isWorkspaceReadOnly: Boolean(workspace?.isReadOnly), userId: session.profile?.id ?? '',
     canReadDetail, canReadJobs, canPerformRecovery, readActiveToken, isCurrentScope, reloadDetailSnapshot, setErrorMessage, setSuccessMessage,
   });

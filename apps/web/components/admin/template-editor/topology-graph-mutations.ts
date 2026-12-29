@@ -1,4 +1,5 @@
 import { nextAvailableGraphId } from '@aliyun-cyber-range/scenario-runtime';
+import type { CloudProvider } from '@/lib/admin-types';
 import { resolvePreferredInstanceTypes } from '@/lib/instance-type-catalog';
 import type {
   EcsTemplateNode,
@@ -96,7 +97,7 @@ export function createDefaultEcsNode(
   privateIp: string,
   exposePublic: boolean,
   ordinal: number,
-  provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack' = 'alibaba_cloud',
+  provider: CloudProvider = 'alibaba_cloud',
 ): EcsTemplateNode {
   const preferredInstanceTypes = provider === 'alibaba_cloud' ? resolvePreferredInstanceTypes(2, 2) : [];
 

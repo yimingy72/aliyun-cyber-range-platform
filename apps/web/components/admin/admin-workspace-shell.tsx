@@ -410,7 +410,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
     return subscribeUnauthorized((failedToken) => {
       if (loggingOutRef.current) return;
       const stored = readAdminSession();
-      if (failedToken && stored?.token && stored.token !== failedToken) return;
+      if (!stored?.token || (failedToken && stored.token !== failedToken)) return;
       session.logout();
       router.replace(loginHrefForPage(window.location.pathname ?? pathname));
     });

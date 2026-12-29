@@ -173,7 +173,7 @@ export function PackedImageTasksDialog({ apiBaseUrl, token, open, onOpenChange, 
         <dl className="grid gap-x-6 gap-y-4 text-sm sm:grid-cols-2">
           <div><dt className="text-xs text-muted-foreground">来源实例</dt><dd className="mt-1 break-words">{selected.sourceName}</dd></div>
           <div><dt className="text-xs text-muted-foreground">来源节点</dt><dd className="mt-1 break-words">{selected.instanceMode === 'single' ? '单实例' : selected.sourceHostKey}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">云账号地域</dt><dd className="mt-1">{cloudProviderLabel(selected.cloudProvider as 'alibaba_cloud' | 'tencent_cloud' | 'openstack')} · {selected.regionId}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">云账号地域</dt><dd className="mt-1">{cloudProviderLabel(selected.cloudProvider)} · {selected.regionId}</dd></div>
           <div><dt className="text-xs text-muted-foreground">镜像 ID</dt><dd className="mt-1 break-all font-mono text-xs">{selected.imageId || '等待云端回执'}</dd></div>
           <div><dt className="text-xs text-muted-foreground">创建时间</dt><dd className="mt-1">{time(selected.createdAt)}</dd></div>
           <div><dt className="text-xs text-muted-foreground">最近核验</dt><dd className="mt-1">{time(selected.lastPolledAt)}</dd></div>

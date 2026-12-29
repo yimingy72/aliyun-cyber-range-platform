@@ -3,6 +3,7 @@ import {
   fetchImageImportSloSegments,
   signImageImportSloSegmentUrl,
 } from '@/lib/admin-api';
+import { readAdminSession } from '@/lib/admin-auth-storage';
 import type { ImageImportUploadSession } from '@/lib/admin-types';
 
 export type OpenStackUploadProgress = {
@@ -41,6 +42,7 @@ export async function uploadOpenStackImageFile(input: {
   onProgress: (progress: OpenStackUploadProgress) => void;
 }) {
   const { apiBaseUrl, token, workspaceId, session, file, onProgress } = input;
+  const activeToken = () => readAdminSession()?.token ?? token;
   const upload = session.upload;
 
   if (upload.strategy === 'swift_slo') {
@@ -48,7 +50,7 @@ export async function uploadOpenStackImageFile(input: {
     const totalSegments = upload.segmentCount ?? Math.max(1, Math.ceil(file.size / segmentSize));
     const uploadedPartSet = new Set<number>();
     try {
-      const existing = await fetchImageImportSloSegments(apiBaseUrl, token, session.job.id, workspaceId);
+      const existing = await fetchImageImportSloSegments(apiBaseUrl, activeToken(), session.job.id, workspaceId);
       for (const part of existing.uploadedParts) uploadedPartSet.add(part.partNumber);
     } catch { /* proceed with fresh upload */ }
 
@@ -63,7 +65,7 @@ export async function uploadOpenStackImageFile(input: {
         onProgress({ percent, label: `Swift 分段断点续传：跳过已上传分片 ${partNumber}/${totalSegments}（${percent}%）`, uploadedSegments: partNumber, totalSegments });
         continue;
       }
-      const signed = await signImageImportSloSegmentUrl(apiBaseUrl, token, session.job.id, partNumber, workspaceId);
+      const signed = await signImageImportSloSegmentUrl(apiBaseUrl, activeToken(), session.job.id, partNumber, workspaceId);
       await xhrPutBlob({
         url: signed.url, headers: signed.headers, body: file.slice(start, end),
         onProgress: (loaded) => {
@@ -79,7 +81,7 @@ export async function uploadOpenStackImageFile(input: {
   }
 
   const streamUrl = upload.url.startsWith('http') ? upload.url : `${apiBaseUrl}${upload.url}`;
-  const authHeaders = createAdminHeaders(token, workspaceId ?? null);
+  const authHeaders = createAdminHeaders(activeToken(), workspaceId ?? null);
   const streamHeaders: Record<string, string> = {
     Authorization: authHeaders.Authorization,
     ...(authHeaders['x-cloud-workspace-id'] ? { 'x-cloud-workspace-id': authHeaders['x-cloud-workspace-id'] } : {}),

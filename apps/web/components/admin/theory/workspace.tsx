@@ -67,7 +67,7 @@ export function useTheoryRequest(learner = false) {
           signal,
         });
         if (response.status === 204) return undefined as T;
-        return await readJson<T>(response);
+        return await readJson<T>(response, activeToken);
       } finally {
         const latestToken = readAdminSession()?.token ?? tokenRef.current ?? activeToken;
         if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, latestToken, directoryCachePrefix[learner ? 'learning' : 'teaching']);
@@ -81,7 +81,7 @@ export function useTheoryRequest(learner = false) {
     const response = await fetch(`${resolveAdminApiBaseUrl()}${path}`, {
       method, headers: createAdminHeaders(activeToken, workspaceId ?? null), cache: 'no-store', signal,
     });
-    if (!response.ok) await readJson<never>(response);
+    if (!response.ok) await readJson<never>(response, activeToken);
     const contents = await response.blob();
     signal?.throwIfAborted();
     const url = URL.createObjectURL(contents);

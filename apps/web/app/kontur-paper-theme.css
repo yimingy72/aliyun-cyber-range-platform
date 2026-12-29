@@ -52,10 +52,6 @@
   --theme-controls-margin: 10px 8px;
   --theme-controls-tabs-pad: 2px;
   --theme-tab-pad: 3px 10px;
-  --theme-tab-active-bg: var(--kontur-card);
-  --theme-tab-active-fg: var(--kontur-ink);
-  --theme-tab-active-weight: 650;
-  --theme-tab-active-shadow: inset 0 -2px 0 var(--area-solid, var(--kontur-green));
   --theme-control-font-size: 13px;
   --theme-button-height: var(--kontur-control-height);
   --theme-button-pad: 4px 12px;
@@ -70,8 +66,6 @@
   --theme-table-cell-height: 36px;
   --theme-table-cell-pad: 5px 10px;
   --theme-row-border: var(--kontur-line-soft);
-  --theme-row-hover-bg: var(--kontur-paper);
-  --theme-row-selected-bg: color-mix(in srgb, var(--area-surface, var(--kontur-green-tint)) 55%, var(--kontur-card));
   --theme-sticky-shadow: rgb(28 25 23 / 10%);
   --theme-badge-min-height: 20px;
   --theme-badge-pad: 2px 7px;
@@ -251,6 +245,12 @@ html[data-platform-theme='kontur-paper'] {
     color: var(--kontur-ink);
   }
   & [data-module='range'] .admin-workbench-surface:has([data-range-directory]) { border: 0; box-shadow: none; background: transparent; padding: 0; }
+  & :is([data-slot='tabs-trigger'][data-state='active'], [data-cel-view-buttons] button[aria-pressed='true']) {
+    background: var(--kontur-card);
+    color: var(--kontur-ink);
+    font-weight: 650;
+    box-shadow: inset 0 -2px 0 var(--area-solid, var(--kontur-green));
+  }
 
   & :is([data-slot='checkbox'], [data-slot='radio-group-item']) { border: 1px solid var(--kontur-line); border-radius: 0; background: var(--kontur-card); color: var(--kontur-ink); box-shadow: none; }
   & :is([data-slot='checkbox'], [data-slot='radio-group-item'])[data-state='checked'] {
@@ -267,6 +267,8 @@ html[data-platform-theme='kontur-paper'] {
   & .admin-table-scroll [data-slot='admin-data-table-frame'] { border: 0; }
   & [data-slot='table-head'] { box-shadow: inset 0 -1px 0 var(--kontur-line); }
   & [data-slot='table-body'] > [data-slot='table-row']:not(:last-child) { border-bottom: 1px solid var(--kontur-line-soft); }
+  & [data-slot='table-body'] > [data-slot='table-row']:not(:has(> td > .admin-list-empty)):is(:hover, :has([aria-expanded='true'])) { --admin-row-surface: var(--kontur-paper); }
+  & [data-slot='table-body'] > [data-slot='table-row'][data-state='selected'] { --admin-row-surface: color-mix(in srgb, var(--area-surface, var(--kontur-green-tint)) 55%, var(--kontur-card)); }
   & :is(td, th):not([data-align='left']):is([data-column-id$='At'], [data-column-id$='-at'], [data-column-id='created'], [data-column-id='expiry'], [data-column-id='duration'], [data-column-id='amount']) {
     font-variant-numeric: tabular-nums;
   }

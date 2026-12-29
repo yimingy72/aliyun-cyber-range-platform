@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { completeImageImport, createImageImport, retryImageImport } from '@/lib/admin-api';
+import { readAdminSession } from '@/lib/admin-auth-storage';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import type { CloudAccountContext, CloudProvider, ImageImportJob } from '@/lib/admin-types';
 import { uploadOpenStackImageFile } from '../openstack-image-dialogs';
@@ -68,7 +69,8 @@ export function useImageUpload({
   };
 
   async function handleSubmitImageImport() {
-    if (!token || !imageImportDraft || !canImportImages) { setImageImportErrorMessage(imageImportUnavailableMessage ?? '当前镜像导入不可用。'); return; }
+    const startToken = readAdminSession()?.token ?? token;
+    if (!startToken || !imageImportDraft || !canImportImages) { setImageImportErrorMessage(imageImportUnavailableMessage ?? '当前镜像导入不可用。'); return; }
     const { file } = imageImportDraft;
     const imageFormat = file ? inferImageFormat(file.name, provider) : null;
     const systemDiskSize = Number.parseInt(imageImportDraft.systemDiskSize, 10);
@@ -82,7 +84,7 @@ export function useImageUpload({
     try {
       beginAction(key); setImageImportErrorMessage(''); setImageImportSuccessMessage(''); setImageImportProgress(0);
       const g = imageImportDraft.glance;
-      const sessionPayload = await createImageImport(apiBaseUrl, token, {
+      const sessionPayload = await createImageImport(apiBaseUrl, startToken, {
         ...(activeCloudContext ? { cloudContextId: activeCloudContext.id } : {}),
         displayName: imageImportDraft.displayName.trim(),
         defaultHostName: imageImportDraft.defaultHostName.trim() || undefined,
@@ -110,15 +112,16 @@ export function useImageUpload({
       setImageImportJobs((cur) => [sessionPayload.job, ...cur.filter((j) => j.id !== sessionPayload.job.id)]);
       if (isOpenStack || sessionPayload.upload.strategy === 'swift_slo' || sessionPayload.upload.strategy === 'stream') {
         await uploadOpenStackImageFile({
-          apiBaseUrl, token, workspaceId, session: sessionPayload, file,
+          apiBaseUrl, token: readAdminSession()?.token ?? startToken, workspaceId, session: sessionPayload, file,
           onProgress: (next) => { setImageImportProgress(next.percent); setImageImportProgressLabel(next.label); },
         });
       } else {
         await uploadFileToOss({ url: sessionPayload.upload.url, headers: sessionPayload.upload.headers, file, onProgress: setImageImportProgress });
       }
+      const completeToken = readAdminSession()?.token ?? startToken;
       const completed = workspaceId
-        ? await completeImageImport(apiBaseUrl, token, sessionPayload.job.id, workspaceId)
-        : await completeImageImport(apiBaseUrl, token, sessionPayload.job.id);
+        ? await completeImageImport(apiBaseUrl, completeToken, sessionPayload.job.id, workspaceId)
+        : await completeImageImport(apiBaseUrl, completeToken, sessionPayload.job.id);
       if (workspaceId && readCloudWorkspaceSelection() !== workspaceId) return;
       setImageImportJobs((cur) => [completed, ...cur.filter((j) => j.id !== completed.id)]);
       if (completed.status === 'failed' && !completed.imageId) {
@@ -136,11 +139,12 @@ export function useImageUpload({
   }
 
   async function handleRetryImageImport(job: ImageImportJob) {
-    if (!token || !canImportImages) return;
+    const activeToken = readAdminSession()?.token ?? token;
+    if (!activeToken || !canImportImages) return;
     const key = `retry:image-import:${job.id}`;
     try {
       beginAction(key); setImageImportErrorMessage('');
-      const next = await retryImageImport(apiBaseUrl, token, job.id);
+      const next = await retryImageImport(apiBaseUrl, activeToken, job.id);
       setImageImportJobs((cur) => [next, ...cur.filter((i) => i.id !== next.id)]);
     } catch (error) { onActionError(error instanceof Error ? error.message : '镜像导入重试失败。'); }
     finally { endAction(key); }

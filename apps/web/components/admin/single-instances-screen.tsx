@@ -389,13 +389,14 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   }
 
   const requestManagedInstance = useCallback(async <T,>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) => {
-    if (!session.token) throw new Error('会话已失效，请重新登录。');
+    const activeToken = readAdminSession()?.token ?? session.token;
+    if (!activeToken) throw new Error('会话已失效，请重新登录。');
     const isProxy = isVncProxySessionEndpoint(path);
     const base = isProxy ? resolveSameOriginProxyApiBaseUrl(apiBaseUrl) : apiBaseUrl;
     return readJson<T>(await fetch(`${base}${path}`, {
       method, body: body === undefined ? undefined : JSON.stringify(body), signal, cache: 'no-store',
-      ...(isProxy ? { credentials: 'include' as const } : {}), headers: createAdminHeaders(session.token, permCtx.workspaceId ?? null),
-    }));
+      ...(isProxy ? { credentials: 'include' as const } : {}), headers: createAdminHeaders(activeToken, permCtx.workspaceId ?? null),
+    }), activeToken);
   }, [apiBaseUrl, permCtx.workspaceId, session.token]);
 
   const refreshManagedInstance = () => { const token = readAdminSession()?.token; if (token && isCurrentLaunch()) void refreshSingleInstanceRows(token, listMode, true, true).catch(() => undefined); };

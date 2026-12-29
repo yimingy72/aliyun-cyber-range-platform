@@ -30,9 +30,10 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
   useEffect(() => {
     const controller = new AbortController(); setError(''); setChallenge(null);
     async function preview() {
-      const headers = new Headers(createAdminHeaders(tokenRef.current, workspaceId)); headers.set('x-idempotency-key', key);
+      const activeToken = tokenRef.current;
+      const headers = new Headers(createAdminHeaders(activeToken, workspaceId)); headers.set('x-idempotency-key', key);
       try {
-        await readJson(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }));
+        await readJson(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }), activeToken);
         if (!controller.signal.aborted && mountedRef.current) setError('上次请求已有回执，请返回实例核对。');
       } catch (failure) {
         if (controller.signal.aborted || !mountedRef.current) return;
@@ -47,9 +48,10 @@ export function WorkspaceRangeReleaseDialog({ apiBaseUrl, token, workspaceId, ra
   async function confirm() {
     if (!challenge || flight.current) return;
     const controller = new AbortController(); flight.current = controller; setPending(true); setError('');
-    const headers = new Headers(createAdminHeaders(tokenRef.current, workspaceId)); headers.set('x-idempotency-key', key); headers.set('x-confirmation-id', challenge.confirmationId);
+    const activeToken = tokenRef.current;
+    const headers = new Headers(createAdminHeaders(activeToken, workspaceId)); headers.set('x-idempotency-key', key); headers.set('x-confirmation-id', challenge.confirmationId);
     try {
-      const reply = await readJson<{ jobId?: string; result?: { jobId?: string } }>(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }));
+      const reply = await readJson<{ jobId?: string; result?: { jobId?: string } }>(await fetch(url, { method: 'POST', headers, body: '{}', signal: controller.signal }), activeToken);
       const jobId = reply.jobId ?? reply.result?.jobId;
       if (!jobId) throw new Error('原请求结果待核对，请查看实例作业。');
       if (!controller.signal.aborted && mountedRef.current) onAccepted(jobId);

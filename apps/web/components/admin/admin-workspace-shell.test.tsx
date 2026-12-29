@@ -68,6 +68,7 @@ vi.mock('./use-admin-session', async importOriginal => {
 });
 
 import { ADMIN_SESSION_STORAGE_KEY, clearAdminSession, writeAdminSession } from '../../lib/admin-auth-storage';
+import { AdminApiError, notifyUnauthorized } from '../../lib/api-client';
 import { AdminWorkspaceShell } from './admin-workspace-shell';
 
 function createSession(overrides?: Partial<AdminSessionPayload>): AdminSessionPayload {
@@ -186,5 +187,31 @@ describe('AdminWorkspaceShell security & session invariants', () => {
     sessionOverrideState.value = { ...sessionOverrideState.value, profile: { ...staff, modules: ['workbench'] } };
     view.rerender(<AdminWorkspaceShell><Draft /></AdminWorkspaceShell>);
     expect(screen.getByLabelText('cached draft')).toHaveProperty('value', '');
+  });
+
+  it('logs out on matching global 401 token and ignores stale-token 401 notifications', async () => {
+    vi.stubGlobal('location', { origin: 'http://localhost:3000', assign: assignMock, search: '', hash: '' });
+    const currentToken = createJwt();
+    writeAdminSession(createSession({ token: currentToken }));
+    render(<AdminWorkspaceShell><div>workspace content</div></AdminWorkspaceShell>);
+    await screen.findByText('workspace content');
+
+    act(() => {
+      notifyUnauthorized('stale-token', new AdminApiError(401, 'expired'));
+    });
+    expect(window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY)).not.toBeNull();
+    expect(replaceMock).not.toHaveBeenCalled();
+
+    act(() => {
+      notifyUnauthorized(currentToken, new AdminApiError(401, 'expired'));
+    });
+    expect(window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY)).toBeNull();
+    expect(replaceMock).toHaveBeenCalledWith('/admin/login?returnTo=%2Fadmin%2Fscenarios');
+
+    const callsAfterLogout = replaceMock.mock.calls.length;
+    act(() => {
+      notifyUnauthorized(currentToken, new AdminApiError(401, 'expired'));
+    });
+    expect(replaceMock).toHaveBeenCalledTimes(callsAfterLogout);
   });
 });

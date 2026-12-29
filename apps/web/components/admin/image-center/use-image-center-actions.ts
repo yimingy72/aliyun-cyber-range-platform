@@ -91,6 +91,7 @@ export function useImageCenterActions({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmState, setConfirmState] = useState<ImageCenterConfirmState>(null);
   const [collectDraft, setCollectDraft] = useState<CollectImageDraft | null>(null);
+  const [collectSubmitting, setCollectSubmitting] = useState(false);
   const collectSubmittingRef = useRef(false);
 
   async function runAssetMutation(key: string, fn: () => Promise<void>, fallback: string) {
@@ -122,6 +123,7 @@ export function useImageCenterActions({
     if (!displayName) { setCollectDraft({ ...collectDraft, error: '请填写平台镜像名。' }); return; }
     const key = `collect:${snapshot.id}`;
     collectSubmittingRef.current = true;
+    setCollectSubmitting(true);
     try {
       setActionErrorMessage(''); beginAction(key);
       const received = collectDraft.asset ?? (await collectPlatformImage(apiBaseUrl, token, { snapshotId: snapshot.id, displayName }));
@@ -142,7 +144,10 @@ export function useImageCenterActions({
     } catch (error) {
       if (!mountedRef.current) return;
       setCollectDraft((cur) => cur ? { ...cur, error: (cur.asset ? '镜像已收录，标签尚未保存；可重试保存标签。' : '') + (error instanceof Error ? error.message : '镜像收录失败') } : cur);
-    } finally { collectSubmittingRef.current = false; if (mountedRef.current) endAction(key); }
+    } finally {
+      collectSubmittingRef.current = false;
+      if (mountedRef.current) { setCollectSubmitting(false); endAction(key); }
+    }
   }
 
   async function createPlatformImageTagForAsset(name: string) {
@@ -246,7 +251,7 @@ export function useImageCenterActions({
   return {
     tagManagerOpen, setTagManagerOpen, deletingTag, setDeletingTag, tagManagerError, setTagManagerError,
     renamingAsset, setRenamingAsset, renameDraft, setRenameDraft,
-    confirmState, setConfirmState, collectDraft, setCollectDraft, collectSubmitting: collectSubmittingRef.current,
+    confirmState, setConfirmState, collectDraft, setCollectDraft, collectSubmitting,
     handleSyncScope, handleCollectSnapshot, createPlatformImageTagForAsset, handleDeleteTag, savePlatformImageTags,
     handleRenamePlatformAsset, handleVisibility, handleRemovePlatformAsset, handleRemoveContainerAsset, handleDeleteCustomSnapshot,
   };
