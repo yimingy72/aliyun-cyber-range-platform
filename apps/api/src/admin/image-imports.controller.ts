@@ -4,7 +4,7 @@ import { BadRequestException, Body, Controller, Get, HttpCode, Param, Post, Put,
 
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CurrentAdminUser } from './current-admin-user.decorator';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
 import { CreateImageImportDto, SignImageImportSegmentDto } from './dto/image-import.dto';
 import { ImageImportsService } from './image-imports.service';

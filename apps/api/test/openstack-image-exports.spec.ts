@@ -6,7 +6,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import type { SessionUserProfile } from '../src/admin/admin-user-auth';
+import type { SessionUserProfile } from '../src/auth/admin-auth.types';
 import type { CloudAccountContextCredentials, CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { CloudWorkspacesService } from '../src/admin/cloud-workspaces.service';
 import { ImageExportsController } from '../src/admin/image-exports.controller';

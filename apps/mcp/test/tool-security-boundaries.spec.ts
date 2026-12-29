@@ -147,13 +147,13 @@ describe('tool contract trust boundaries', () => {
     const client = new PlatformApiClient({ baseUrl: 'https://fixture.invalid', token: 'fixture-only', fetch });
     const registry = createToolRegistry(client);
     const names = registry.listTools(ADMIN_SCOPES, role).map(tool => tool.name);
-    for (const name of ['admin_user_list', 'billing_summary_get', 'single_instance_network_destroy', 'cloud_config_update']) {
+    for (const name of ['cloud_workspace_list', 'billing_summary_get', 'single_instance_network_destroy', 'cloud_config_update']) {
       expect(names).not.toContain(name);
       await expect(registry.callTool(name, ADMIN_SCOPES, {}, role)).rejects.toThrow('Forbidden tool');
     }
     const sdk = await connect(client, ADMIN_SCOPES, role);
     expect((await sdk.listTools()).tools.map(tool => tool.name)).not.toContain('billing_summary_get');
-    expect(await sdk.callTool({ name: 'admin_user_create', arguments: { username: 'blocked', password: 'fixture-only', role: 'admin' } })).toMatchObject({ isError: true });
+    expect(await sdk.callTool({ name: 'cloud_config_update', arguments: { defaultRegion: 'cn-shanghai' } })).toMatchObject({ isError: true });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -239,8 +239,8 @@ describe('tool contract trust boundaries', () => {
   });
   it('does not reflect supplied credentials or unexpected nested credential fields in platform errors', async () => {
     const secret = 'SyntheticPrivatePassword1!';
-    const registry = createToolRegistry({ createAdminUser: async () => { throw new PlatformApiError(400, 'invalid', { code: 'REJECTED', message: `Cannot accept ${secret}`, requestId: 'safe-request', nested: { accessKeySecret: 'server-private', password: secret } }); } } as never);
-    const output = await registry.callTool('admin_user_create', ['users:write'], { username: 'fixture', password: secret, role: 'user' }, 'admin');
+    const registry = createToolRegistry({ saveCloudConfig: async () => { throw new PlatformApiError(400, 'invalid', { code: 'REJECTED', message: `Cannot accept ${secret}`, requestId: 'safe-request', nested: { accessKeySecret: 'server-private', password: secret } }); } } as never);
+    const output = await registry.callTool('cloud_config_update', ['settings:write'], { accessKeySecret: secret }, 'admin');
     expect(output).toMatchObject({ isError: true, structuredContent: { result: { error: { code: 'REJECTED', requestId: 'safe-request', message: 'Cannot accept [redacted]' } } } });
     for (const value of [secret, 'server-private']) expect(JSON.stringify(output)).not.toContain(value);
   });

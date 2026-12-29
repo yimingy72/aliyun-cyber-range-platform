@@ -3,10 +3,9 @@ import { isIP } from 'node:net';
 import { BadGatewayException, ConflictException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import type { RangeInstanceRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import { SystemConfigService } from './system-config.service';
-import { readTencentRangeNetworkDiagnostics } from './tencent-network-diagnostics';
 import { readOpenStackRangeNetworkDiagnostics } from './openstack-network-diagnostics';
 import { isRegionId, isZoneId } from './cloud-region-discovery';
 import { AliyunVpcReadPacingService } from './aliyun-vpc-read-pacing.service';
@@ -52,18 +51,6 @@ export class RangeNetworkDiagnosticsService {
     if (!user || (user.role !== 'admin' && instance.ownerUserId !== user.id)) throw new ForbiddenException('Range instance access denied');
     const summary = instance.resourceSummary;
     if (instance.instanceMode !== 'range' || !summary || summary.mode !== 'opentofu') throw new ConflictException('Network diagnostics require a provisioned OpenTofu range');
-    if (instance.cloudProvider === 'tencent_cloud') {
-      const frozen = summary.executionContext;
-      if (!this.systemConfigService || !frozen || frozen.provider !== 'tencent_cloud') fail('context', 'missing frozen Tencent execution context');
-      const hostIds = mapIds(summary.hostIds, 'scope', true);
-      const ledgers = await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id, cloudProvider: 'tencent_cloud', cloudResourceType: 'ecs', releasedAt: null } });
-      exactIds(ledgers, 'cloudResourceId', hostIds, 'ledger');
-      if (ledgers.some(row => row.ownerUserId !== instance.ownerUserId || row.rangeInstanceId !== instance.id
-        || row.cloudAccountUid !== frozen.cloudAccountUid || row.regionId !== frozen.regionId)) fail('ledger', 'inconsistent frozen owner/account/region');
-      const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: frozen.cloudAccountContextId });
-      try { return await readTencentRangeNetworkDiagnostics(instance, account); }
-      catch (error) { if (error instanceof BadGatewayException) throw error; fail('Tencent read', 'cloud request unavailable or invalid'); }
-    }
     if (instance.cloudProvider === 'openstack') {
       const frozen = summary.executionContext;
       if (!this.systemConfigService || !frozen || frozen.provider !== 'openstack') fail('context', 'missing frozen OpenStack execution context');
@@ -185,7 +172,14 @@ export class RangeNetworkDiagnosticsService {
 
   private async rpc(context: Context, service: 'ecs' | 'vpc' | 'sts', action: string, parameters: Record<string,string>): Promise<Row> {
     if(service==='vpc'&&this.vpcPacing)await this.vpcPacing.wait(context.accountUid,action);
-    const query = signAliyunRpcQuery({ Action: action, AccessKeyId: context.accessKeyId, Format: 'JSON', ...(service !== 'sts' ? { RegionId: context.regionId } : {}), Version: service === 'ecs' ? '2014-05-26' : service === 'vpc' ? '2016-04-28' : '2015-04-01', SignatureMethod: 'HMAC-SHA1', SignatureNonce: randomUUID(), SignatureVersion: '1.0', Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), ...parameters }, context.accessKeySecret);
+    const query = buildAliyunSignedRpcQuery({
+      action,
+      service,
+      accessKeyId: context.accessKeyId,
+      accessKeySecret: context.accessKeySecret,
+      regionId: service !== 'sts' ? context.regionId : undefined,
+      parameters,
+    });
     const endpoint = service === 'sts' ? 'sts.aliyuncs.com' : `${service}.${context.regionId}.aliyuncs.com`;
     let payload: Row;
     try { const response = await fetch(`https://${endpoint}/?${query}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }); if (!response.ok) fail(action, 'cloud request rejected'); payload = object(await response.json(), action); } catch { fail(action, 'cloud request unavailable or invalid'); }

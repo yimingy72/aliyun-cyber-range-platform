@@ -309,23 +309,23 @@ describe('tool registry', () => {
     expect(sync).toHaveBeenCalledTimes(2);
   });
 
-  it('derives Tencent creation metadata from the verified fixed workspace for an ordinary template author', async () => {
+  it('derives OpenStack creation metadata from the verified fixed workspace for an ordinary template author', async () => {
     const client = createClientStub();
-    (client.getCurrentCloudWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'tencent-workspace', provider: 'tencent_cloud', accountUid: null, isReadOnly: false,
-      activeCloudAccountContextId: null, contexts: [], capabilities: { provisioning: true, rangeProvisioning: false, imageImport: true, billingSync: false } });
+    (client.getCurrentCloudWorkspace as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'os-workspace', provider: 'openstack', accountUid: null, isReadOnly: false,
+      activeCloudAccountContextId: null, contexts: [], capabilities: { provisioning: true, rangeProvisioning: true, imageImport: true, billingSync: true } });
     const registry = createToolRegistry(client);
     const graph = structuredClone(authoringGraph);
     const host = graph.nodes.find(node => node.kind === 'ecs')!;
     if (host.kind === 'ecs') { host.cpu = 2; host.memory = 2; }
-    await registry.callTool('range_template_create', ['templates:write'], { name: '腾讯靶场', topologyGraph: graph }, 'user');
+    await registry.callTool('range_template_create', ['templates:write'], { name: 'OpenStack靶场', topologyGraph: graph }, 'user');
     const payload = (client.createRangeTemplate as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(JSON.stringify(payload.scenarioTemplateSpec.runtimePreferences.instanceTypePolicies)).not.toContain('ecs.');
     expect(client.getCurrentCloudWorkspace).toHaveBeenCalledOnce();
     expect(client.fetchCloudConfig).not.toHaveBeenCalled();
     expect(client.createRangeTemplate).toHaveBeenCalledWith(expect.objectContaining({
-      scenarioTemplateSpec: expect.objectContaining({ metadata: expect.objectContaining({ cloudProvider: 'tencent_cloud' }) }),
-      compiledProvisionSpec: expect.objectContaining({ identity: expect.objectContaining({ cloudProvider: 'tencent_cloud' }) }),
-      compiledSpec: expect.objectContaining({ resources: expect.arrayContaining([expect.objectContaining({ provider: 'tencent_cloud' })]) }),
+      scenarioTemplateSpec: expect.objectContaining({ metadata: expect.objectContaining({ cloudProvider: 'openstack' }) }),
+      compiledProvisionSpec: expect.objectContaining({ identity: expect.objectContaining({ cloudProvider: 'openstack' }) }),
+      compiledSpec: expect.objectContaining({ resources: expect.arrayContaining([expect.objectContaining({ provider: 'openstack' })]) }),
     }), expect.anything());
   });
 
@@ -411,14 +411,14 @@ describe('tool registry', () => {
     expect(client.saveRangeInstanceDraft).toHaveBeenCalled();
   });
 
-  it('preserves Tencent metadata when compiling an existing instance draft', async () => {
+  it('preserves OpenStack metadata when compiling an existing instance draft', async () => {
     const client = createClientStub();
-    (client.getRangeInstance as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'tencent-range', name: 'Tencent range', cloudProvider: 'tencent_cloud', draftRevision: 1,
-      draftScenarioTemplateSpec: { metadata: { cloudProvider: 'tencent_cloud' } } });
-    await createToolRegistry(client).callTool('range_instance_topology_save', ['ranges:write'], { rangeInstanceId: 'tencent-range', expectedDraftRevision: 1, topologyGraph: authoringGraph });
-    expect(client.saveRangeInstanceDraft).toHaveBeenCalledWith('tencent-range', expect.objectContaining({
-      draftScenarioTemplateSpec: expect.objectContaining({ metadata: expect.objectContaining({ cloudProvider: 'tencent_cloud' }) }),
-      draftCompiledProvisionSpec: expect.objectContaining({ identity: expect.objectContaining({ cloudProvider: 'tencent_cloud' }) }),
+    (client.getRangeInstance as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'os-range', name: 'OpenStack range', cloudProvider: 'openstack', draftRevision: 1,
+      draftScenarioTemplateSpec: { metadata: { cloudProvider: 'openstack' } } });
+    await createToolRegistry(client).callTool('range_instance_topology_save', ['ranges:write'], { rangeInstanceId: 'os-range', expectedDraftRevision: 1, topologyGraph: authoringGraph });
+    expect(client.saveRangeInstanceDraft).toHaveBeenCalledWith('os-range', expect.objectContaining({
+      draftScenarioTemplateSpec: expect.objectContaining({ metadata: expect.objectContaining({ cloudProvider: 'openstack' }) }),
+      draftCompiledProvisionSpec: expect.objectContaining({ identity: expect.objectContaining({ cloudProvider: 'openstack' }) }),
     }));
   });
 
@@ -700,16 +700,6 @@ describe('tool registry', () => {
     });
   });
 
-  it('restricts container collection to admins and forwards the confirmed digest and idempotency key', async () => {
-    const client = createClientStub();
-    const registry = createToolRegistry(client);
-    const digest = 'a'.repeat(64);
-    await expect(registry.callTool('mogong_container_collect_preview', ['images:read'], {}, 'admin')).resolves.toMatchObject({ structuredContent: { result: { digest, toCollect: 1 } } });
-    await expect(registry.callTool('mogong_container_collect_all', ['images:write'], { catalogDigest: digest, confirmationId: 'confirm', idempotencyKey: 'once' }, 'admin')).resolves.toMatchObject({ structuredContent: { result: { added: 1 } } });
-    expect(client.collectMogongContainers).toHaveBeenCalledWith(digest, { confirmationId: 'confirm', idempotencyKey: 'once' });
-    await expect(registry.callTool('mogong_container_collect_all', ['images:write'], { catalogDigest: digest }, 'user')).rejects.toThrow('Forbidden tool');
-  });
-
   it('rejects caller-supplied derived fields during a template update', async () => {
     const registry = createToolRegistry(createClientStub());
 
@@ -822,24 +812,6 @@ describe('tool registry', () => {
     expect(client.saveCloudConfig).toHaveBeenCalledWith(
       { defaultRegion: 'cn-shanghai' },
       { idempotencyKey: 'config-update-1', confirmationId: 'confirm-1' },
-    );
-  });
-
-  it('keeps admin-user operation metadata out of the user payload', async () => {
-    const client = createClientStub();
-    const registry = createToolRegistry(client);
-
-    await registry.callTool('admin_user_create', ['users:write'], {
-      username: 'mcp-test-user',
-      password: 'TestPassword123!',
-      role: 'user',
-      idempotencyKey: 'user-create-1',
-      confirmationId: 'confirm-1',
-    }, 'admin');
-
-    expect(client.createAdminUser).toHaveBeenCalledWith(
-      { username: 'mcp-test-user', password: 'TestPassword123!', role: 'user' },
-      { idempotencyKey: 'user-create-1', confirmationId: 'confirm-1' },
     );
   });
 

@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { PermissionKey } from '../authorization/permission-catalog';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import type { AdminRepository, HistoryJobTimeline, RangeInstanceMode } from './admin.repository';
 
 type InstanceOwnerActor = Pick<SessionUserProfile, 'role' | 'rbacMode' | 'isPlatformManager'>;

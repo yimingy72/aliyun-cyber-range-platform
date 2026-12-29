@@ -60,13 +60,13 @@ databaseDescribe('Prisma cloud workspace isolation', () => {
         ]),
       );
       expect(await repository.listCreatorUsernames(['workspace-fixture-root', 'workspace-fixture-user-a', 'workspace-fixture-user-b'])).toHaveLength(2);
-      expect(await repository.getPlatformUserByUsername('alice')).toMatchObject({ id: 'workspace-fixture-user-a', loginUsername: 'alice-a' });
+      expect(await prisma.platformUser.findFirst({ where: { username: 'alice' } })).toMatchObject({ id: 'workspace-fixture-user-a', loginUsername: 'alice-a' });
       expect(await repository.getPlatformUserById('workspace-fixture-user-b')).toBeNull();
       expect(await repository.getPlatformUserById('workspace-fixture-root')).toMatchObject({ isPlatformManager: true, cloudWorkspaceId: null });
       await expect(repository.updatePlatformUser('workspace-fixture-user-b', { passwordHash: 'wrong-workspace' })).rejects.toThrow();
       expect(await prisma.platformUser.updateMany({ where: { id: 'workspace-fixture-user-b' }, data: { status: 'disabled' } })).toEqual({ count: 0 });
     });
-    expect(await runInCloudWorkspace(b, () => repository.getPlatformUserByUsername('alice'))).toMatchObject({ passwordHash: 'fixture-only', status: 'active' });
+    expect(await runInCloudWorkspace(b, () => prisma.platformUser.findFirst({ where: { username: 'alice' } }))).toMatchObject({ passwordHash: 'fixture-only', status: 'active' });
   });
 
   it('isolates same-name templates, draft versions, nested reads, ID updates and deletes', async () => {

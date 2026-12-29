@@ -4,7 +4,7 @@ import { BillingDecimal, parseBillingAmount } from '../admin/billing-amount';
 import { billingExpenseScope } from '../admin/billing-expense-scope';
 import { billingInstanceIdentityTagsAgree, parseAliyunBillingTags } from '../admin/billing-tagging';
 import type { BillingLedgerResourceRecord } from '../admin/admin.repository';
-import { billRegionConflict, billRegionId, classifyPlatformBillLine, classifyTencentBillLine, isAlibabaBillingPayload, isTencentBillingPayload, ledgerBillingDateMatches, tencentBillRegionId } from '../admin/billing-platform-scope';
+import { billRegionConflict, billRegionId, classifyPlatformBillLine, isAlibabaBillingPayload, ledgerBillingDateMatches } from '../admin/billing-platform-scope';
 import { currentBillingSyncBatchId, readPlatformBillingStartedAt } from '../admin/billing-current-scope';
 import {
   isOpenStackEstimatePayload,
@@ -83,7 +83,7 @@ export function environments(scope: TeachingBillingScope, q: TeachingBillingQuer
 }
 
 async function environmentLedgers(tx: Tx, workspaceId: string, ids: string[]) {
-  // Do not select credentials from the frozen instance configuration. Tencent requires its independent creation inventory.
+  // Do not select credentials from the frozen instance configuration.
   return tx.$queryRaw<Ledger[]>(Prisma.sql`SELECT l.*, i.id AS "instanceId",
     greatest(l."billingStartAt", j."createdAt") AS "currentBirth",
     coalesce(l."cloudProvider" = i."cloudProvider" AND l."cloudProvider" = w.provider AND l."cloudAccountUid" = w."accountUid"
@@ -93,14 +93,7 @@ async function environmentLedgers(tx: Tx, workspaceId: string, ids: string[]) {
       AND l."singleInstanceBatchId" IS NOT DISTINCT FROM i."singleInstanceBatchId" AND l."regionId" <> ''
       AND cfg->>'cloudAccountUid' = l."cloudAccountUid" AND cfg->>'regionId' = l."regionId"
       AND coalesce(cfg->>'cloudAccountContextId','') <> '' AND (cfg->>'provider' IS NULL OR cfg->>'provider' = l."cloudProvider"::text)
-      AND (i."instanceMode" <> 'single' OR j."jobType" <> 'create' OR coalesce(cfg->>'nativeCreateJobId',cfg->>'opentofuCreateJobId',j.id) = j.id)
-      AND (l."cloudProvider" <> 'tencent_cloud' OR EXISTS ( SELECT 1 FROM "ProvisionJobStepLog" log
-        CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(log.message,'jsonb') THEN log.message::jsonb ELSE '{}'::jsonb END AS inv) inventory
-        WHERE log."jobId"=j.id AND log."cloudWorkspaceId"=w.id AND log.status='succeeded' AND log."stepName"='platform_billing_creation_inventory'
-          AND log."createdAt"<=l."createdAt" AND inv @> jsonb_build_object('version',1,'cloudProvider','tencent_cloud','cloudWorkspaceId',w.id,
-           'rangeInstanceId',i.id,'sourceJobId',j.id,'ownerUserId',i."ownerUserId",'executionContext',jsonb_build_object('provider','tencent_cloud',
-           'cloudAccountContextId',cfg->>'cloudAccountContextId','cloudAccountUid',l."cloudAccountUid",'regionId',l."regionId",'zoneId',cfg->>'zoneId'),
-           'resources',jsonb_build_array(jsonb_build_object('cloudResourceId',l."cloudResourceId",'cloudResourceType',l."cloudResourceType"))) )),false) AS "sourceValid"
+      AND (i."instanceMode" <> 'single' OR j."jobType" <> 'create' OR coalesce(cfg->>'nativeCreateJobId',cfg->>'opentofuCreateJobId',j.id) = j.id), false) AS "sourceValid"
     FROM "RangeInstance" i JOIN "BillingLedgerResource" l ON l."rangeInstanceId"=i.id AND l."cloudWorkspaceId"=i."cloudWorkspaceId"
     JOIN "CloudWorkspace" w ON w.id=i."cloudWorkspaceId" LEFT JOIN "ProvisionJob" j ON j.id=l."sourceProvisionJobId"
     CROSS JOIN LATERAL (SELECT coalesce(nullif(i."singleInstanceConfig",'null'::jsonb),i."resourceSummary"->'executionContext') AS cfg) binding
@@ -124,17 +117,6 @@ function feeMatches(f: Fee, l: Ledger) {
       && Number.isInteger(raw.pricingVersion)
       && raw.pricingVersion > 0
       && ledgerBillingDateMatches(l, day, false);
-  }
-  if (f.cloudProvider === 'tencent_cloud') {
-    const source = classifyTencentBillLine(raw), index = raw.__platformBillingComponentIndex;
-    const component = typeof index === 'number' && Number.isSafeInteger(index) && Array.isArray(raw.ComponentSet) ? raw.ComponentSet[index] : null;
-    return isTencentBillingPayload(raw) && raw.OwnerUin === l.cloudAccountUid && raw.PayerUin === l.cloudAccountUid
-      && raw.ResourceId === l.cloudResourceId && tencentBillRegionId(raw) === l.regionId && raw.BillDay === `${day} 00:00:00`
-      && raw.BillMonth === `${f.billCycle}-01 00:00:00` && source.kind === 'direct' && source.cloudResourceType === l.cloudResourceType
-      && component && typeof component === 'object' && !Array.isArray(component) && typeof component.RealCost === 'string'
-      && /^-?\d+(?:\.\d+)?$/.test(component.RealCost) && f.pretaxAmount.equals(component.RealCost) && f.currency === 'CNY'
-      && raw.BusinessCode === f.productCode && (!raw.Currency || raw.Currency === 'CNY') && (!component.Currency || component.Currency === 'CNY')
-      && ledgerBillingDateMatches(l, day, raw.__platformPostReleaseCharge === true);
   }
   const classified = classifyPlatformBillLine(raw);
   if (raw.PretaxAmount != null) {
@@ -221,7 +203,7 @@ async function readBatch(tx: Tx, workspaceId: string, environments: Environment[
           if (f.cloudProvider === 'openstack') continue;
           const raw = f.rawPayload;
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-          const region = f.cloudProvider === 'tencent_cloud' ? tencentBillRegionId(raw) : billRegionId(raw);
+          const region = billRegionId(raw);
           if (!region || (f.cloudProvider === 'alibaba_cloud' && billRegionConflict(raw))) continue;
           for (const l of physicalCandidates.get(physicalKey(f)) ?? []) if (l.regionId === region) ambiguous.add(l.id);
           continue;

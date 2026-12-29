@@ -1,11 +1,9 @@
-import { deflateRawSync } from 'node:zlib';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { configureApp } from '../src/bootstrap/configure-app';
 import { resolveAllowedCorsOrigins, resolveNestCorsOrigin } from '../src/config/platform-public-url';
-import { parseTabular, zipStored } from '../src/identity/spreadsheet';
 import { TeachingClassService } from '../src/teaching/teaching-class.service';
 import { OpenStackClient, OpenStackRequestError } from '../src/admin/openstack-client';
 import { OpenStackSwiftClient } from '../src/admin/openstack-swift-client';
@@ -13,7 +11,6 @@ import { ProvisioningWorkerService } from '../src/provisioning/provisioning-work
 import { desiredResources } from '../src/provisioning/range-update-plan-safety';
 import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
 import { RangeInstancesService } from '../src/admin/range-instances.service';
-import { WorkspaceMigrationService } from '../src/migration/workspace-migration.service';
 import { UpdatePlatformImageDto } from '../src/admin/dto/platform-image.dto';
 import { resolveOpenStackHardwareProperties } from '../src/admin/openstack-image-helpers';
 import { ImageCatalogService } from '../src/admin/image-catalog.service';
@@ -24,19 +21,6 @@ import {
 import { buildOpenStackUserData } from '../src/provisioning/openstack-user-data';
 import { ContainerRegistryClient } from '../src/container-runtime/container-registry-client';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
-
-function buildRawZipEntry(name: string, payload: Buffer, method: 0 | 8, declaredUncompressedSize?: number): Buffer {
-  const fileName = Buffer.from(name, 'utf8');
-  const compressed = method === 8 ? deflateRawSync(payload) : payload;
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(method, 8);
-  local.writeUInt32LE(compressed.length, 18);
-  local.writeUInt32LE(declaredUncompressedSize ?? payload.length, 22);
-  local.writeUInt16LE(fileName.length, 26);
-  local.writeUInt16LE(0, 28);
-  return Buffer.concat([local, fileName, compressed]);
-}
 
 function makeOpenStackAuthResponse(services: Array<{ type: string; url: string }>) {
   return new Response(
@@ -121,62 +105,6 @@ describe('Deep-Audit Security, Cloud Pagination, Patrol, Migration & Escaping Fi
           PLATFORM_PUBLIC_URL: 'https://range.school.edu.cn',
         }),
       ).toEqual(['https://range.school.edu.cn']);
-    });
-  });
-
-  // =========================================================================
-  // Bug 8: ZIP-bomb OOM DoS in apps/api/src/identity/spreadsheet.ts
-  // =========================================================================
-  describe('Bug 8: Identity spreadsheet ZIP-bomb hardening', () => {
-    it('rejects deflated ZIP-bombs exceeding 8 MiB per entry without OOM', () => {
-      // 9 MiB of zeros compresses down to ~9 KiB via deflate-raw.
-      const nineMiB = Buffer.alloc(9 * 1024 * 1024, 0x41);
-      const bomb = buildRawZipEntry('xl/worksheets/sheet1.xml', nineMiB, 8, 128);
-      expect(() => parseTabular('bomb.xlsx', bomb)).toThrow(BadRequestException);
-    });
-
-    it('rejects archives with more than 128 ZIP entries', () => {
-      const entries: Buffer[] = [];
-      for (let i = 0; i < 129; i += 1) {
-        entries.push(buildRawZipEntry(`entry-${i}.xml`, Buffer.from('x'), 0));
-      }
-      expect(() => parseTabular('many.xlsx', Buffer.concat(entries))).toThrow(BadRequestException);
-    });
-
-    it('rejects truncated/corrupt compressed sizes', () => {
-      const bad = Buffer.alloc(35);
-      bad.writeUInt32LE(0x04034b50, 0);
-      bad.writeUInt16LE(0, 8);
-      bad.writeUInt32LE(99999, 18); // exceeds buffer length
-      bad.writeUInt16LE(4, 26);
-      bad.write('a.xml', 30);
-      expect(() => parseTabular('corrupt.xlsx', bad)).toThrow(BadRequestException);
-    });
-
-    it('skips non-allowlisted bomb entries without inflating them while reading valid sheet1.xml', () => {
-      const decoyBomb = buildRawZipEntry('xl/media/huge-decoy.bin', Buffer.alloc(10 * 1024 * 1024, 0x42), 8);
-      const sheetXml =
-        '<worksheet><sheetData>' +
-        '<row><c><t>username</t></c><c><t>displayName</t></c><c><t>studentNo</t></c><c><t>className</t></c></row>' +
-        '<row><c><t>alice</t></c><c><t>Alice</t></c><c><t>202601</t></c><c><t>Class A</t></c></row>' +
-        '</sheetData></worksheet>';
-      const validSheet = buildRawZipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml, 'utf8'), 8);
-      const parsed = parseTabular('mixed.xlsx', Buffer.concat([decoyBomb, validSheet]));
-      expect(parsed.error).toBeUndefined();
-      expect(parsed.rows).toHaveLength(1);
-      expect(parsed.rows[0].username).toBe('alice');
-    });
-
-    it('keeps valid stored zipStored() workbooks working', () => {
-      const sheetXml =
-        '<worksheet><sheetData>' +
-        '<row><c><t>username</t></c><c><t>displayName</t></c><c><t>studentNo</t></c><c><t>className</t></c></row>' +
-        '<row><c><t>bob</t></c><c><t>Bob</t></c><c><t>202602</t></c><c><t>Class B</t></c></row>' +
-        '</sheetData></worksheet>';
-      const bytes = zipStored({ 'xl/worksheets/sheet1.xml': sheetXml });
-      const parsed = parseTabular('valid.xlsx', bytes);
-      expect(parsed.error).toBeUndefined();
-      expect(parsed.rows[0].username).toBe('bob');
     });
   });
 
@@ -751,49 +679,6 @@ describe('Deep-Audit Security, Cloud Pagination, Patrol, Migration & Escaping Fi
             ),
         ),
       ).rejects.toThrow(ConflictException);
-    });
-
-    it('allows zone-less OpenStack target workspace in WorkspaceMigrationService.validateWorkspaces()', async () => {
-      const workspacesById: Record<string, unknown> = {
-        'ws-src': { id: 'ws-src', provider: 'alicloud', accountUid: 'ali-1', status: 'active' },
-        'ws-dst': {
-          id: 'ws-dst',
-          provider: 'openstack',
-          accountUid: 'os:proj-1',
-          status: 'active',
-          activeCloudAccountContextId: 'ctx-os',
-        },
-      };
-      const prisma = {
-        cloudWorkspace: {
-          findUnique: jest.fn(async ({ where }: { where: { id: string } }) => workspacesById[where.id] ?? null),
-        },
-        cloudAccountContext: {
-          findMany: jest.fn().mockResolvedValue([
-            {
-              id: 'ctx-os',
-              cloudWorkspaceId: 'ws-dst',
-              provider: 'openstack',
-              status: 'ready',
-              isActive: true,
-              regionId: 'RegionOne',
-              zoneId: '',
-              accountUid: 'os:proj-1',
-            },
-          ]),
-        },
-      };
-
-      const service = new WorkspaceMigrationService(prisma as never);
-      const validated = await (service as unknown as {
-        validateWorkspaces: (opts: Record<string, unknown>) => Promise<{ target: { regionId: string; zoneId: string } }>;
-      }).validateWorkspaces({
-        sourceWorkspaceId: 'ws-src',
-        targetWorkspaceId: 'ws-dst',
-      });
-
-      expect(validated.target.regionId).toBe('RegionOne');
-      expect(validated.target.zoneId).toBe('');
     });
   });
 

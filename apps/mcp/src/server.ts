@@ -5,7 +5,6 @@ import {
   type McpToolAccessContext,
 } from '@aliyun-cyber-range/scenario-runtime';
 
-import { adminUserTools } from './tools/admin-users';
 import { imageTools } from './tools/images';
 import { jobTools } from './tools/jobs';
 import { rangeTools } from './tools/ranges';
@@ -26,7 +25,6 @@ const tools = [
   ...templateTools,
   ...rangeTools,
   ...teachingTools,
-  ...adminUserTools,
   ...billingTools,
   ...settingsTools,
   ...jobTools,
@@ -38,10 +36,8 @@ export const MCP_SERVER_DISABLED_MESSAGE = 'MCP Server 已被平台管理员关�
 export const MCP_TOOL_DISABLED_MESSAGE = '该 MCP 工具已被管理员禁用';
 export const MCP_TOOL_FORBIDDEN_MESSAGE = '当前账号没有该 MCP 工具的使用权限';
 
-export function getRegisteredTools(authMode: string | undefined = process.env.PLATFORM_AUTH_MODE): readonly ToolDefinition[] {
-  return authMode === 'keycloak'
-    ? tools.filter((tool) => !adminUserTools.includes(tool))
-    : tools;
+export function getRegisteredTools(_authMode: string | undefined = process.env.PLATFORM_AUTH_MODE): readonly ToolDefinition[] {
+  return tools;
 }
 
 export type ToolRegistryOptions = {

@@ -4,7 +4,6 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import { hashPassword } from '../src/admin/admin-user-auth';
 import {
   ADMIN_REPOSITORY,
   type AdminRepository,
@@ -162,14 +161,14 @@ describe('Admin resource visibility', () => {
     await repository.createPlatformUser({
       id: alice.id,
       username: alice.username,
-      passwordHash: hashPassword(alice.password),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
     await repository.createPlatformUser({
       id: bob.id,
       username: bob.username,
-      passwordHash: hashPassword(bob.password),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });

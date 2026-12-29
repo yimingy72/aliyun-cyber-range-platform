@@ -1,7 +1,7 @@
 import { runInCloudWorkspace, type CloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 import { BillingService } from '../src/admin/billing.service';
 import type { BillingLedgerResourceRecord } from '../src/admin/admin.repository';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
 
 const uid = '1234567890';
@@ -37,7 +37,7 @@ describe('billing CSV spreadsheet safety', () => {
     const repository = createMemoryAdminRepository();
     await repository.createPlatformUser({ id: 'user', username: 'user', passwordHash: 'fixture-unused', role: 'user' });
     const { ledger } = await createProvenBillingLedger(repository, { ...metadata, cloudResourceId: 'i-proven', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'user' });
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       bill(ledger, '=SUM(1,2)', 1.25, 'charge'),
       bill(ledger, '\t@SUM(1)', -0.25, 'refund'),
       bill(ledger, 'Quoted "label",\ncontinued', 0, 'multiline'),
@@ -54,7 +54,7 @@ describe('billing CSV spreadsheet safety', () => {
   it('keeps negative public and total costs numeric across actual platform and user exports', () => runInCloudWorkspace(workspace, async () => {
     const repository = createMemoryAdminRepository();
     const { ledger } = await createProvenBillingLedger(repository, { ...metadata, cloudResourceId: 'eip-proven', cloudResourceType: 'eip', billingScope: 'platform' });
-    await repository.upsertBillingLineItems([bill(ledger, 'Adjustment', -0.75, 'platform-refund')]);
+    await seedMemoryBillingLineItems(repository, [bill(ledger, 'Adjustment', -0.75, 'platform-refund')]);
     const csv = await new BillingService(repository).exportPlatformCsv(window);
     expect(csv).toContain('totalPretaxAmount,-0.75\n');
     expect(csv).toContain('platformPretaxAmount,-0.75\n');

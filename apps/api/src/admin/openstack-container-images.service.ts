@@ -15,12 +15,10 @@ import {
 } from '../container-runtime/container-registry-client';
 import {
   formatPullableImageReference,
-  resolveRegistryApiUrl,
-  resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from '../container-runtime/registry-endpoint';
 import { PrismaService } from '../database/prisma.service';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { normalizeOpenStackAuthUrl } from './openstack-types';
 import { SystemConfigService } from './system-config.service';
 
@@ -110,39 +108,19 @@ export class OpenStackContainerImagesService {
   ) {}
 
   private async resolveWorkspaceRegistry(requireConfigured = false): Promise<ResolvedContainerRegistryConfig> {
-    if (this.systemConfig) {
-      const account = await this.systemConfig.getExecutionAccountContext().catch(() => null);
-      const resolved = resolveWorkspaceContainerRegistryConfig(account);
-      if (resolved.source !== 'none') {
-        return resolved;
-      }
-      if (requireConfigured) {
-        throw new BadRequestException(
-          '当前 OpenStack 账号尚未配置容器镜像仓库，请先在「基础配置 → OpenStack 云账号」中配置 Harbor 或 OCI 仓库地址。',
-        );
-      }
+    const account = this.systemConfig
+      ? await this.systemConfig.getExecutionAccountContext().catch(() => null)
+      : null;
+    const resolved = resolveWorkspaceContainerRegistryConfig(account);
+    if (resolved.source !== 'none') {
       return resolved;
     }
-
-    // Legacy / unit-test fallback when SystemConfigService is not injected
-    const envResolved = resolveWorkspaceContainerRegistryConfig(null);
-    if (envResolved.source !== 'none') {
-      return envResolved;
+    if (requireConfigured) {
+      throw new BadRequestException(
+        '当前 OpenStack 账号尚未配置容器镜像仓库，请先在「基础配置 → OpenStack 云账号」中配置 Harbor 或 OCI 仓库地址。',
+      );
     }
-    const defaultUrl = normalizeOpenStackAuthUrl(resolveRegistryApiUrl());
-    return {
-      source: 'env_fallback',
-      type: 'oci_registry',
-      url: defaultUrl,
-      pullHost: resolveRegistryPullHost(defaultUrl),
-      ...(process.env.OPENSTACK_REGISTRY_USERNAME?.trim()
-        ? { username: process.env.OPENSTACK_REGISTRY_USERNAME.trim() }
-        : {}),
-      ...(process.env.OPENSTACK_REGISTRY_PASSWORD
-        ? { password: process.env.OPENSTACK_REGISTRY_PASSWORD }
-        : {}),
-      insecureSkipVerify: false,
-    };
+    return resolved;
   }
 
   private requireOpenStackScope(writable = false) {

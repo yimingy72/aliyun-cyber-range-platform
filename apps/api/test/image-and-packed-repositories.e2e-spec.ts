@@ -9,7 +9,6 @@ import { SystemConfigService } from '../src/admin/system-config.service';
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import { PrismaService } from '../src/database/prisma.service';
-import { tencentPackBaselineFixture } from './support/tencent-pack-baseline-fixture';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -232,13 +231,13 @@ describeDb('Packed-image repository in isolated PostgreSQL', () => {
   });
   const newArtifact = () => repository.createPackedImageArtifact({ cloudAccountContextId: 'ctx', cloudAccountUid: '100001', regionId: 'cn-hangzhou', ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'ecs', sourceInstanceId: 'i-owned', sourceDiskIds: ['d-owned'] });
   it('keeps new baseline JSON and source identity immutable while leaving old NULL artifacts unupgraded', async () => {
-    const source = { id: 'baseline-pg', cloudProvider: 'tencent_cloud' as const, cloudWorkspaceId: 'legacy-unbound', cloudAccountContextId: 'ctx', cloudAccountUid: '100001', regionId: 'ap-shanghai',
-      ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'ins-source', sourceDiskIds: ['disk-source'] };
-    const baseline = tencentPackBaselineFixture(source);
+    const source = { id: 'baseline-pg', cloudProvider: 'alibaba_cloud' as const, cloudWorkspaceId: 'legacy-unbound', cloudAccountContextId: 'ctx', cloudAccountUid: '100001', regionId: 'cn-hangzhou',
+      ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'i-source', sourceDiskIds: ['d-source'] };
+    const baseline = { ...source, kind: 'native_alibaba_pack_snapshot_baseline_v1', sourceDisks: [{ sourceDiskId: 'd-source', snapshotIds: [], requestIds: ['req-1'] }], autoSnapshotPolicyIds: [], policyRequestIds: ['req-2'], observedAt: '2026-10-01T00:00:00.000Z' };
     const created = await repository.createPackedImageArtifact({ ...source, sourceSnapshotBaseline: baseline });
     expect(created.sourceSnapshotBaseline).toEqual(baseline);
-    await repository.updatePackedImageArtifact(created.id, { status: 'creating', imageId: 'img-owned' });
-    await expect(prisma.packedImageArtifact.update({ where: { id: created.id }, data: { sourceSnapshotBaseline: { ...baseline, preCreateSnapshotIds: ['snap-replaced'] } } })).rejects.toThrow();
+    await repository.updatePackedImageArtifact(created.id, { status: 'creating', imageId: 'm-owned' });
+    await expect(prisma.packedImageArtifact.update({ where: { id: created.id }, data: { sourceSnapshotBaseline: { ...baseline, observedAt: '2026-10-02T00:00:00.000Z' } } })).rejects.toThrow();
     await expect(prisma.packedImageArtifact.update({ where: { id: created.id }, data: { ownerUserId: 'foreign' } })).rejects.toThrow();
     expect((await repository.getPackedImageArtifact(created.id))?.sourceSnapshotBaseline).toEqual(baseline);
     const legacy = await newArtifact(); expect(legacy.sourceSnapshotBaseline).toBeNull();

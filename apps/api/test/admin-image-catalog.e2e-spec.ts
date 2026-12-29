@@ -2,9 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
-import { hashPassword } from '../src/admin/admin-user-auth';
 import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
-import { OidcAdminBootstrapService } from '../src/oidc-admin-bootstrap.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { AppModule } from '../src/app.module';
@@ -63,8 +61,6 @@ async function createApp(repository: AdminRepository) {
     } as unknown as PrismaService))
     .overrideProvider(SystemConfigService)
     .useValue(createSystemConfigServiceStub())
-    .overrideProvider(OidcAdminBootstrapService)
-    .useValue({ onModuleInit: jest.fn() })
     .compile();
 
   const app = moduleRef.createNestApplication();
@@ -422,14 +418,14 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'tag-owner-1',
       username: 'tag-owner',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
     await repository.createPlatformUser({
       id: 'tag-viewer-1',
       username: 'tag-viewer',
-      passwordHash: hashPassword('viewer-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -735,7 +731,7 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'image-owner-1',
       username: 'image-owner',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -794,7 +790,7 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'image-owner-2',
       username: 'image-owner-two',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -852,14 +848,14 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'image-owner-3',
       username: 'image-owner-three',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
     await repository.createPlatformUser({
       id: 'image-viewer-1',
       username: 'image-viewer',
-      passwordHash: hashPassword('viewer-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -952,7 +948,7 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'image-owner-delete-1',
       username: 'image-owner-delete',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -1020,14 +1016,14 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'image-owner-delete-2',
       username: 'image-owner-delete-two',
-      passwordHash: hashPassword('owner-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
     await repository.createPlatformUser({
       id: 'image-viewer-delete-1',
       username: 'image-viewer-delete',
-      passwordHash: hashPassword('viewer-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });
@@ -1137,7 +1133,7 @@ describe('Admin image catalog APIs', () => {
     await repository.createPlatformUser({
       id: 'platform-user-1',
       username: 'platform-user',
-      passwordHash: hashPassword('user-password'),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });

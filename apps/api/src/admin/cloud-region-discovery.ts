@@ -11,7 +11,6 @@ import {
   normalizeOpenStackAuthUrl,
   type OpenStackProviderConfig,
 } from './openstack-types';
-import { requestTencentCloud } from './tencent-cloud-client';
 
 export {
   buildOpenStackAccountUid,
@@ -47,9 +46,7 @@ export function isZoneId(value: unknown, regionId: string, provider: CloudWorksp
     return isOpenStackZoneId(value);
   }
   if (!value.startsWith(regionId)) return false;
-  return provider === 'alibaba_cloud'
-    ? /^-?[a-z][a-z0-9-]*$/.test(value.slice(regionId.length))
-    : /^-[1-9]\d*$/.test(value.slice(regionId.length));
+  return /^-?[a-z][a-z0-9-]*$/.test(value.slice(regionId.length));
 }
 
 export async function listCloudRegions(provider: CloudWorkspaceProvider, keys: Keys, endpointRegion = discoveryRegion[provider]): Promise<string[]> {
@@ -72,20 +69,11 @@ export async function listCloudRegions(provider: CloudWorkspaceProvider, keys: K
       }
       throw error;
     }
-  } else if (provider === 'tencent_cloud') {
-    const response = await requestTencentCloud<{ TotalCount: number; RegionSet: { Region: string; RegionState: string }[] }>({
-      service: 'region', version: '2022-06-27', action: 'DescribeRegions', accessKeyId: keys.accessKeyId, accessKeySecret: keys.accessKeySecret,
-      parameters: { Product: 'cvm', Scene: 1 },
-    });
-    if (!Array.isArray(response.RegionSet) || response.RegionSet.length !== response.TotalCount
-      || response.RegionSet.some(row => !row || !isRegionId(row.Region, provider) || typeof row.RegionState !== 'string')) {
-      throw new BadGatewayException('腾讯云返回的区域目录不完整。');
-    }
-    // A region closed for new purchases can still contain readable images. DescribeImages determines access.
-    ids = response.RegionSet.map(row => row.Region);
-  } else {
+  } else if (provider === 'alibaba_cloud') {
     const response = await imageRpc({ ...keys, regionId: endpointRegion }, 'DescribeRegions');
     ids = cloudItems<{ RegionId: string }>(response, 'Regions', 'Region').map(row => row.RegionId);
+  } else {
+    throw new BadRequestException(`不支持的云服务商：${provider}`);
   }
   if (!ids.length || !ids.every(id => isRegionId(id, provider)) || new Set(ids).size !== ids.length) throw new BadGatewayException('云厂商未返回有效的区域目录。');
   return ids;
@@ -114,17 +102,11 @@ export async function listCloudZones(provider: CloudWorkspaceProvider, keys: Key
       }
       throw error;
     }
-  } else if (provider === 'tencent_cloud') {
-    const response = await requestTencentCloud<{ TotalCount: number; ZoneSet: { Zone: string; ZoneState: string }[] }>({
-      service: 'cvm', version: '2017-03-12', action: 'DescribeZones', regionId, accessKeyId: keys.accessKeyId, accessKeySecret: keys.accessKeySecret,
-    });
-    if (!Array.isArray(response.ZoneSet) || response.ZoneSet.length !== response.TotalCount || response.ZoneSet.some(row => !row || typeof row.ZoneState !== 'string')) {
-      throw new BadGatewayException('腾讯云返回的可用区目录不完整。');
-    }
-    zones = response.ZoneSet.filter(row => row.ZoneState === 'AVAILABLE').map(row => row.Zone);
-  } else {
+  } else if (provider === 'alibaba_cloud') {
     const response = await imageRpc({ ...keys, regionId }, 'DescribeZones');
     zones = cloudItems<{ ZoneId: string }>(response, 'Zones', 'Zone').map(row => row.ZoneId);
+  } else {
+    throw new BadRequestException(`不支持的云服务商：${provider}`);
   }
   if (!zones.every((zone): zone is string => isZoneId(zone, regionId, provider))
     || new Set(zones).size !== zones.length) throw new BadGatewayException('云厂商返回的可用区与查询区域不匹配。');

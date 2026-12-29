@@ -193,7 +193,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         const repo = createMemoryAdminRepository();
         const pricingSvc = new OpenStackPricingService({ openStackPricingVersion: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), create: jest.fn() }, platformAuditEvent: { create: jest.fn() } } as any);
         const bss = { listDailyBillingItems: jest.fn() };
-        const syncSvc = new BillingSyncService(repo, bss as any, { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true })) } as any, undefined, pricingSvc);
+        const syncSvc = new BillingSyncService(repo, bss as any, { getExecutionAccountContext: jest.fn(async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, accountUidResolved: true })) } as any, pricingSvc);
         const billingSvc = new BillingService(repo, pricingSvc);
 
         expect((await pricingSvc.listPricing()).pricingStatusLabel).toBe(OPENSTACK_PRICING_UNCONFIGURED_LABEL);
@@ -211,7 +211,7 @@ describe('OpenStack Billing, Pricing, Separated Deployment & Remote Hardening', 
         const yesterdayText = new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10);
         await repo.replaceBillingDay({ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, billingDate: yesterdayText, lineItems: [{ cloudProvider: 'openstack', cloudAccountUid: OS_SCOPE.accountUid, syncBatchId: 'locked', sourceFingerprint: 'fp-l', billingDate: new Date(`${yesterdayText}T00:00:00Z`), billCycle: yesterdayText.slice(0, 7), cloudResourceId: 'srv-old', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: 'u1', productCode: 'openstack_compute', productDetail: 'Nova', billItem: 'Locked', currency: 'CNY', pretaxAmount: 9.99, rawPayload: { billingSource: 'internal_estimate' } }], anomalies: [] });
         const liveSync = new BillingSyncService(
-          repo, {} as any, { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, defaultRegion: 'RegionOne' }) } as any, undefined,
+          repo, {} as any, { getExecutionAccountContext: async () => ({ provider: 'openstack', accountUid: OS_SCOPE.accountUid, defaultRegion: 'RegionOne' }) } as any,
           { listVersionsForWorkspace: jest.fn(async () => [makeVersion({ version: 1, effectiveAt: new Date(today.getTime() - 3 * 86_400_000), containerPricingMode: 'quota', containerCpuHourlyPrice: '2', containerMemoryGbHourlyPrice: '0' })]) } as any,
           { listLeasesForBilling: jest.fn(async () => [{ id: 'l1', cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId, hostPoolNodeId: null, hostKey: 'h1', leaseKind: 'single_isolated', instanceId: 'ctr-1', ownerUserId: 'u1', deploymentDetails: { cpuLimit: 1, memoryLimitMb: 512, stateHistory: [{ state: 'running', at: new Date(today.getTime() - 2 * 3_600_000).toISOString() }] }, reservedPortIds: [], externalAccess: {}, billingStartAt: new Date(today.getTime() - 2 * 3_600_000), billingEndAt: null, status: 'active', releasedAt: null, createdAt: today, updatedAt: today }]) } as any,
         );

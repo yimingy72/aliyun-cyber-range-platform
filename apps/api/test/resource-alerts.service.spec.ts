@@ -175,19 +175,6 @@ describe('current-account residual patrol',() => {
       expect(logs.find(log=>log.stepName==='resource_patrol_billing_continues')?.message).toContain('previousReleasedAt');
     });
   });
-  it('keeps Tencent source identity and deletion jobs separate from Alibaba account resources',async()=>{
-    const f=await fixture('tencent_cloud');
-    f.cloud.inspect.mockResolvedValue([cloudRow('ecs','i-real')] as never[]);await f.service.scanCurrent();
-    expect(f.store.alerts[0]).toMatchObject({provider:'tencent_cloud',accountUid:'uid-t',regionId:'ap-nanjing'});
-    await runInCloudWorkspace(f.workspaceScope,async()=>{
-      const plan=await f.service.preview(manager,f.store.alerts[0].id);
-      expect(plan.reclaimable).toBe(true);
-      const reclaimed=await f.service.reclaim(manager,plan.alertId,{planDigest:plan.planDigest,idempotencyKey:'tencent'});
-      expect((await f.repository.getRangeInstanceById(f.instance.id))?.resourceSummary?.executionContext).toEqual(f.frozenContext);
-      expect(await f.repository.getProvisionJobById(reclaimed.jobId)).toMatchObject({jobType:'destroy',cloudWorkspaceId:f.workspaceScope.cloudWorkspaceId});
-    });
-    await runInCloudWorkspace(scope,()=>expect(f.service.preview(manager,f.store.alerts[0].id)).rejects.toThrow('身份'));
-  });
   it('rejects an originally owned network interface now attached to a different cloud host',async()=>{
     const f=await fixture();
     await runInCloudWorkspace(scope,async()=>{
@@ -197,8 +184,8 @@ describe('current-account residual patrol',() => {
     f.cloud.inspect.mockResolvedValue([{...cloudRow('eni','eni-original','vpc-real'),attachedInstanceId:'i-external'}] as never[]);await f.service.scanCurrent();
     await runInCloudWorkspace(scope,async()=>expect((await f.service.preview(manager,f.store.alerts[0].id)).reason).toContain('其他云主机'));
   });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('ignores %s tag-only assets while retaining a tagless platform resource',async provider=>{
-    const f=await fixture(provider);
+  it('ignores alibaba_cloud tag-only assets while retaining a tagless platform resource',async()=>{
+    const f=await fixture('alibaba_cloud');
     f.cloud.inspect.mockResolvedValue([{...cloudRow('ecs','i-real'),tags:{}},cloudRow('eip','eip-external'),
       cloudRow('vpc','vpc-external'),cloudRow('ecs','i-external','vpc-real')] as never[]);
     await f.service.scanCurrent();

@@ -108,7 +108,6 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
             accountUidResolved: true,
           }),
         } as any,
-        undefined,
         { listVersionsForWorkspace: async () => activeVersions } as any,
       );
       await syncSvc.syncRange({ startAt: dayText, endAt: dayText });
@@ -180,7 +179,6 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
             accountUidResolved: true,
           }),
         } as any,
-        undefined,
         { listVersionsForWorkspace: async () => [v1] } as any,
         containerPersistence as any,
       );
@@ -389,7 +387,6 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
       listBillingLedgerResources: jest.fn(async () => []),
       listBillingImageImportResources: jest.fn(async () => []),
       listPackedImageArtifacts: jest.fn(async () => []),
-      listBillingManagedCosBuckets: jest.fn(async () => []),
       listRangeInstances: jest.fn(async () => [
         {
           id: 'inst-single-ctr-1',
@@ -443,7 +440,6 @@ describe('Audit Track 1: OpenStack Billing Finalization, Lifecycle & Container L
           defaultRegion: 'RegionDefault2',
         })),
       } as any,
-      undefined,
       {
         listVersionsForWorkspace: jest.fn(async () => [
           makePricingVersion(1, new Date('2026-01-01T00:00:00.000Z'), {

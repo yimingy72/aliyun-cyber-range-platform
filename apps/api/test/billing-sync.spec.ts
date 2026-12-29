@@ -3,7 +3,7 @@ import { billingDayText } from '../src/admin/billing-window';
 import { BillingSyncService } from '../src/admin/billing-sync.service';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingAnomaly, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 
 const billingConfigService = { getAccountContext: jest.fn(async () => ({ provider: 'alibaba_cloud', accountUid: '1234567890', accountUidResolved: true, defaultRegion: 'cn-hangzhou', imageImportBucket: '' })) } as unknown as SystemConfigService;
 
@@ -20,7 +20,7 @@ describe('BillingSyncService', () => {
       billingStartAt: new Date('2026-07-01T00:00:00.000Z'),
       tagsSnapshot: {},
     });
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'billing-sync:2026-07-01',
@@ -109,7 +109,7 @@ describe('BillingSyncService', () => {
       billingStartAt: new Date('2026-07-07T00:00:00.000Z'),
       tagsSnapshot: {},
     });
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'billing-sync:2026-07-07',
@@ -342,7 +342,7 @@ describe('BillingSyncService', () => {
   it('clears stale anomalies for a sync batch when the refreshed lines are now out of scope', async () => {
     const repository = createMemoryAdminRepository();
 
-    await repository.createBillingAnomaly({
+    await seedMemoryBillingAnomaly(repository, {
       cloudAccountUid: '1234567890',
       syncBatchId: 'billing-sync:2026-07-16',
       sourceFingerprint: 'billing-sync:2026-07-16:ecs:i-shared-account-1:云服务器配置',

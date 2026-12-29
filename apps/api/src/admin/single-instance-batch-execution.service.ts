@@ -7,7 +7,10 @@ import { SystemConfigService, type SystemCloudAccountContext } from './system-co
 import { PlatformPortMappingService } from './platform-port-mapping.service';
 import { getCurrentCloudWorkspaceId } from '../auth/cloud-workspace-scope';
 import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from './aliyun-error-code';
-import { describeTencentInstances, describeTencentResourceInventory, readTencentAttachedDiskInventory, assertTencentOwnedInstance, terminateTencentInstances } from './tencent-cloud-resources';
+import {
+  buildAliyunArrayParameters,
+  performAliyunRpcRequest as executeAliyunRpcRequest,
+} from './aliyun-rpc-client';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, findExistingInventoryDiskIds, inventoryDiskIds, type AttachedDiskInventory } from './instance-disk-inventory';
 import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 import type { OpenStackServer } from './openstack-types';
@@ -120,8 +123,6 @@ export class SingleInstanceBatchExecutionService {
       const accountContext = await this.resolveInstanceAccount(scopedInstance);
       const details = accountContext.provider === 'openstack'
         ? await this.describeOpenStackInstancesByRangeTag(accountContext, rangeInstanceId)
-        : accountContext.provider === 'tencent_cloud'
-        ? await describeTencentInstances(accountContext, { tags: { RangeInstanceId: rangeInstanceId } })
         : await this.findSingleInstanceDetailsByRangeInstanceTag({
         accessKeyId: accountContext.accessKeyId,
         accessKeySecret: accountContext.accessKeySecret,
@@ -149,8 +150,7 @@ export class SingleInstanceBatchExecutionService {
           if (!config)
             throw new Error('Single instance config missing');
           const accountContext = await this.resolveInstanceAccount(first);
-          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances must be created by OpenTofu; native creation is disabled');
-          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances must be created by OpenTofu; native creation is disabled');
+          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Only Alibaba Cloud supports legacy native single-instance creation');
           const profile = config.networkProfileId
             ? await this.adminRepository.getSingleInstanceNetworkProfileById(config.networkProfileId)
             : await this.adminRepository.getSingleInstanceNetworkProfile({ provider: first.cloudProvider,
@@ -268,8 +268,7 @@ export class SingleInstanceBatchExecutionService {
         try {
           await this.assertCurrent(item);
           const accountContext = await this.resolveInstanceAccount(item.instance);
-          if (accountContext.provider === 'openstack') throw new Error('OpenStack instances require their OpenTofu workspace for destruction');
-          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Tencent instances require their OpenTofu workspace for destruction');
+          if (accountContext.provider !== 'alibaba_cloud') throw new Error('Non-Alibaba instances require their OpenTofu workspace for destruction');
           const taggedIds = await this.findSingleInstanceIdsByRangeInstanceTag({ accessKeyId: accountContext.accessKeyId,
             accessKeySecret: accountContext.accessKeySecret, regionId: accountContext.defaultRegion, rangeInstanceId: item.instance.id });
           const instanceIds = [...new Set([...Object.values(item.instance.resourceSummary?.hostIds ?? {}), ...taggedIds])];
@@ -347,12 +346,10 @@ export class SingleInstanceBatchExecutionService {
     });
   }
   async resolveInstanceAccount(instance: RangeInstanceRecord) {
-    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(instance.cloudProvider)) {
+    if (!['alibaba_cloud', 'openstack'].includes(instance.cloudProvider)) {
       throw new UnverifiedSingleInstanceAccountError('该云厂商的单实例执行与回收尚未开放；已保留资源材料。');
     }
     const config = instance.singleInstanceConfig;
-    if (instance.cloudProvider === 'tencent_cloud' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim() || !config.zoneId?.trim()))
-      throw new UnverifiedSingleInstanceAccountError('腾讯云实例需要完整冻结的 OpenTofu 来源、地域和可用区；已保留资源材料。');
     if (instance.cloudProvider === 'openstack' && (config?.executionBackend !== 'opentofu' || !config.regionId?.trim()))
       throw new UnverifiedSingleInstanceAccountError('OpenStack 实例需要完整冻结的 OpenTofu 来源与区域；已保留资源材料。');
     if (!config?.cloudAccountContextId?.trim() || !config.cloudAccountUid?.trim()) {
@@ -401,11 +398,6 @@ export class SingleInstanceBatchExecutionService {
       await this.assertCurrent(item);
       const disks: AttachedDiskInventory = account.provider === 'openstack'
         ? await this.readOpenStackAttachedDiskInventory(account, instanceId)
-        : account.provider === 'tencent_cloud'
-        ? await readTencentAttachedDiskInventory(account, instanceId, {
-          systemDiskIds: knownSystemDiskIds,
-          dataDiskIds: knownDataDiskIds,
-          previouslyInventoried: inventoriedHostIds.has(instanceId) }, expectedTags)
         : await readAttachedDiskInventory({ rpc: (action, parameters) => this.performAliyunRpcRequest({
         accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
         instanceId, knownSystemDiskIds,
@@ -478,26 +470,6 @@ export class SingleInstanceBatchExecutionService {
       }
       return;
     }
-    if (account.provider === 'tencent_cloud') {
-      const summary = current?.resourceSummary ?? instance.resourceSummary;
-      const [byId, byTag] = await Promise.all([
-        describeTencentResourceInventory(account, 'disk', { ids: inventoryDiskIds(summary) }),
-        describeTencentResourceInventory(account, 'disk', { tags: { RangeInstanceId: instance.id } }),
-      ]);
-      if (byId.length || byTag.length) throw new Error('Tencent CBS disks remain after instance deletion; retain billing evidence');
-      const ledgers = (await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: instance.id }))
-        .filter(ledger => !ledger.releasedAt && !['image', 'snapshot'].includes(ledger.cloudResourceType));
-      if (ledgers.some(ledger => ledger.cloudProvider !== 'tencent_cloud' || ledger.cloudAccountUid !== account.accountUid || ledger.regionId !== account.defaultRegion || ledger.ownerUserId !== instance.ownerUserId || ledger.rangeInstanceId !== instance.id))
-        throw new Error('Tencent cleanup billing evidence conflicts with its frozen account; no ledger may be released');
-      for (const [ledgerKind, cloudKind] of [['ecs', 'ecs'], ['disk', 'disk'], ['eip', 'eip'], ['nat_gateway', 'nat']] as const) {
-        const ids = ledgers.filter(ledger => ledger.cloudResourceType === ledgerKind).map(ledger => ledger.cloudResourceId);
-        if ((await describeTencentResourceInventory(account, cloudKind, { ids })).length)
-          throw new Error('Tencent member billing resources remain; retain billing evidence');
-      }
-      if (ledgers.some(ledger => !['ecs', 'disk', 'eip', 'nat_gateway'].includes(ledger.cloudResourceType)))
-        throw new Error('Tencent member contains an unsupported billable resource; preserve recovery material');
-      return;
-    }
     const remaining = await findExistingInventoryDiskIds((action, parameters) => this.performAliyunRpcRequest({
       accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action, parameters }),
       inventoryDiskIds(current?.resourceSummary ?? instance.resourceSummary));
@@ -510,7 +482,6 @@ export class SingleInstanceBatchExecutionService {
     return this.runWithSlot(async () => {
       const account = await this.resolveInstanceAccount(instance);
       if (account.provider === 'openstack') return this.describeOpenStackInstancesByRangeTag(account, instance.id);
-      if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { tags: { RangeInstanceId: instance.id } });
       return this.findSingleInstanceDetailsByRangeInstanceTag({ accessKeyId: account.accessKeyId,
         accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, rangeInstanceId: instance.id }, true);
     });
@@ -522,7 +493,6 @@ export class SingleInstanceBatchExecutionService {
     const account = await this.resolveInstanceAccount(item.instance);
     const ids = [...new Set(instanceIds)];
     if (account.provider === 'openstack') return this.deleteOwnedOpenStackOpenTofuInstances(item, account, ids, assertLease);
-    if (account.provider === 'tencent_cloud') return this.deleteOwnedTencentOpenTofuInstances(item, account, ids, assertLease);
     const matches = (detail: NormalizedInstanceDetail) => ids.includes(detail.instanceId)
       && detail.tags.RangeInstanceId === item.instance.id && detail.tags.SingleInstanceBatchId === item.instance.singleInstanceBatchId
       && detail.tags.CloudAccountUid === item.instance.singleInstanceConfig?.cloudAccountUid
@@ -554,52 +524,6 @@ export class SingleInstanceBatchExecutionService {
       if (attempt < DESTROY_RETRY_ATTEMPTS - 1) await sleep(readDestroyRetryIntervalMs());
     }
     throw new Error('Emergency cleanup absence could not be confirmed');
-  }
-  private async deleteOwnedTencentOpenTofuInstances(item: SingleInstanceExecutionItem, account: SystemCloudAccountContext, ids: string[], assertLease: () => Promise<void>) {
-    if (!ids.length) throw new Error('Tencent emergency cleanup requires a recorded physical creation identity; empty tag queries cannot prove no unknown submission');
-    const config = item.instance.singleInstanceConfig!;
-    const sourceJobId = config.opentofuCreateJobId;
-    const sourceJob = sourceJobId ? await this.adminRepository.getProvisionJobById(sourceJobId) : null;
-    if (!sourceJobId || !sourceJob || sourceJob.rangeInstanceId !== item.instance.id || !['create', 'retry'].includes(sourceJob.jobType))
-      throw new Error('Tencent emergency cleanup requires a durable original creation job');
-    const intent = createHash('sha256').update(JSON.stringify(['tencent_cloud', config.cloudAccountContextId, config.cloudAccountUid,
-      config.regionId, config.zoneId, item.instance.singleInstanceBatchId, item.instance.id, sourceJobId])).digest('hex').slice(0, 32);
-    const matches = (detail: NormalizedInstanceDetail) => {
-      assertTencentOwnedInstance(item.instance, account, detail, config.hostKey);
-      if (!ids.includes(detail.instanceId) || detail.tags.PlatformCreateJobId !== sourceJobId || detail.tags.CreationIntentId !== intent)
-        throw new Error('Tencent emergency cleanup resource has no exact creation intent proof');
-    };
-    await assertLease(); await this.assertCurrent(item);
-    const resources = await describeTencentResourceInventory(account, 'ecs', { ids });
-    for (const resource of resources) {
-      matches(resource.detail!);
-      if (resource.chargeType !== 'POSTPAID_BY_HOUR') throw new Error('Tencent fallback cleanup supports only proven pay-as-you-go CVM');
-    }
-    const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
-    if (resources.some(resource => !Object.values(current?.resourceSummary?.diskInventoryHostIds ?? {}).includes(resource.id)))
-      throw new Error('Tencent fallback cleanup requires persisted complete disk inventory');
-    for (const resource of resources) {
-      const disks = await describeTencentResourceInventory(account, 'disk', { instanceId: resource.id });
-      const known = new Set(inventoryDiskIds(current?.resourceSummary));
-      if (!disks.some(disk => disk.diskUsage === 'SYSTEM_DISK' && known.has(disk.id))
-        || disks.some(disk => disk.shared || (known.has(disk.id) ? disk.deleteWithInstance !== true : disk.deleteWithInstance !== false)))
-        throw new Error('Tencent fallback cleanup cannot prove automatic CBS deletion or safe external attachments; use the frozen OpenTofu state');
-    }
-    await assertLease(); await this.assertCurrent(item);
-    const toTerminate = resources.filter(resource => !['Terminating', 'Terminated'].includes(resource.detail?.status ?? ''));
-    if (toTerminate.length) await terminateTencentInstances(account, toTerminate.map(resource => resource.id));
-    let empty = 0;
-    for (let attempt = 0; attempt < DESTROY_RETRY_ATTEMPTS; attempt++) {
-      await assertLease(); await this.assertCurrent(item);
-      const [byId, byTag] = await Promise.all([describeTencentInstances(account, { instanceIds: ids }),
-        describeTencentInstances(account, { tags: { RangeInstanceId: item.instance.id } })]);
-      [...byId, ...byTag].forEach(matches);
-      if (!byId.length && !byTag.length) {
-        if (++empty >= 2) { await this.assertInstanceDisksAbsent(item.instance, account); return; }
-      } else empty = 0;
-      if (attempt < DESTROY_RETRY_ATTEMPTS - 1) await sleep(readDestroyRetryIntervalMs());
-    }
-    throw new Error('Tencent CVM disappearance has not been verified; preserve recovery and billing evidence');
   }
   private async isCurrent(item: SingleInstanceExecutionItem) {
     const current = await this.adminRepository.getRangeInstanceById(item.instance.id);
@@ -671,10 +595,6 @@ export class SingleInstanceBatchExecutionService {
       if (computePorts.length) {
         throw new Error('Default network still contains OpenStack Nova instances');
       }
-      return;
-    }
-    if (account.provider === 'tencent_cloud') {
-      if ((await describeTencentInstances(account, { vpcId: profile.vpcId })).length) throw new Error('Default network still contains Tencent CVM instances');
       return;
     }
     const response = await this.performAliyunRpcRequest<AliyunDescribeInstancesResponse>({ accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action: 'DescribeInstances', parameters: { VpcId: profile.vpcId, PageSize: '100' } });
@@ -799,7 +719,6 @@ export class SingleInstanceBatchExecutionService {
   private async requestInstanceDetails(input: InstanceDescribeInput) {
     const account = input.accountContext;
     if (account.provider === 'openstack') return this.describeOpenStackInstancesByIds(account, input.instanceIds);
-    if (account.provider === 'tencent_cloud') return describeTencentInstances(account, { instanceIds: input.instanceIds });
     const response = await this.performAliyunRpcRequest<AliyunDescribeInstancesResponse>({ accessKeyId: account.accessKeyId,
       accessKeySecret: account.accessKeySecret, regionId: account.defaultRegion, action: 'DescribeInstances', parameters: { InstanceIds: JSON.stringify(input.instanceIds), PageSize: '100' } });
     const raw = response.Instances?.Instance;
@@ -1018,84 +937,15 @@ export class SingleInstanceBatchExecutionService {
     method?: 'GET' | 'POST';
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
-    const execute = async (): Promise<ResponsePayload> => {
-      const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-      const method = input.method ?? 'GET';
-      const signedQuery = signAliyunRpcRequest({
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        RegionId: input.regionId,
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: ALICLOUD_ECS_API_VERSION,
-        ...(input.parameters ?? {}),
-      }, input.accessKeySecret, method);
-      let response: Response;
-      try {
-        response = await fetch(method === 'GET' ? `${endpoint}?${signedQuery}` : endpoint, {
-          method,
-          headers: {
-            Accept: 'application/json',
-            ...(method === 'POST'
-              ? {
-                'Content-Type': 'application/x-www-form-urlencoded',
-              }
-              : {}),
-          },
-          signal: AbortSignal.timeout(30_000),
-          redirect: 'error',
-          ...(method === 'POST'
-            ? {
-              body: signedQuery,
-            }
-            : {}),
-        });
-      } catch (error) {
-        throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-      }
-      const sensitiveValues = [input.accessKeyId, input.accessKeySecret];
-      if (!response.ok) {
-        const code = await readAliyunErrorCode(response, sensitiveValues);
-        const error = new Error(`Aliyun ${input.action} request failed with status ${response.status}${code ? ` (${code})` : ''}`);
-        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code, response.status)) {
-          throw new RetryableNativeAliyunReadError(error.message);
-        }
-        throw error;
-      }
-      let payload: ResponsePayload & {
-        Code?: string;
-      };
-      try {
-        payload = await response.json() as ResponsePayload & {
-          Code?: string;
-        };
-      } catch (error) {
-        if (isAliyunRequestTimeout(error)) {
-          throw new Error(`Aliyun ${input.action} request timed out`);
-        }
-        // The parse error itself can echo response bytes; never surface it.
-        throw new Error(`Aliyun ${input.action} returned an invalid response`);
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-        throw new Error(`Aliyun ${input.action} returned an invalid response`);
-      if (payload.Code !== undefined) {
-        const sanitizedCode = sanitizeAliyunErrorCode(payload.Code, sensitiveValues);
-        const error = new Error(`Aliyun ${input.action} rejected: ${sanitizedCode ?? 'UNCLASSIFIED'}`);
-        if (method === 'GET' && input.action.startsWith('Describe') && isAliyunReadThrottlingCode(sanitizedCode)) {
-          throw new RetryableNativeAliyunReadError(error.message);
-        }
-        throw error;
-      }
-      return payload;
-    };
-    if ((input.method ?? 'GET') !== 'GET' || !input.action.startsWith('Describe')) {
-      return execute();
-    }
-    return retryReadOnlyCloudRequest(execute, {
-      isRetryable: (error) => error instanceof RetryableNativeAliyunReadError,
+    return executeAliyunRpcRequest<ResponsePayload>({
+      service: 'ecs',
+      accessKeyId: input.accessKeyId,
+      accessKeySecret: input.accessKeySecret,
+      regionId: input.regionId,
+      action: input.action,
+      method: input.method,
+      parameters: input.parameters,
+      errorStyle: 'native',
     });
   }
 
@@ -1272,23 +1122,6 @@ function singleExecutionGroupKey(instance: RangeInstanceRecord) {
   const config = instance.singleInstanceConfig;
   return JSON.stringify([instance.ownerUserId, instance.singleInstanceBatchId, config?.cloudAccountContextId, config?.cloudAccountUid, config?.regionId, config?.zoneId, config?.networkProfileId, config?.cpu, config?.memory]);
 }
-function signAliyunRpcRequest(parameters: Record<string, string>, accessKeySecret: string, method: 'GET' | 'POST') {
-  const canonicalizedQuery = Object.entries(parameters)
-    .sort(([leftKey], [rightKey]) => compareAliyunRpcKeys(leftKey, rightKey))
-    .map(([key, value]) => `${percentEncode(key)}=${percentEncode(value)}`)
-    .join('&');
-  const stringToSign = `${method}&${percentEncode('/')}&${percentEncode(canonicalizedQuery)}`;
-  const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
-  return `${canonicalizedQuery}&Signature=${percentEncode(signature)}`;
-}
-function percentEncode(value: string) {
-  return encodeURIComponent(value)
-    .replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%7E/g, '~');
-}
-function compareAliyunRpcKeys(leftKey: string, rightKey: string) {
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-}
 export type NormalizedInstanceDetail = {
   systemDiskId?: string;
   instanceId: string;
@@ -1449,9 +1282,6 @@ function readInternetMaxBandwidthOut() {
 }
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function buildAliyunArrayParameters(prefix: string, values: string[]) {
-  return Object.fromEntries(values.map((value, index) => [`${prefix}.${index + 1}`, value]));
 }
 function isRetryableDestroyError(message: string) {
   return message.includes(DESTROY_RETRYABLE_ERROR_CODE);

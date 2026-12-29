@@ -360,10 +360,10 @@ describe('OpenStack account binding, discovery, flavor availability, and capabil
     });
     expect(listed[1].capabilities).toEqual({
       provisioning: true,
-      rangeProvisioning: process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED === '1',
-      imageImport: true,
+      rangeProvisioning: false,
+      imageImport: false,
       imageExport: false,
-      objectStorage: true,
+      objectStorage: false,
       billingSync: true,
       powerControl: true,
       nodeReset: true,

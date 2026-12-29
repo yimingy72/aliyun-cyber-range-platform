@@ -1,20 +1,23 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { KeycloakServiceToken } from '../auth/keycloak-service-token';
+import {
+  buildKeycloakRealmAdminUrl,
+  KeycloakClient,
+  type KeycloakClientCredentials,
+} from './keycloak-client';
 
 export class IdentityDirectoryTimeout extends Error {}
 export class IdentityDirectoryPreRequestError extends ServiceUnavailableException {}
 export class IdentityDirectoryValidation extends BadRequestException {}
 
-type Configuration = {
-  clientId: string;
-  clientSecret: string;
-  tokenUrl: string;
-  adminUrl: string;
-};
+type Configuration = KeycloakClientCredentials;
 
 @Injectable()
 export class KeycloakAccountProvisioner {
-  private readonly serviceToken = new KeycloakServiceToken('kc-admin-api');
+  private readonly client = new KeycloakClient({
+    scope: 'kc-admin-api',
+    unavailableMessage: '账号开通服务暂时不可用。',
+    onTimeout: () => new IdentityDirectoryTimeout('账号开通服务没有及时响应。'),
+  });
 
   async passwordPolicy(): Promise<string> {
     try {
@@ -176,30 +179,18 @@ export class KeycloakAccountProvisioner {
     if (!clientId || !clientSecret || !tokenUrl || !base || clientId === loginClient) {
       throw new ServiceUnavailableException('账号开通服务未配置。');
     }
-    return { clientId, clientSecret, tokenUrl, adminUrl: `${base}/admin/realms/${encodeURIComponent(realm)}` };
+    return { clientId, clientSecret, tokenUrl, adminUrl: buildKeycloakRealmAdminUrl(base, realm) };
   }
 
   private token(config: Configuration) {
-    return this.serviceToken.get(config, async (url, init) => {
-      const body = await this.request(url, init);
-      if (typeof body.access_token !== 'string' || typeof body.expires_in !== 'number') {
-        throw new ServiceUnavailableException('账号开通服务暂时不可用。');
-      }
-      return { token: body.access_token, expiresIn: body.expires_in };
-    });
+    return this.client.getToken(config);
   }
 
-  private async request(url: string, init: RequestInit) {
-    const response = await this.raw(url, init);
-    if (!response.ok) throw new ServiceUnavailableException('账号开通服务暂时不可用。');
-    return response.json();
+  private request(url: string, init: RequestInit) {
+    return this.client.requestJson(url, init);
   }
 
-  private async raw(url: string, init: RequestInit) {
-    try {
-      return await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) });
-    } catch {
-      throw new IdentityDirectoryTimeout('账号开通服务没有及时响应。');
-    }
+  private raw(url: string, init: RequestInit) {
+    return this.client.rawFetch(url, init);
   }
 }

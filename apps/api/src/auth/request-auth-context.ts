@@ -1,4 +1,4 @@
-import type { SessionUserProfile } from '../admin/admin-user-auth';
+import type { SessionUserProfile } from './admin-auth.types';
 
 export type RequestAuthContext = {
   user: SessionUserProfile;

@@ -57,10 +57,10 @@ it('isolates signed identities, workspace selection and current roles for client
         return { names, result };
       } finally { await client.close(); }
     };
-    expect((await run('alice', 'space-a')).names).toContain('admin_user_list');
-    expect((await run('bob', 'space-b')).names).not.toContain('admin_user_list');
+    expect((await run('alice', 'space-a')).names).toContain('cloud_workspace_list');
+    expect((await run('bob', 'space-b')).names).not.toContain('cloud_workspace_list');
     users.get('alice')!.role = 'user';
-    expect((await run('alice', 'space-c')).names).not.toContain('admin_user_list');
+    expect((await run('alice', 'space-c')).names).not.toContain('cloud_workspace_list');
     expect(calls).toEqual([
       { subject: 'alice', workspace: 'space-a', azp: 'mcp-gateway', aud: 'platform-api' },
       { subject: 'bob', workspace: 'space-b', azp: 'mcp-gateway', aud: 'platform-api' },

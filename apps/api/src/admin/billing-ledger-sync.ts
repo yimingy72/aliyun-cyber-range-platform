@@ -251,26 +251,6 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
         startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
     }
   }
-  if (input.instance.cloudProvider === 'tencent_cloud' && (birthSpecs.length || input.sourceProvisionJobId)) {
-    if (!context || context.provider !== 'tencent_cloud' || !context.cloudAccountContextId || context.cloudAccountUid !== input.cloudAccountUid
-      || context.regionId !== input.regionId || !incomingJob) throw new Error('Tencent billing inventory requires its frozen source job identity');
-    if (birthSpecs.length) {
-      const diskIds = new Set(birthSpecs.filter(resource => resource.cloudResourceType === 'disk').map(resource => resource.cloudResourceId));
-      const diskAttachments = Object.fromEntries(Object.entries(input.resourceSummary?.diskOwnershipProofs ?? {}).filter(([id, proof]) => diskIds.has(id)
-        && ['persisted', 'tags'].includes(proof.method) && (proof.instanceId === null || typeof proof.instanceId === 'string'))
-        .map(([id, proof]) => [id, { instanceId: proof.instanceId, method: proof.method }]));
-      const message = JSON.stringify({ version: 1, cloudProvider: 'tencent_cloud', cloudWorkspaceId: input.instance.cloudWorkspaceId ?? 'legacy-unbound',
-        rangeInstanceId: input.instance.id, sourceJobId: incomingJob.id, ownerUserId: input.instance.ownerUserId ?? null,
-        executionContext: { provider: context.provider, cloudAccountContextId: context.cloudAccountContextId, cloudAccountUid: context.cloudAccountUid, regionId: context.regionId, zoneId: context.zoneId },
-        resources: birthSpecs, diskAttachments });
-      if (!(await input.repository.listProvisionJobStepLogs(incomingJob.id)).some(log => log.stepName === 'platform_billing_creation_inventory' && log.status === 'succeeded' && log.message === message)) {
-        const now = new Date();
-        await input.repository.createProvisionJobStepLog({ jobId: incomingJob.id, stepName: 'platform_billing_creation_inventory', status: 'succeeded', message,
-          startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
-      }
-    }
-  }
-
   if (input.instance.cloudProvider === 'openstack' && birthSpecs.length && incomingJob && context?.provider === 'openstack'
     && context.cloudAccountContextId && context.cloudAccountUid === input.cloudAccountUid && context.regionId === input.regionId) {
     const diskIds = new Set(birthSpecs.filter(resource => resource.cloudResourceType === 'disk').map(resource => resource.cloudResourceId));

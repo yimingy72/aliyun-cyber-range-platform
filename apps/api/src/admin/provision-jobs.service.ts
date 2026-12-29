@@ -1,7 +1,7 @@
 import { ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { ADMIN_REPOSITORY, AdminRepository, type ProvisionJobRecord, type ProvisionJobStepLogRecord, type RangeInstanceRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll } from './instance-list-owner';
 import { isTeachingRange } from './instance-list-source';
 import { buildProvisionJobEvidence } from './provision-job-evidence';

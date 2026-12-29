@@ -330,12 +330,6 @@ export class PrismaAdminRepository implements AdminRepository {
     return this.withUserVisibility(where => this.prisma.platformUser.findFirst({ where: { ...where, id } }));
   }
 
-  async getPlatformUserByUsername(username: string): Promise<PlatformUserRecord | null> {
-    return this.prisma.platformUser.findFirst({
-      where: { username },
-    }) as Promise<PlatformUserRecord | null>;
-  }
-
   async getPlatformUserByOidcIdentity(issuer: string, subject: string): Promise<PlatformUserRecord | null> {
     return this.prisma.platformUser.findUnique({
       where: {
@@ -2850,11 +2844,6 @@ export class PrismaAdminRepository implements AdminRepository {
     });
   }
 
-  async listBillingManagedCosBuckets(): Promise<import('../admin/admin.repository').BillingManagedCosBucketRecord[]> {
-    return this.prisma.cloudImageImportBucket.findMany({ select: { id: true, cloudWorkspaceId: true, cloudProvider: true, cloudAccountContextId: true, cloudAccountUid: true,
-      appId: true, regionId: true, bucketName: true, creationNonce: true, creatorUserId: true, ownershipMarkerKey: true, status: true, preflightAbsentAt: true, creationStartedAt: true, ownershipProof: true, deletedAt: true } });
-  }
-
   async createBillingLedgerResource(input: CreateBillingLedgerResourceInput): Promise<BillingLedgerResourceRecord> {
     return this.prisma.billingLedgerResource.create({
       data: {
@@ -3023,57 +3012,6 @@ export class PrismaAdminRepository implements AdminRepository {
     }, { timeout: 30_000 });
   }
 
-  async upsertBillingLineItems(input: CreateBillingLineItemInput[]): Promise<BillingLineItemRecord[]> {
-    const records = await this.prisma.$transaction(
-      input.map((item) =>
-        this.prisma.billingLineItem.upsert({
-          where: {
-            cloudWorkspaceId_cloudProvider_sourceFingerprint: { cloudProvider: item.cloudProvider ?? 'alibaba_cloud', cloudWorkspaceId: getCurrentCloudWorkspaceId() ?? 'legacy-unbound', sourceFingerprint: item.sourceFingerprint },
-          },
-          update: {
-            cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
-            cloudAccountUid: item.cloudAccountUid ?? null,
-            syncBatchId: item.syncBatchId,
-            billCycle: item.billCycle,
-            billingDate: item.billingDate instanceof Date ? item.billingDate : new Date(item.billingDate),
-            productCode: item.productCode,
-            productDetail: item.productDetail ?? null,
-            billItem: item.billItem,
-            cloudResourceId: item.cloudResourceId,
-            cloudResourceType: item.cloudResourceType,
-            pretaxAmount: new Prisma.Decimal(item.pretaxAmountExact ?? item.pretaxAmount),
-            currency: item.currency,
-            billingScope: item.billingScope,
-            ownerUserId: item.ownerUserId ?? null,
-            matchedLedgerId: item.matchedLedgerId ?? null,
-            rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
-          },
-          create: {
-            cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
-            cloudAccountUid: item.cloudAccountUid ?? null,
-            syncBatchId: item.syncBatchId,
-            sourceFingerprint: item.sourceFingerprint,
-            billCycle: item.billCycle,
-            billingDate: item.billingDate instanceof Date ? item.billingDate : new Date(item.billingDate),
-            productCode: item.productCode,
-            productDetail: item.productDetail ?? null,
-            billItem: item.billItem,
-            cloudResourceId: item.cloudResourceId,
-            cloudResourceType: item.cloudResourceType,
-            pretaxAmount: new Prisma.Decimal(item.pretaxAmountExact ?? item.pretaxAmount),
-            currency: item.currency,
-            billingScope: item.billingScope,
-            ownerUserId: item.ownerUserId ?? null,
-            matchedLedgerId: item.matchedLedgerId ?? null,
-            rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
-          },
-        }),
-      ),
-    );
-
-    return records.map(toBillingLineItemRecord);
-  }
-
   async listBillingLineItems(filter: ListBillingLineItemsFilter = {}): Promise<BillingLineItemRecord[]> {
     const startAt = filter.startAt
       ? filter.startAt instanceof Date
@@ -3112,43 +3050,6 @@ export class PrismaAdminRepository implements AdminRepository {
     });
 
     return records.map(toBillingLineItemRecord);
-  }
-
-  async createBillingAnomaly(input: CreateBillingAnomalyInput): Promise<BillingAnomalyRecord> {
-    const record = await this.prisma.billingAnomaly.upsert({
-      where: {
-        cloudWorkspaceId_cloudProvider_sourceFingerprint: { cloudProvider: input.cloudProvider ?? 'alibaba_cloud', cloudWorkspaceId: getCurrentCloudWorkspaceId() ?? 'legacy-unbound', sourceFingerprint: input.sourceFingerprint },
-      },
-      update: {
-        cloudProvider: input.cloudProvider ?? 'alibaba_cloud',
-        cloudAccountUid: input.cloudAccountUid ?? null,
-        syncBatchId: input.syncBatchId,
-        billCycle: input.billCycle,
-        billingDate: input.billingDate instanceof Date ? input.billingDate : new Date(input.billingDate),
-        cloudResourceId: input.cloudResourceId,
-        cloudResourceType: input.cloudResourceType,
-        pretaxAmount: new Prisma.Decimal(input.pretaxAmountExact ?? input.pretaxAmount),
-        currency: input.currency,
-        reason: input.reason,
-        rawPayload: (input.rawPayload ?? {}) as Prisma.InputJsonValue,
-      },
-      create: {
-        cloudProvider: input.cloudProvider ?? 'alibaba_cloud',
-        cloudAccountUid: input.cloudAccountUid ?? null,
-        syncBatchId: input.syncBatchId,
-        sourceFingerprint: input.sourceFingerprint,
-        billCycle: input.billCycle,
-        billingDate: input.billingDate instanceof Date ? input.billingDate : new Date(input.billingDate),
-        cloudResourceId: input.cloudResourceId,
-        cloudResourceType: input.cloudResourceType,
-        pretaxAmount: new Prisma.Decimal(input.pretaxAmountExact ?? input.pretaxAmount),
-        currency: input.currency,
-        reason: input.reason,
-        rawPayload: (input.rawPayload ?? {}) as Prisma.InputJsonValue,
-      },
-    });
-
-    return toBillingAnomalyRecord(record);
   }
 
   async listBillingAnomalies(filter: ListBillingAnomaliesFilter = {}): Promise<BillingAnomalyRecord[]> {

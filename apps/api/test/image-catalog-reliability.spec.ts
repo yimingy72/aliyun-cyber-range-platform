@@ -260,35 +260,6 @@ describe('Image catalog preservation and collection', () => {
       expect((await repository.listBillingLedgerResources()).find(item => item.id === retained.image.id)!.releasedAt).toBeNull();
     });
 
-    it.each([
-      ['UnauthorizedOperation', 'Available', 2],
-      ['InvalidImageId.InShared', 'Available', 2],
-      ['MutexOperation.TaskRunning', 'Deleting', 1],
-      ['InternalError', 'Deleting', 1],
-    ])('restores only a definite Tencent rejection (%s)', async (cloudCode, expectedStatus, expectedDeletes) => {
-      const tencent = { provider: 'tencent_cloud' as const, accountUid: '987654', accountUidResolved: true, cloudAccountContextId: 'fixture-context',
-        defaultRegion: 'ap-guangzhou', accessKeyId: 'mock-tencent-ak', accessKeySecret: 'mock-tencent-sk' };
-      const tencentService = new ImageCatalogService(repository, { getAccountContext: jest.fn().mockResolvedValue(tencent) } as unknown as SystemConfigService);
-      const imageId = 'img-fixture';
-      await repository.upsertImageSnapshots({ provider: tencent.provider, accountUid: tencent.accountUid, regionId: tencent.defaultRegion, scope: 'custom',
-        snapshots: [{ imageId, sourceImageName: 'Tencent fixture', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }] });
-      const [snapshot] = await repository.listImageSnapshots({ imageId });
-      let deletes = 0;
-      fetchMock.mockImplementation(async (_url, input) => {
-        const action = new Headers(input?.headers).get('X-TC-Action');
-        if (action === 'DeleteImages') {
-          deletes++;
-          return Response.json({ Response: { RequestId: 'delete-fixture', Error: { Code: cloudCode } } });
-        }
-        expect(action).toBe('DescribeImages');
-        return Response.json({ Response: { RequestId: 'describe-fixture', TotalCount: 1, ImageSet: [{ ImageId: imageId, ImageState: 'NORMAL' }] } });
-      });
-      await expect(tencentService.deleteCustomSnapshot(snapshot.id, {}, admin)).rejects.toThrow(cloudCode);
-      await expect(tencentService.deleteCustomSnapshot(snapshot.id, {}, admin)).rejects.toThrow();
-      expect(await repository.getImageSnapshotById(snapshot.id)).toMatchObject({ status: expectedStatus, isAvailable: expectedStatus === 'Available' });
-      expect(deletes).toBe(expectedDeletes);
-    });
-
     it.each([true, false])('releases only the matching image ledger after absence is confirmed (initially present=%s)', async initiallyPresent => {
       const retained = await ledgers();
       const foreign = await repository.createBillingLedgerResource({ cloudAccountUid: 'foreign-account', regionId: account.defaultRegion, cloudResourceId: 'm-existing', cloudResourceType: 'image', billingScope: 'platform', billingStartAt: new Date(), tagsSnapshot: {} });

@@ -1,6 +1,5 @@
 import type { ResourceAlert, ResourceAlertStatus, ResourcePatrol, ResourceReclaimPreview, ResourceReclaimResult } from './resource-alerts';
 import type {
-  AdminUser,
   BillingAnomaly,
   BillingEntriesInput,
   BillingGroupInput,
@@ -14,20 +13,14 @@ import type {
   OssBillingBinding,
   CloudConfigSnapshot,
   CloudAccountContext,
-  SaveTencentCloudAccountInput,
   SaveCloudAccountInput,
   CloudWorkspaceView,
   CloudAccountRemovalResult,
-  TencentCloudRegionsInput,
-  TencentCloudRegionsPayload,
-  TencentCloudImagesInput,
-  TencentCloudImagesPayload,
   CollectPlatformImageInput,
   CreateRangeTemplateInput,
   SaveRangeInstanceAsTemplateInput,
   RangeInstanceChangePreview,
   SaveRangeInstanceAsTemplateResult,
-  CreateAdminUserInput,
   GetRangeInstanceOptions,
   InstanceMode,
   InstanceTypeAvailabilitySnapshot,
@@ -48,8 +41,6 @@ import type {
   PlatformImageAsset,
   PlatformContainerImage,
   AcrImageCatalog,
-  MogongContainerPreview,
-  MogongContainerCollectResult,
   PlatformImageTag,
   PlatformImageView,
   ProvisionJob,
@@ -59,27 +50,19 @@ import type {
   RangeNodeResetPreview,
   RangeTemplate,
   RangeTemplateView,
-  ResetAdminUserPasswordInput,
   SingleInstanceActionPayload,
   SingleInstanceListPayload,
   SaveRangeInstanceDraftInput,
   SaveRangeTemplateTopologyInput,
   SingleInstanceCloudResourceStatus,
-  UpdateAdminUserRoleInput,
-  UpdateAdminUserStatusInput,
   UpdateRangeTemplateInput,
   OpenStackConnectionTestInput,
   OpenStackConnectionTestResult,
   OpenStackDiscoverInput,
   OpenStackDiscoveryPayload,
   OpenStackPricingListResponse,
-  CreateOpenStackPricingVersionInput,
-  OpenStackPricingVersion,
-  OpenStackContainerImage,
-  OpenStackContainerImageListResponse,
   OpenStackRegistryTestInput,
   OpenStackRegistryTestResult,
-  RegisterOpenStackContainerImageInput,
 } from './types';
 
 export class PlatformApiError extends Error {
@@ -107,14 +90,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
   syncAcrImageCatalog() {
     return this.request<{ state: 'running' }>('/admin/image-catalog/acr/sync', { method: 'POST' });
   }
-  previewMogongContainers() {
-    return this.request<MogongContainerPreview>('/admin/image-catalog/mogong/containers/preview');
-  }
-  collectMogongContainers(catalogDigest: string, operation?: OperationRequest) {
-    return this.request<MogongContainerCollectResult>('/admin/image-catalog/mogong/containers/collect-all', {
-      method: 'POST', body: JSON.stringify({ catalogDigest }), operation,
-    });
-  }
   getResourcePatrol() { return this.request<ResourcePatrol>('/admin/resource-alerts/patrol'); }
   setResourcePatrolManager(managerUserId?: string) {
     return this.request<ResourcePatrol>('/admin/resource-alerts/patrol', { method: 'POST', body: JSON.stringify({ managerUserId }) });
@@ -128,12 +103,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
   reclaimResourceAlert(alertId: string, planDigest: string, operation: OperationRequest) {
     return this.request<ResourceReclaimResult>(`/admin/resource-alerts/${encodeURIComponent(alertId)}/reclaim`,
       { method: 'POST', body: JSON.stringify({ planDigest }), operation });
-  }
-  renameTeachingLearner(userId: string, displayName: string) {
-    return this.request<Record<string, unknown>>(`/admin/teaching/learners/${encodeURIComponent(userId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ displayName }),
-    });
   }
   private readonly baseUrl: string;
   private readonly token: string;
@@ -451,27 +420,8 @@ export class PlatformApiClient implements PlatformApiClientLike {
     return this.request<CloudConfigSnapshot>('/admin/system-config');
   }
 
-  getMcpConfig() {
-    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config');
-  }
-
-  getMcpStatus() {
-    return this.request<{ enabled: boolean; serviceStatus: import('./mcp-management').McpServiceHealthStatus; updatedAt: string | null }>('/admin/mcp/status');
-  }
-
-  getMcpTools() {
-    return this.request<{ enabled: boolean; canManage: boolean; summary: import('./mcp-management').McpManagementConfigView['summary']; groups: import('./mcp-management').McpToolGroupSummary[]; tools: import('./mcp-management').McpToolStateItem[] }>('/admin/mcp/tools');
-  }
-
   getMcpRuntimePolicy() {
     return this.request<import('./mcp-management').McpRuntimePolicySnapshot>('/admin/mcp/runtime-policy');
-  }
-
-  updateMcpConfig(payload: import('./mcp-management').UpdateMcpConfigInput) {
-    return this.request<import('./mcp-management').McpManagementConfigView>('/admin/mcp/config', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
   }
 
   listTeachingClasses(query?: { search?: string; status?: string; page?: number; pageSize?: number }) {
@@ -535,10 +485,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
     return this.request<CloudAccountContext[]>(`/admin/cloud-contexts${includeInactive ? '?includeInactive=true' : ''}`);
   }
 
-  saveTencentCloudAccount(payload: SaveTencentCloudAccountInput, operation?: OperationRequest) {
-    return this.request<CloudAccountContext>('/admin/cloud-contexts', { method: 'POST', body: JSON.stringify(payload), operation });
-  }
-
   saveCloudAccountBinding(payload: SaveCloudAccountInput, operation?: OperationRequest) {
     return this.request<CloudAccountContext>('/admin/cloud-contexts', { method: 'POST', body: JSON.stringify(payload), operation });
   }
@@ -550,17 +496,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
   }
   deleteCloudWorkspace(id: string, operation?: OperationRequest) {
     return this.request<CloudAccountRemovalResult>(`/admin/cloud-workspaces/${encodeURIComponent(id)}`, { method: 'DELETE', operation });
-  }
-
-  discoverTencentCloudRegions(payload: TencentCloudRegionsInput) {
-    return this.request<TencentCloudRegionsPayload>('/admin/tencent-cloud/regions/query', { method: 'POST', body: JSON.stringify(payload) });
-  }
-
-  listTencentCloudImages(input: TencentCloudImagesInput) {
-    const params = new URLSearchParams({ scope: input.scope });
-    if (input.offset !== undefined) params.set('offset', String(input.offset));
-    if (input.limit !== undefined) params.set('limit', String(input.limit));
-    return this.request<TencentCloudImagesPayload>(`/admin/tencent-cloud/contexts/${encodeURIComponent(input.cloudAccountContextId)}/images?${params}`);
   }
 
   testOpenStackConnection(payload: OpenStackConnectionTestInput) {
@@ -593,97 +528,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
 
   getOpenStackPricing() {
     return this.request<OpenStackPricingListResponse>('/admin/billing/openstack-pricing');
-  }
-
-  createOpenStackPricingVersion(
-    payload: CreateOpenStackPricingVersionInput,
-    operation?: OperationRequest,
-  ) {
-    return this.request<OpenStackPricingVersion>('/admin/billing/openstack-pricing', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  listOpenStackContainerImages(search?: string) {
-    const query = search ? `?search=${encodeURIComponent(search)}` : '';
-    return this.request<OpenStackContainerImageListResponse>(
-      `/admin/openstack/container-images${query}`,
-    );
-  }
-
-  syncOpenStackContainerImages(registryUrl?: string) {
-    return this.request<{
-      registryUrl: string;
-      repositoriesScanned: number;
-      syncedCount: number;
-      items: OpenStackContainerImage[];
-    }>('/admin/openstack/container-images/sync', {
-      method: 'POST',
-      body: JSON.stringify(registryUrl ? { registryUrl } : {}),
-    });
-  }
-
-  registerOpenStackContainerImage(payload: RegisterOpenStackContainerImageInput) {
-    return this.request<OpenStackContainerImage>('/admin/openstack/container-images', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  deleteOpenStackContainerImage(id: string, deleteFromRegistry = false) {
-    const query = deleteFromRegistry ? '?deleteFromRegistry=true' : '';
-    return this.request<{
-      removed: boolean;
-      id: string;
-      imageReference: string;
-      deletedFromRegistry: boolean;
-    }>(`/admin/openstack/container-images/${encodeURIComponent(id)}${query}`, {
-      method: 'DELETE',
-    });
-  }
-
-  listOpenStackContainerHosts(poolId?: string) {
-    const query = poolId ? `?poolId=${encodeURIComponent(poolId)}` : '';
-    return this.request<{ stats: Record<string, unknown>; hosts: Record<string, unknown>[] }>(
-      `/admin/openstack/containers/hosts${query}`,
-    );
-  }
-
-  listOpenStackContainerLeases(includeReleased = false) {
-    const query = includeReleased ? '?includeReleased=true' : '';
-    return this.request<{ items: Record<string, unknown>[] }>(
-      `/admin/openstack/containers/leases${query}`,
-    );
-  }
-
-  listOpenStackPortMappings(query?: {
-    resourceType?: import('./types').PlatformPortMappingResourceType;
-    resourceId?: string;
-  }) {
-    const params = new URLSearchParams();
-    if (query?.resourceType) params.set('resourceType', query.resourceType);
-    if (query?.resourceId) params.set('resourceId', query.resourceId);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    return this.request<{
-      targetAccessMode: import('./types').OpenStackTargetAccessMode;
-      items: import('./types').PlatformAccessEntry[];
-    }>(`/admin/openstack/port-mappings${suffix}`);
-  }
-
-  createOpenStackPortMapping(payload: import('./types').CreatePlatformPortMappingInput) {
-    return this.request<import('./types').PlatformAccessEntry>('/admin/openstack/port-mappings', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  deleteOpenStackPortMapping(id: string) {
-    return this.request<{ ok: true; id: string; released: boolean }>(
-      `/admin/openstack/port-mappings/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    );
   }
 
   getCloudAccountInstanceTypeAvailability(id: string, cpu: number, memory: number) {
@@ -772,42 +616,6 @@ export class PlatformApiClient implements PlatformApiClientLike {
 
   exportBillingUserItemsCsv(userId: string, input: Pick<BillingWindowInput, 'startAt' | 'endAt'> = {}) {
     return this.requestText(this.billingPath(`export/users/${encodeURIComponent(userId)}.csv`, input));
-  }
-
-  listAdminUsers() {
-    return this.request<AdminUser[]>('/admin/users');
-  }
-
-  createAdminUser(payload: CreateAdminUserInput, operation?: OperationRequest) {
-    return this.request<AdminUser>('/admin/users', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  updateAdminUserRole(id: string, payload: UpdateAdminUserRoleInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/role`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  updateAdminUserStatus(id: string, payload: UpdateAdminUserStatusInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-      operation,
-    });
-  }
-
-  resetAdminUserPassword(id: string, payload: ResetAdminUserPasswordInput, operation?: OperationRequest) {
-    return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}/reset-password`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      operation,
-    });
   }
 
   launchRange(payload: LaunchRangeInput, operation?: OperationRequest) {

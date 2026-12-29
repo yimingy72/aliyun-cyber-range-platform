@@ -1006,14 +1006,6 @@ it('drains asynchronous writes and reports database failure without exposing its
 });
 
 it.each([
-  {address:'module.range.tencentcloud_instance.hosts["new"]',providerResourceType:'tencentcloud_instance',type:'ecs',id:'ins-new'},
-  {address:'module.range.tencentcloud_nat_gateway_snat.zones["main"]',providerResourceType:'tencentcloud_nat_gateway_snat',type:'snat_entry',id:'nat-owned#subnet-owned'},
-  {address:'module.range.tencentcloud_dnat.entry["rdp"]',providerResourceType:'tencentcloud_dnat',type:'dnat_entry',id:'TCP://vpc-owned:nat-owned@203.0.113.4:3389'},
-])('accepts an exact Tencent native or supported relation identity %j', value=>{
-  expect(validRangeResourceCreatedEvent(value as any,'tencent_cloud')).toBe(true);expect(validRangeResourceCreatedEvent(value as any,'alibaba_cloud')).toBe(false);
-});
-
-it.each([
   ['alicloud_snat_entry','snat_entry','stb-owned:snat-new'],
   ['alicloud_forward_entry','dnat_entry','ftb-owned:fwd-new'],
 ])('preserves the exact Alibaba NAT compound identity for %s creation', async (providerResourceType,type,id)=>{

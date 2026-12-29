@@ -215,10 +215,9 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
     ]);
   });
 
-  it('applies DB-only expiry policy for OpenStack without 10-minute Tencent window or cloud timer calls', async () => {
+  it('applies DB-only expiry policy for OpenStack without cloud timer calls', async () => {
     const soon = new Date(Date.now() + 2 * 60_000); // 2 minutes from now
     expect(hasSingleInstanceLaunchWindow('openstack', soon)).toBe(true);
-    expect(hasSingleInstanceLaunchWindow('tencent_cloud', soon)).toBe(false);
 
     const record = createHostCloudReleaseDeadline({
       provider: 'openstack',
@@ -1380,7 +1379,7 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
 
     const netService = new SingleInstanceNetworkService({} as any, {} as any, {} as any, {} as any);
     await expect(
-      (netService as any).verifyTencentNetworkAbsent({ vpcId: NET_UUID, vswitchIds: [SUBNET_UUID], securityGroupId: SG_UUID, workspaceKey: 'ws-net-1' }, accountWithoutProviderConfig),
+      (netService as any).verifyNetworkAbsent({ vpcId: NET_UUID, vswitchIds: [SUBNET_UUID], securityGroupId: SG_UUID, workspaceKey: 'ws-net-1' }, accountWithoutProviderConfig),
     ).rejects.toThrow('providerConfig');
 
     const batchExec = new SingleInstanceBatchExecutionService(
@@ -1421,7 +1420,7 @@ describe('OpenStack OpenTofu provisioning end-to-end orchestration', () => {
       { id: ROUTER_UUID, name: 'single-router', description: 'Platform-managed single-instance router (ws-net-1)', tags: [] },
     ]);
     await expect(
-      (netService as any).verifyTencentNetworkAbsent(
+      (netService as any).verifyNetworkAbsent(
         { vpcId: NET_UUID, vswitchIds: [SUBNET_UUID], securityGroupId: SG_UUID, workspaceKey: 'ws-net-1' },
         openStackAccount,
       ),

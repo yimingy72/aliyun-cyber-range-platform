@@ -1,10 +1,11 @@
+import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { PrismaService } from '../src/database/prisma.service';
 import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import { BillingService } from '../src/admin/billing.service';
 import { BillingSyncService } from '../src/admin/billing-sync.service';
 import type { BillingBssClient } from '../src/admin/billing-bss-client';
 import type { SystemConfigService } from '../src/admin/system-config.service';
-import type { CreateBillingLineItemInput } from '../src/admin/admin.repository';
+import type { CreateBillingAnomalyInput, CreateBillingLineItemInput } from '../src/admin/admin.repository';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
 
 const url = process.env.BILLING_TEST_DATABASE_URL;
@@ -21,6 +22,32 @@ const billingOwners = [['owner-a', 'alice'], ['owner-b', 'bob']] as const;
 describeDb('billing atomic replacement in isolated PostgreSQL', () => {
   const prisma = new PrismaService({ datasources: { db: { url } } });
   const repository = new PrismaAdminRepository(prisma);
+  const seedLineItems = async (items: CreateBillingLineItemInput[]) => {
+    for (const { pretaxAmountExact, ...item } of items) {
+      await prisma.billingLineItem.create({
+        data: {
+          ...item,
+          cloudWorkspaceId: item.cloudWorkspaceId ?? 'legacy-unbound',
+          cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
+          billingDate: new Date(`${item.billingDate}T00:00:00.000Z`),
+          pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+          rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+        },
+      });
+    }
+  };
+  const seedAnomaly = async ({ pretaxAmountExact, ...item }: CreateBillingAnomalyInput) => {
+    await prisma.billingAnomaly.create({
+      data: {
+        ...item,
+        cloudWorkspaceId: item.cloudWorkspaceId ?? 'legacy-unbound',
+        cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
+        billingDate: new Date(`${item.billingDate}T00:00:00.000Z`),
+        pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+        rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+      },
+    });
+  };
   const record = (uid: string, fingerprint: string, amount: number): CreateBillingLineItemInput => ({
     cloudAccountUid: uid, syncBatchId: `billing-sync:${uid}:${DAY}`, sourceFingerprint: `${uid}:${fingerprint}`,
     billCycle: '2026-10', billingDate: DAY, productCode: 'ecs', billItem: fingerprint,
@@ -42,12 +69,12 @@ describeDb('billing atomic replacement in isolated PostgreSQL', () => {
   it.each(['alibaba_cloud', 'tencent_cloud'] as const)('preserves historical rows and unknown UID while replacing only the current %s partition', async cloudProvider => {
     const ledger = await repository.createBillingLedgerResource({ cloudProvider, cloudAccountUid: '100001', regionId: 'cn-hangzhou',
       cloudResourceId: 'i-known', cloudResourceType: 'ecs', billingScope: 'platform', billingStartAt: new Date('2026-09-01') });
-    await repository.upsertBillingLineItems([
+    await seedLineItems([
       { ...record('100001', 'historical-late-charge', 10), cloudProvider },
       { ...record('legacy', 'unknown-history', 7), cloudProvider, cloudAccountUid: null, cloudResourceId: ledger.cloudResourceId, matchedLedgerId: ledger.id },
       { ...record('100002', 'other-account', 20), cloudProvider },
     ]);
-    await repository.createBillingAnomaly({ cloudProvider, cloudAccountUid: '100001', syncBatchId: 'historical-sync', sourceFingerprint: 'historical-anomaly',
+    await seedAnomaly({ cloudProvider, cloudAccountUid: '100001', syncBatchId: 'historical-sync', sourceFingerprint: 'historical-anomaly',
       billCycle: '2026-10', billingDate: DAY, cloudResourceId: 'snapshot-region', cloudResourceType: 'snapshot_region', pretaxAmount: 100,
       currency: 'CNY', reason: 'old aggregate' });
     const previous = await repository.listBillingLineItems();
@@ -97,7 +124,7 @@ describeDb('billing atomic replacement in isolated PostgreSQL', () => {
   });
 
   it('serializes simultaneous whole-day versions while retaining another account and unknown history', async () => {
-    await repository.upsertBillingLineItems([{ ...record('100002', 'other-account', 100) }, { ...record('legacy', 'unknown-history', 5), cloudAccountUid: null }]);
+    await seedLineItems([{ ...record('100002', 'other-account', 100) }, { ...record('legacy', 'unknown-history', 5), cloudAccountUid: null }]);
     const versions = [[record('100001', 'a-CPU', 10), record('100001', 'a-RAM', 20)], [record('100001', 'b-CPU', 11), record('100001', 'b-RAM', 21)]];
     for (let attempt = 0; attempt < 5; attempt++) {
       await Promise.all(versions.map(lineItems => repository.replaceBillingDay({ cloudAccountUid: '100001', billingDate: DAY, lineItems, anomalies: [] })));
@@ -111,7 +138,7 @@ describeDb('billing atomic replacement in isolated PostgreSQL', () => {
 
   it('replaces legacy rows only after their existing ledger proves the account', async () => {
     const ledger = await repository.createBillingLedgerResource({ cloudAccountUid: '100001', regionId: 'cn-hangzhou', cloudResourceId: 'i-known', cloudResourceType: 'ecs', billingScope: 'platform', billingStartAt: new Date(DAY) });
-    await repository.upsertBillingLineItems([{ ...record('legacy', 'proved-history', 10), cloudAccountUid: null, cloudResourceId: ledger.cloudResourceId, matchedLedgerId: ledger.id }, { ...record('legacy', 'unproved-history', 5), cloudAccountUid: null }]);
+    await seedLineItems([{ ...record('legacy', 'proved-history', 10), cloudAccountUid: null, cloudResourceId: ledger.cloudResourceId, matchedLedgerId: ledger.id }, { ...record('legacy', 'unproved-history', 5), cloudAccountUid: null }]);
     await repository.replaceBillingDay({ cloudAccountUid: '100001', billingDate: DAY, lineItems: [record('100001', 'fresh', 20)], anomalies: [] });
     expect((await repository.listBillingLineItems({ cloudAccountUid: '100001' }))[0].pretaxAmount).toBe(20);
     const unknown = await repository.listBillingLineItems({ cloudAccountUid: null });

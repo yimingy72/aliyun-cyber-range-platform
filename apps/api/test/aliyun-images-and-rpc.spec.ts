@@ -163,7 +163,7 @@ function proof(): PlatformBillingProof {
   const host = source();
   const disk = { ...host, id: 'ledger-disk', cloudResourceType: 'disk', cloudResourceId: 'd-owned' } as BillingLedgerResourceRecord;
   const snapshot = { ...host, id: 'ledger-snapshot', cloudResourceType: 'snapshot', cloudResourceId: 's-owned', billingStartAt: new Date('2026-10-09T01:00:00Z'), releasedAt: new Date('2026-10-10T01:00:00Z') } as BillingLedgerResourceRecord;
-  return { ledgers: [host, disk, snapshot], packedImages: [artifact()], imageImports: [], cosBuckets: [], createdLedgerIds: new Set([host.id, disk.id, snapshot.id]), unverifiedSourceLedgerIds: new Set(),
+  return { ledgers: [host, disk, snapshot], packedImages: [artifact()], imageImports: [], createdLedgerIds: new Set([host.id, disk.id, snapshot.id]), unverifiedSourceLedgerIds: new Set(),
     creationJobs: new Map([[host.id, { id: 'job-create', createdAt: new Date('2026-10-09T00:00:00Z'), startedAt: new Date('2026-10-09T00:00:00Z') } as ProvisionJobRecord]]) };
 }
 

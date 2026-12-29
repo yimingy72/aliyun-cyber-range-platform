@@ -5,7 +5,6 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
-import { hashPassword } from '../src/admin/admin-user-auth';
 import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
 import { generateAliyunEcsPassword } from '../src/admin/ecs-password-generator';
 import { AppModule } from '../src/app.module';
@@ -239,7 +238,7 @@ describe('Range instance launch API', () => {
     await repository.createPlatformUser({
       id: launchUser.id,
       username: launchUser.username,
-      passwordHash: hashPassword(launchUser.password),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });

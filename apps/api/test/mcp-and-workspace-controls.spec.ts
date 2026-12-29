@@ -162,7 +162,7 @@ describe('Unsupported cloud execution fences', () => {
   it('blocks unverified Tencent instances before reading any account credentials', async () => {
     const getAccountContextById = jest.fn();
     const service = new SingleInstanceBatchExecutionService({} as never, { getAccountContextById } as never);
-    await expect(service.resolveInstanceAccount({ cloudProvider: 'tencent_cloud' } as RangeInstanceRecord)).rejects.toThrow('完整冻结');
+    await expect(service.resolveInstanceAccount({ cloudProvider: 'tencent_cloud' } as RangeInstanceRecord)).rejects.toThrow('尚未开放');
     expect(getAccountContextById).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -193,14 +193,14 @@ describe('Unsupported cloud execution fences', () => {
   it('rejects a missing Tencent physical node without any cloud operation', async () => {
     const getRangeInstanceById = jest.fn().mockResolvedValue({ id: 'tc-range', cloudProvider: 'tencent_cloud', ownerUserId: 'owner' });
     const service = new RangeInstanceNodeActionsService({ getRangeInstanceById } as never, {} as never, {} as never);
-    await expect(service.run('tc-range', 'host', 'reboot', {}, { id: 'owner', role: 'user' })).rejects.toThrow('host node not found');
+    await expect(service.run('tc-range', 'host', 'reboot', {}, { id: 'owner', role: 'user' })).rejects.toThrow('尚未开放');
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it('never submits an Alibaba image pack using a verified Tencent account', async () => {
     const createPackedImageArtifact = jest.fn();
     const service = new PackedImagesService({ createPackedImageArtifact, getRangeInstanceById: async () => null } as never, {} as never);
-    await expect(service.begin({ cloudAccountContextId: 'tc-context', cloudAccountUid: account.accountUid, regionId: account.defaultRegion, ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'ins-existing' }, { ...account, id: 'tc-context', regionId: account.defaultRegion, zoneId: account.defaultZoneId, status: 'ready' } as never)).rejects.toThrow('源实例缺少冻结');
+    await expect(service.begin({ cloudAccountContextId: 'tc-context', cloudAccountUid: account.accountUid, regionId: account.defaultRegion, ownerUserId: 'owner', sourceRangeInstanceId: 'range', sourceHostKey: 'host', sourceInstanceId: 'ins-existing' }, { ...account, id: 'tc-context', regionId: account.defaultRegion, zoneId: account.defaultZoneId, status: 'ready' } as never)).rejects.toThrow('尚未开放');
     expect(createPackedImageArtifact).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });

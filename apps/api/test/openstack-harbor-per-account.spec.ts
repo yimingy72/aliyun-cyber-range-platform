@@ -1009,8 +1009,17 @@ describe('Per-OpenStack Cloud Account Harbor / OCI Registry Architecture', () =>
             upsert: jest.fn(async ({ create }: any) => create),
           },
         };
+        const systemConfigMock = {
+          getExecutionAccountContext: jest.fn(async () => ({
+            provider: 'openstack',
+            accountUid: 'sec:proj',
+            providerConfig: {
+              containerRegistry: { type: 'oci_registry', url: 'https://registry.school.edu.cn:5000', pullHost: '10.37.129.2:5050' },
+            },
+          })),
+        };
         await runInCloudWorkspace({ cloudWorkspaceId: 'ws-sec', provider: 'openstack', accountUid: 'sec:proj' }, async () => {
-          const svc = new OpenStackContainerImagesService(prisma as any);
+          const svc = new OpenStackContainerImagesService(prisma as any, systemConfigMock as any);
           expect((await svc.list(undefined)).items.map((i) => i.id)).toEqual(['img-plat']);
           const platSvc = new PlatformContainerImagesService(prisma as any, undefined, svc);
           expect((await platSvc.list(alice)).items.map((i) => i.id)).toEqual(['img-plat']);

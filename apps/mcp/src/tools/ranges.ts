@@ -427,13 +427,11 @@ function metadataFromRangeInstance(instance: Record<string, unknown>): TemplateA
     slug: readString(metadata.slug) ?? readString(instance.id) ?? 'range-instance',
     version: readString(metadata.version) ?? 'v1',
     cloudProvider:
-      metadata.cloudProvider === 'tencent_cloud' || instance.cloudProvider === 'tencent_cloud'
-        ? 'tencent_cloud'
-        : metadata.cloudProvider === 'openstack' || instance.cloudProvider === 'openstack'
-          ? 'openstack'
-          : metadata.cloudProvider === 'alibaba_cloud' || instance.cloudProvider === 'alibaba_cloud'
-            ? 'alibaba_cloud'
-            : (() => { throw new Error('编排实例缺少已识别的 cloudProvider 元数据，无法安全推导云厂商。'); })(),
+      metadata.cloudProvider === 'openstack' || instance.cloudProvider === 'openstack'
+        ? 'openstack'
+        : metadata.cloudProvider === 'alibaba_cloud' || instance.cloudProvider === 'alibaba_cloud'
+          ? 'alibaba_cloud'
+          : (() => { throw new Error('编排实例缺少已识别的 cloudProvider 元数据，无法安全推导云厂商。'); })(),
     iacType: metadata.iacType === 'terraform' ? 'terraform' : 'opentofu',
     description: readString(metadata.description),
     modulePathOrRef: 'runtime/range-instance',

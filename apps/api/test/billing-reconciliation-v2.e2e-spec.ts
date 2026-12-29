@@ -1,5 +1,7 @@
+import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { PrismaService } from '../src/database/prisma.service';
 import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import type { CreateBillingAnomalyInput, CreateBillingLineItemInput } from '../src/admin/admin.repository';
 import { BillingReconciliationRepository } from '../src/admin/billing-reconciliation.repository';
 import { BillingLifecycleService } from '../src/admin/billing-lifecycle.service';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
@@ -15,6 +17,32 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     const provider = 'alibaba_cloud' as const, day = '2026-10-14';
     let workspace: string;
     const inScope = <T>(run: () => Promise<T>) => runInCloudWorkspace({ cloudWorkspaceId: workspace, provider, accountUid: uid, actorUserId: 'fixture', isPlatformManager: true }, run);
+    const seedLineItems = async (items: CreateBillingLineItemInput[]) => {
+        for (const { pretaxAmountExact, ...item } of items) {
+            await db.billingLineItem.create({
+                data: {
+                    ...item,
+                    cloudWorkspaceId: item.cloudWorkspaceId ?? workspace,
+                    cloudProvider: item.cloudProvider ?? provider,
+                    billingDate: new Date(`${item.billingDate}T00:00:00.000Z`),
+                    pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+                    rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+                },
+            });
+        }
+    };
+    const seedAnomaly = async ({ pretaxAmountExact, ...item }: CreateBillingAnomalyInput) => {
+        await db.billingAnomaly.create({
+            data: {
+                ...item,
+                cloudWorkspaceId: item.cloudWorkspaceId ?? workspace,
+                cloudProvider: item.cloudProvider ?? provider,
+                billingDate: new Date(`${item.billingDate}T00:00:00.000Z`),
+                pretaxAmount: new Prisma.Decimal(pretaxAmountExact ?? item.pretaxAmount),
+                rawPayload: (item.rawPayload ?? {}) as Prisma.InputJsonValue,
+            },
+        });
+    };
     beforeEach(async () => runInSystemCloudWorkspaceScope(async () => {
         workspace = 'billing-v2-' + randomUUID();
         uid = 'account-' + randomUUID();
@@ -69,7 +97,7 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
         const source = await createProvenBillingLedger(repo, { cloudAccountUid:uid, cloudResourceId:'i-display-refund', cloudResourceType:'ecs',
             regionId:'cn-beijing', billingScope:'platform', billingStartAt:new Date(day), releasedAt:new Date(day+'T08:00:00Z') });
         const later = '2026-10-16', row = result(source.ledger,-1.25).groups[0].items[0];
-        await repo.upsertBillingLineItems([{...row,billingDate:later,rawPayload:{...row.rawPayload,Item:'Refund'}}]);
+        await seedLineItems([{...row,billingDate:later,rawPayload:{...row.rawPayload,Item:'Refund'}}]);
         const task = await store.enqueue({ cloudProvider:provider,cloudAccountUid:uid,cloudAccountContextId:'fixture-context',regionId:'cn-beijing',
             billingDate:later,groupKey:'refund-'+source.ledger.id,kind:'direct',targetLedgerIds:[source.ledger.id] },
             [{ledgerId:source.ledger.id,category:'probe:transactions'}]);
@@ -109,7 +137,7 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     }));
     it('archives blocked official rows without changing the last adopted amount', async () => inScope(async () => {
         const a = await enqueue();
-        await repo.upsertBillingLineItems([result(a.resource, 5).groups[0].items[0]]);
+        await seedLineItems([result(a.resource, 5).groups[0].items[0]]);
         const receipt = { ...evidence, datasets: [{ action: 'DescribeInstanceBill', accountUid: uid, billingDate: day, instanceId: a.resource.cloudResourceId, complete: true,
             rows: [{ InstanceID: a.resource.cloudResourceId, ProductCode: 'new_product', Currency: 'CNY', PretaxAmount: '0.123456789012345678' }] }] };
         const claim = (await store.claim())!;
@@ -155,7 +183,7 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     }));
     it('updates A without deleting B and keeps one financial revision across repeated queries', async () => inScope(async () => {
         const a = await enqueue(), b = await ledger('i-b');
-        await repo.upsertBillingLineItems([result(b, 7).groups[0].items[0]]);
+        await seedLineItems([result(b, 7).groups[0].items[0]]);
         const first = (await store.claim())!;
         expect(first.task.id).toBe(a.task.id);
         await store.finish(first, result(a.resource), evidence, 'verified');
@@ -167,7 +195,7 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     }));
     it('preserves the prior amount on complete empty responses, then accepts an explicit official zero', async () => inScope(async () => {
         const a = await enqueue();
-        await repo.upsertBillingLineItems([result(a.resource, 5).groups[0].items[0]]);
+        await seedLineItems([result(a.resource, 5).groups[0].items[0]]);
         await store.finish((await store.claim())!, { groups: [], coveredLedgerIds: [], rowCount: 0 }, { ...evidence, rowCount: 0 }, 'empty');
         expect((await repo.listBillingLineItems())[0].pretaxAmount).toBe(5);
         expect((await store.units([a.resource.id]))[0].state).toBe('no_bill');
@@ -178,7 +206,7 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     it('records shadow evidence without changing money or claiming financial adoption', async () => inScope(async () => {
         await store.setMode('shadow', 0);
         const a = await enqueue();
-        await repo.upsertBillingLineItems([result(a.resource, 5).groups[0].items[0]]);
+        await seedLineItems([result(a.resource, 5).groups[0].items[0]]);
         const accepted = await store.finish((await store.claim())!, result(a.resource, 6), evidence, 'verified');
         expect(accepted.applied).toBe(false);
         expect((await repo.listBillingLineItems())[0].pretaxAmount).toBe(5);
@@ -242,14 +270,14 @@ if (url && (new URL(url).hostname !== 'billing-v2-postgres' || new URL(url).path
     }));
     it('does not erase old parent-group members whose attribution was not re-proven', async () => inScope(async () => {
         const a = await enqueue('i-a'), b = await ledger('i-b');
-        await repo.upsertBillingLineItems([...shared(a.resource, 3).groups[0].items, ...shared(b, 7).groups[0].items]);
+        await seedLineItems([...shared(a.resource, 3).groups[0].items, ...shared(b, 7).groups[0].items]);
         await expect(store.finish((await store.claim())!, shared(a.resource, 4), evidence, 'verified')).rejects.toThrow('PRIOR_MEMBERS_UNVERIFIED');
         expect((await repo.listBillingLineItems()).map(row => row.pretaxAmount).sort()).toEqual([3, 7]);
     }));
     it('preserves another product anomaly under the same source ID', async () => inScope(async () => {
         const a = await enqueue();
         for (const product of ['ecs', 'cdt'])
-            await repo.createBillingAnomaly({ cloudProvider: provider, cloudAccountUid: uid, syncBatchId: 'fixture',
+            await seedAnomaly({ cloudProvider: provider, cloudAccountUid: uid, syncBatchId: 'fixture',
                 sourceFingerprint: 'anomaly-' + product, billCycle: '2026-10', billingDate: day, cloudResourceId: a.resource.cloudResourceId, cloudResourceType: 'unknown',
                 pretaxAmount: 1, currency: 'CNY', reason: 'fixture', rawPayload: { InstanceID: a.resource.cloudResourceId, ProductCode: product } });
         await store.finish((await store.claim())!, result(a.resource), evidence, 'verified');

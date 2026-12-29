@@ -32,12 +32,10 @@ import { releaseRangeInstanceBillingLedger, syncRangeInstanceBillingLedger } fro
 import { isProvisionResourceCreationJob } from '../admin/provision-job-intent';
 import { retiredResourceInventory, retiredBillableIds } from './retired-resource-inventory';
 import { readAttachedDiskInventory, mergeDiskInventory, assertDiskInventorySafe, inventoryDiskIds, verifyCloudReleaseSystemDiskPolicies } from '../admin/instance-disk-inventory';
-import { describeTencentResourceInventory, readTencentAttachedDiskInventory } from '../admin/tencent-cloud-resources';
 import { createOpenStackClientForProvisioning } from './openstack-flavor-scheduler';
 import { OpenStackRequestError } from '../admin/openstack-client';
 import type { AttachedDiskInventory } from '../admin/instance-disk-inventory';
-import { TencentCloudRequestError } from '../admin/tencent-cloud-client';
-import { signAliyunRpcQuery } from '../admin/image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from '../admin/aliyun-rpc-client';
 import { SingleInstanceBatchExecutionService } from '../admin/single-instance-batch-execution.service';
 import { SystemConfigService, type SystemCloudAccountContext } from '../admin/system-config.service';
 import { SingleInstanceOpenTofuExecutionService, type SingleInstanceOpenTofuBatchLease } from '../admin/single-instance-opentofu-execution.service';
@@ -231,11 +229,8 @@ export class ProvisioningWorkerService {
   }
 
   private logReconciliationFailure(space: { id: string; provider: string }, contextId: string | null, error: unknown) {
-    // The TC3 client already strips credentials and vendor messages from its typed code.
-    let code = error instanceof TencentCloudRequestError && /^[A-Za-z][A-Za-z0-9_.]{0,100}$/.test(error.code)
-      ? error.code : 'UNCLASSIFIED_RECONCILIATION_ERROR';
-    let request: { service?: string; action?: string; httpStatus?: number; regionId?: string } = error instanceof TencentCloudRequestError
-      ? { ...(error.service ? { service: error.service } : {}), ...(error.action ? { action: error.action } : {}) } : {};
+    let code = 'UNCLASSIFIED_RECONCILIATION_ERROR';
+    let request: { service?: string; action?: string; httpStatus?: number; regionId?: string } = {};
     const http = space.provider === 'alibaba_cloud' && error instanceof Error
       ? /^Aliyun (DescribeInstances|DescribeDisks|TagResources) request failed with status ([1-5][0-9]{2})$/.exec(error.message) : null;
     if (space.provider === 'alibaba_cloud' && error instanceof AliyunResourceRequestError) {
@@ -1219,7 +1214,7 @@ export class ProvisioningWorkerService {
   }
 
   private async resolveRangeAccountContext(instance: RangeInstanceRecord, job: ProvisionJobRecord) {
-    if (!['alibaba_cloud','tencent_cloud','openstack'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
+    if (!['alibaba_cloud', 'openstack'].includes(instance.cloudProvider)) throw new Error('This cloud provider is not enabled for range provisioning or recovery');
     const bound = instance.resourceSummary?.executionContext;
     if (this.rangeProvisioner.mode === 'dry-run') {
       if (instance.resourceSummary?.creationAttempted || bound || (instance.resourceSummary?.mode !== 'dry-run' && this.rangeSummaryHasIds(instance.resourceSummary)))
@@ -1362,27 +1357,6 @@ export class ProvisioningWorkerService {
         (summary as any)[field] = value;
       }
     }
-    let recoverySourceJobId: string | undefined;
-    if (context.provider === 'tencent_cloud' && this.rangeProvisioner.recoverUntrackedResources) {
-      const assertions = this.rangeRecoveryAssertions(job, instance, input.signal);
-      // A failed first apply can have owned resources in its fenced state before
-      // the initial output was persisted. Recovery must include those inspected
-      // identities, while retaining the original account and ledger fences.
-      await this.rangeProvisioner.recoverUntrackedResources({ ...inspectedInput, knownResourceSummary: await this.tencentCleanupLedgerInventory({ ...current, resourceSummary: summary },context as SystemCloudAccountContext),
-        ...assertions },assertions.assertRecoveryClaim!,async (recovered,sourceJobId) => {
-        const sourceJob = await this.adminRepository.getProvisionJobById(sourceJobId);
-        if (!sourceJob || sourceJob.rangeInstanceId !== instance.id || !isProvisionResourceCreationJob(sourceJob) || !sourceJob.startedAt) throw new Error('Tencent recovery has no original submitted platform job');
-        recoverySourceJobId = sourceJobId;
-        const beforeRecovery = summary;
-        summary = { ...summary, natGatewayIds: { ...summary.natGatewayIds, ...recovered.natGatewayIds },
-          eipAllocationIds: { ...summary.eipAllocationIds, ...recovered.eipAllocationIds } };
-        const saved = await this.updateRangeForClaim(job,{ resourceSummary: summary });
-        await this.recordRangeResourceInventory(job,summary);
-        await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: saved, resourceSummary: summary,
-          previousResourceSummary: beforeRecovery, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
-          sourceProvisionJobId: sourceJobId, billingStartAt: instance.createdAt });
-      });
-    }
     const billingOptions: RangeBillingOptions = { previousResourceSummary };
     if (input.requirePersistedState && observed && this.isFrozenAliyunInventory(summary, context)) {
       const reported = new Set<string>();
@@ -1399,7 +1373,7 @@ export class ProvisioningWorkerService {
     await this.recordRangeResourceInventory(job, summary);
     await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance: persisted,
       resourceSummary: summary, regionId: context.defaultRegion, cloudAccountUid: context.accountUid,
-      sourceProvisionJobId: recoverySourceJobId ?? job.id, billingStartAt: instance.createdAt, ...billingOptions });
+      sourceProvisionJobId: job.id, billingStartAt: instance.createdAt, ...billingOptions });
     return persisted;
   }
 
@@ -1447,20 +1421,14 @@ export class ProvisioningWorkerService {
       const disks: AttachedDiskInventory =
         context.provider === 'openstack'
           ? await this.readOpenStackAttachedDiskInventory(context, instanceId)
-          : context.provider === 'tencent_cloud'
-            ? await readTencentAttachedDiskInventory(context as SystemCloudAccountContext, instanceId, {
-                systemDiskIds: knownSystemDiskIds,
-                dataDiskIds: knownDataDiskIds,
-                previouslyInventoried: inventoriedHostIds.has(instanceId),
-              }, expectedTags)
-            : await readAttachedDiskInventory({
-                rpc: (action, parameters) => this.performAliyunRpcRequest({
-                  endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
-                  accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters },
-                }),
-                instanceId, knownSystemDiskIds, knownDataDiskIds,
-                previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
-              });
+          : await readAttachedDiskInventory({
+              rpc: (action, parameters) => this.performAliyunRpcRequest({
+                endpoint: `ecs.${context.defaultRegion}.aliyuncs.com`, version: ALICLOUD_ECS_API_VERSION, action,
+                accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret, parameters: { RegionId: context.defaultRegion, ...parameters },
+              }),
+              instanceId, knownSystemDiskIds, knownDataDiskIds,
+              previouslyInventoried: inventoriedHostIds.has(instanceId), expectedTags,
+            });
       return { hostKey, instanceId, disks };
     });
     const inventories = [];
@@ -1913,8 +1881,7 @@ export class ProvisioningWorkerService {
       cloudAccountContextId?: string | null;
     },
   ) {
-    const summary = instance.cloudProvider === 'tencent_cloud'
-      ? await this.tencentCleanupLedgerInventory(instance,runtimeConfig as SystemCloudAccountContext) : instance.resourceSummary;
+    const summary = instance.resourceSummary;
     for (let attempt = 0; attempt < DESTROY_VERIFICATION_ATTEMPTS; attempt += 1) {
       const residualResources = await this.findResidualCloudResources(
         summary,
@@ -1935,26 +1902,6 @@ export class ProvisioningWorkerService {
         `Residual cloud resources still exist after destroy: ${residualResources.join(', ')}`,
       );
     }
-  }
-
-  private async tencentCleanupLedgerInventory(instance: RangeInstanceRecord, account: SystemCloudAccountContext): Promise<RangeResourceSummary> {
-    const bound = instance.resourceSummary?.executionContext;
-    if (account.provider !== 'tencent_cloud' || !account.accountUidResolved || !bound || bound.provider && bound.provider !== account.provider
-      || bound.cloudAccountContextId !== account.cloudAccountContextId || bound.cloudAccountUid !== account.accountUid || bound.regionId !== account.defaultRegion || bound.zoneId !== account.defaultZoneId)
-      throw new Error('Tencent cleanup ledger verification requires the original frozen account context');
-    const summary: RangeResourceSummary = { ...instance.resourceSummary!, hostIds: { ...instance.resourceSummary?.hostIds },
-      dataDiskIds: { ...instance.resourceSummary?.dataDiskIds }, eipAllocationIds: { ...instance.resourceSummary?.eipAllocationIds }, natGatewayIds: { ...instance.resourceSummary?.natGatewayIds } };
-    const ledger = await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: instance.id });
-    for (const row of ledger.filter(row => !row.releasedAt && !['image','snapshot'].includes(row.cloudResourceType))) {
-      if (row.rangeInstanceId !== instance.id || row.cloudProvider !== account.provider || row.cloudAccountUid !== account.accountUid || row.regionId !== bound.regionId || row.ownerUserId !== instance.ownerUserId)
-        throw new Error('Tencent cleanup ledger contains an unverified owner or source account');
-      const fields = { ecs: 'hostIds', disk: 'dataDiskIds', eip: 'eipAllocationIds', nat_gateway: 'natGatewayIds' } as const;
-      if (row.cloudResourceType === 'snat_entry' || row.cloudResourceType === 'dnat_entry') continue;
-      const field = fields[row.cloudResourceType as keyof typeof fields];
-      if (!field) throw new Error('Tencent cleanup cannot release an unsupported billable resource type');
-      summary[field]![`ledger:${row.id}`] = row.cloudResourceId;
-    }
-    return summary;
   }
 
   private async findOpenStackResidualResources(
@@ -2124,24 +2071,6 @@ export class ProvisioningWorkerService {
     return [...residual];
   }
 
-  private async findTencentResidualResources(summary: RangeResourceSummary, account: SystemCloudAccountContext): Promise<string[]> {
-    const bound = summary.executionContext;
-    if (!bound || bound.provider && bound.provider !== 'tencent_cloud' || account.provider !== 'tencent_cloud' || !account.accountUidResolved || bound.cloudAccountUid !== account.accountUid || bound.cloudAccountContextId !== account.cloudAccountContextId || bound.regionId !== account.defaultRegion) throw new Error('Tencent cleanup requires the exact frozen execution identity');
-    if (summary.retiredResources && !summary.retiredResources.executionContext) throw new Error('Tencent retired cleanup requires its original frozen execution identity');
-    const ids: Array<['ecs'|'disk'|'vpc'|'vswitch'|'security_group'|'network_acl'|'eni'|'nat'|'eip',string[]]> = [
-      ['ecs',Object.values(summary.hostIds ?? {})], ['disk',inventoryDiskIds(summary)], ['vpc',summary.vpcId ? [summary.vpcId] : []],
-      ['vswitch',Object.values(summary.subnetIds ?? {})], ['security_group',Object.values(summary.securityGroupIds ?? {})], ['network_acl',Object.values(summary.networkAclIds ?? {})],
-      ['eni',Object.values(summary.secondaryNetworkInterfaceIds ?? {})], ['nat',Object.values(summary.natGatewayIds ?? {})],
-      ['eip',[summary.eipAllocationId,...Object.values(summary.eipAllocationIds ?? {})].filter((id): id is string => Boolean(id))],
-    ];
-    const results = await Promise.allSettled(ids.filter(([,values]) => values.length).map(async ([kind,values]) => (await describeTencentResourceInventory(account,kind,{ ids: [...new Set(values)] })).map(resource => `${kind}:${resource.id}`)));
-    const failed = results.find((value): value is PromiseRejectedResult => value.status === 'rejected');
-    if (failed) throw failed.reason;
-    const residual = results.flatMap(value => value.status === 'fulfilled' ? value.value : []);
-    if (summary.retiredResources) residual.push(...await this.findTencentResidualResources({ ...summary.retiredResources, retiredResources: null },account));
-    return residual;
-  }
-
   private async findResidualCloudResources(
     resourceSummary: RangeResourceSummary | null,
     runtimeConfig: {
@@ -2158,7 +2087,6 @@ export class ProvisioningWorkerService {
       return [];
     }
 
-    if ('provider' in runtimeConfig && runtimeConfig.provider === 'tencent_cloud') return this.findTencentResidualResources(resourceSummary, runtimeConfig as SystemCloudAccountContext);
     if ('provider' in runtimeConfig && runtimeConfig.provider === 'openstack') return this.findOpenStackResidualResources(resourceSummary, runtimeConfig as ResolvedProvisioningRuntimeConfig, rangeInstanceId);
     const regionId = runtimeConfig.defaultRegion;
     const residualResources: string[] = [];
@@ -2727,20 +2655,13 @@ export class ProvisioningWorkerService {
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
     const execute = async (): Promise<ResponsePayload> => {
-      const query = signAliyunRpcQuery(
-        {
-          Action: input.action,
-          AccessKeyId: input.accessKeyId,
-          Format: 'JSON',
-          SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-          SignatureNonce: randomUUID(),
-          SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-          Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          Version: input.version,
-          ...(input.parameters ?? {}),
-        },
-        input.accessKeySecret,
-      );
+      const query = buildAliyunSignedRpcQuery({
+        action: input.action,
+        accessKeyId: input.accessKeyId,
+        accessKeySecret: input.accessKeySecret,
+        version: input.version,
+        parameters: input.parameters,
+      });
 
       const response = await fetch(`https://${input.endpoint}/?${query}`, {
         method: 'GET',

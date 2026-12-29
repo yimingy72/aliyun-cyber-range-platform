@@ -21,7 +21,7 @@ import { PlatformAccessService } from '../authorization/platform-access.service'
 import { recordPlatformAudit } from '../authorization/platform-audit';
 import { PrismaService } from '../database/prisma.service';
 import { resolveMcpPublicUrl } from '../config/platform-public-url';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 
 export const MCP_CONFIG_ROW_ID = 'default';
 const MAX_AGENT_PROMPT_LENGTH = 2000;

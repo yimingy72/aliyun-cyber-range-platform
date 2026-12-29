@@ -148,19 +148,16 @@ describe('OpenStack types, identifiers, accountUid, and region/AZ validation', (
     expect(() => rewriteNoVncConsoleUrl('javascript:alert(1)')).toThrow('http or https');
   });
 
-  it('relaxes region and AZ validation for OpenStack while keeping Alibaba/Tencent strict', () => {
+  it('relaxes region and AZ validation for OpenStack while keeping Alibaba strict', () => {
     expect(isRegionId('RegionOne', 'openstack')).toBe(true);
     expect(isRegionId('DC1_Lab.01:prod', 'openstack')).toBe(true);
     expect(isRegionId('RegionOne', 'alibaba_cloud')).toBe(false);
-    expect(isRegionId('RegionOne', 'tencent_cloud')).toBe(false);
     expect(isRegionId('cn-hangzhou', 'alibaba_cloud')).toBe(true);
 
     expect(isZoneId('nova', 'RegionOne', 'openstack')).toBe(true);
     expect(isZoneId('az-compute-01', 'RegionOne', 'openstack')).toBe(true);
     expect(isZoneId('nova', 'cn-hangzhou', 'alibaba_cloud')).toBe(false);
     expect(isZoneId('cn-hangzhou-h', 'cn-hangzhou', 'alibaba_cloud')).toBe(true);
-    expect(isZoneId('ap-shanghai-2', 'ap-shanghai', 'tencent_cloud')).toBe(true);
-    expect(isZoneId('ap-beijing-1', 'ap-shanghai', 'tencent_cloud')).toBe(false);
   });
 
   it('sanitizes OpenStack providerConfig and rewrites noVNC console URLs', () => {

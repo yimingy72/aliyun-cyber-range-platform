@@ -6,7 +6,7 @@ import { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { FAILED_CREATE_CLEANUP_PROOF_STEP, FAILED_CREATE_SWITCH_PROOF_STEP, readFailedCreateCleanupProof, type FailedCreateCleanupProof } from './failed-create-cleanup-evidence';
 import { discoveryRegion, isRegionId, isZoneId, listCloudRegions, listCloudZones } from './cloud-region-discovery';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import type { SaveCloudAccountContextDto } from './dto/cloud-account-context.dto';
 import type {
   OpenStackConnectionTestDto,
@@ -34,7 +34,6 @@ import {
   isSameRegistryOrigin,
 } from '../container-runtime/container-registry-client';
 import { extractRegistryHostPort } from '../container-runtime/registry-endpoint';
-import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope, type CloudWorkspaceProvider } from '../auth/cloud-workspace-scope';
 
 const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
@@ -149,7 +148,7 @@ export class CloudAccountContextsService {
     }
 
     if (options.requireReady && context.status !== 'ready') {
-      const label = context.provider === 'tencent_cloud' ? '腾讯云' : context.provider === 'openstack' ? 'OpenStack' : '阿里云';
+      const label = context.provider === 'openstack' ? 'OpenStack' : '阿里云';
       throw new BadRequestException(`当前${label}账号不可用，请先在云配置中修复。`);
     }
 
@@ -161,9 +160,6 @@ export class CloudAccountContextsService {
     }
 
     if (options.requireImageImportBucket) {
-      if (context.provider === 'tencent_cloud') {
-        throw new BadRequestException('腾讯云导入的专属 COS 来源由上传入口核验，请通过平台创建上传任务。');
-      }
       if (context.provider === 'openstack') {
         throw new BadRequestException('OpenStack 镜像直接上传至 Glance，无需配置外部对象存储桶。');
       }
@@ -187,73 +183,13 @@ export class CloudAccountContextsService {
       regionId: context.regionId,
       zoneId: context.zoneId,
       accessKeyId: context.accessKeyId,
-      accessKeySecret: context.provider === 'tencent_cloud' || context.provider === 'openstack' || context.accessKeySecret.startsWith('cloud-credential:v1:')
+      accessKeySecret: context.provider === 'openstack' || context.accessKeySecret.startsWith('cloud-credential:v1:')
         ? decryptCloudCredential(context.accessKeySecret, context) : context.accessKeySecret,
       imageImportBucket: context.imageImportBucket,
       ...(providerConfig ? { providerConfig } : {}),
       status: context.status,
       ...(context.cloudWorkspaceId ? { cloudWorkspaceId: context.cloudWorkspaceId } : {}),
     };
-  }
-
-  async saveTencentCloudContext(input: SaveCloudAccountContextDto): Promise<CloudAccountContextView> {
-    if (input?.imageImportBucket?.trim()) throw new BadRequestException('腾讯云导入使用平台自动创建的专属 COS Bucket，请勿填写已有桶。');
-    if (!input || input.provider !== 'tencent_cloud') {
-      throw new BadRequestException('新增云账号接口仅接受腾讯云账号；阿里云配置请使用现有云配置入口。');
-    }
-    const normalized = {
-      regionId: typeof input.regionId === 'string' ? input.regionId.trim() : '',
-      zoneId: typeof input.zoneId === 'string' ? input.zoneId.trim() : '',
-      accessKeyId: typeof input.accessKeyId === 'string' ? input.accessKeyId.trim() : '',
-      accessKeySecret: typeof input.accessKeySecret === 'string' ? input.accessKeySecret.trim() : '',
-    };
-    const explicitPlacement = input.regionId !== undefined || input.zoneId !== undefined;
-    if (explicitPlacement && (!isRegionId(normalized.regionId) || !normalized.zoneId.startsWith(`${normalized.regionId}-`)
-      || !/^[1-9]\d*$/.test(normalized.zoneId.slice(normalized.regionId.length + 1)))) {
-      throw new BadRequestException('腾讯云可用区必须属于所填写的地域。');
-    }
-    if (!normalized.accessKeyId || !normalized.accessKeySecret
-      || normalized.accessKeyId === '********' || normalized.accessKeySecret === '********'
-      || normalized.accessKeyId.length > 128 || normalized.accessKeySecret.length > 128
-      || /\s/.test(normalized.accessKeyId) || /\s/.test(normalized.accessKeySecret)) {
-      throw new BadRequestException('请显式填写有效的腾讯云 SecretId 和 SecretKey，不支持沿用其它云账号凭据。');
-    }
-    // Validate encryption before any cloud request or persistence.
-    const encryptionKey = readCloudCredentialEncryptionKey();
-    let accountUid: string;
-    try {
-      const identity = await requestTencentCloud<{ AccountId?: unknown }>({
-        service: 'sts', version: '2018-08-13', action: 'GetCallerIdentity',
-        regionId: normalized.regionId || discoveryRegion.tencent_cloud,
-        accessKeyId: normalized.accessKeyId, accessKeySecret: normalized.accessKeySecret,
-      });
-      if (typeof identity.AccountId !== 'string' || !/^[1-9]\d{0,19}$/.test(identity.AccountId)) {
-        throw new BadRequestException('腾讯云身份校验未返回有效的主账号 AccountId。');
-      }
-      accountUid = identity.AccountId;
-      if (explicitPlacement) {
-        const zones = await listCloudZones(input.provider, normalized, normalized.regionId).catch(() => [] as string[]);
-        if (!zones.includes(normalized.zoneId)) throw new BadRequestException('腾讯云可用区未通过云端校验，请检查地域、可用区和 CVM 查询权限。');
-      } else {
-        Object.assign(normalized, await this.bindingPlacement(input, accountUid));
-      }
-    } catch (error) {
-      if (error instanceof TencentCloudRequestError) {
-        throw new BadRequestException(`腾讯云账号只读校验失败（${error.code}），请检查凭据、查询权限和网络。`);
-      }
-      throw error;
-    }
-    const cloudWorkspace = await this.resolveBindingWorkspace('tencent_cloud', accountUid, input);
-    const data = {
-      provider: 'tencent_cloud' as const, accountUid, regionId: normalized.regionId,
-      cloudWorkspaceId: cloudWorkspace.id,
-      zoneId: normalized.zoneId, accessKeyId: normalized.accessKeyId,
-      accessKeySecret: encryptCloudCredential(normalized.accessKeySecret, { provider: 'tencent_cloud', accountUid, regionId: normalized.regionId, accessKeyId: normalized.accessKeyId }, encryptionKey),
-      displayName: `腾讯云 ${accountUid} · ${normalized.regionId}`,
-      isActive: false, status: 'ready' as const, imageImportBucket: '',
-      bucketStatus: 'unconfigured', lastError: null, lastVerifiedAt: new Date(),
-    };
-    return this.commitVerifiedBinding(data, input, cloudWorkspace.archivedAt ?? null);
   }
 
   async saveOpenStackContext(input: SaveCloudAccountContextDto): Promise<CloudAccountContextView> {
@@ -787,7 +723,6 @@ export class CloudAccountContextsService {
 
   async saveAccountBinding(input: SaveCloudAccountContextDto): Promise<CloudAccountContextView> {
     return runInSystemCloudWorkspaceScope(async () => {
-      if (input.provider === 'tencent_cloud') return this.saveTencentCloudContext(input);
       if (input.provider === 'openstack') return this.saveOpenStackContext(input);
       if (input.provider !== 'alibaba_cloud') throw new BadRequestException('不支持该云厂商。');
       const encryptionKey = readCloudCredentialEncryptionKey();
@@ -883,9 +818,7 @@ export class CloudAccountContextsService {
     }
     const defaultLabel = provider === 'alibaba_cloud'
       ? `阿里云 ${accountUid}`
-      : provider === 'tencent_cloud'
-        ? `腾讯云 ${accountUid}`
-        : `OpenStack ${projectLabel || accountUid}`;
+      : `OpenStack ${projectLabel || accountUid}`;
     try {
       return await this.prisma.cloudWorkspace.upsert({
         where: { provider_accountUid: { provider, accountUid } },
@@ -1227,13 +1160,19 @@ export class CloudAccountContextsService {
   }
 
   private async assertNoTaggedInstances(input: { rangeInstanceId: string; regionId: string; accessKeyId: string; accessKeySecret: string }) {
-    const query = signAliyunRpcQuery({
-      Action: 'DescribeInstances', AccessKeyId: input.accessKeyId, RegionId: input.regionId,
-      Format: 'JSON', SignatureMethod: ALICLOUD_SIGNATURE_METHOD, SignatureNonce: randomUUID(),
-      SignatureVersion: ALICLOUD_SIGNATURE_VERSION, Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      Version: '2014-05-26', PageNumber: '1', PageSize: '1',
-      'Tag.1.Key': 'RangeInstanceId', 'Tag.1.Value': input.rangeInstanceId,
-    }, input.accessKeySecret);
+    const query = buildAliyunSignedRpcQuery({
+      action: 'DescribeInstances',
+      accessKeyId: input.accessKeyId,
+      accessKeySecret: input.accessKeySecret,
+      service: 'ecs',
+      regionId: input.regionId,
+      parameters: {
+        PageNumber: '1',
+        PageSize: '1',
+        'Tag.1.Key': 'RangeInstanceId',
+        'Tag.1.Value': input.rangeInstanceId,
+      },
+    });
     let payload: unknown;
     try {
       const response = await fetch(`https://ecs.${input.regionId}.aliyuncs.com/?${query}`, { signal: AbortSignal.timeout(15_000) });
@@ -1256,19 +1195,12 @@ export class CloudAccountContextsService {
   }
 
   private async resolveAccountUid(accessKeyId: string, accessKeySecret: string) {
-    const query = signAliyunRpcQuery(
-      {
-        Action: 'GetCallerIdentity',
-        AccessKeyId: accessKeyId,
-        Format: 'JSON',
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: ALICLOUD_STS_API_VERSION,
-      },
+    const query = buildAliyunSignedRpcQuery({
+      action: 'GetCallerIdentity',
+      accessKeyId,
       accessKeySecret,
-    );
+      service: 'sts',
+    });
     let response: Response;
 
     try {

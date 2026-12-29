@@ -58,8 +58,8 @@ describe('patrol creation authority is independent of observation', () => {
     const [inventory] = await f.read(); expect(inventory.resources).toContainEqual({ type: 'ecs', id: f.ids.new });
     expect(inventory.proven.size).toBe(0);
   });
-  it.each(['alibaba_cloud', 'tencent_cloud'] as const)('proves actual %s update host and only its exact implicit system disk', async provider => {
-    const f = await fixture(provider); let update: any;
+  it('proves actual alibaba_cloud update host and only its exact implicit system disk', async () => {
+    const f = await fixture('alibaba_cloud'); let update: any;
     await runInCloudWorkspace(f.scope, async () => {
       update = await f.job('update', 'update');
       await f.log(update.id, 'range_resource_inventory', f.observation);
@@ -69,17 +69,14 @@ describe('patrol creation authority is independent of observation', () => {
     expect(inventory.birthSources.get(`disk:${f.ids.newDisk}`)).toBe(update.id);
     expect(inventory.birthSources.has(`ecs:${f.ids.old}`)).toBe(false); expect(inventory.birthSources.has(`disk:${f.ids.oldDisk}`)).toBe(false);
   });
-  it.each(['alibaba_cloud', 'tencent_cloud'] as const)('accepts exact %s network creation identities including native rule IDs', async provider => {
-    const f = await fixture(provider);
-    const entities = provider === 'alibaba_cloud'
-      ? [['vpc','vpc-new','alicloud_vpc'], ['vswitch','vsw-new','alicloud_vswitch'], ['security_group','sg-new','alicloud_security_group'],
-        ['network_acl','nacl-new','alicloud_network_acl'], ['eni','eni-new','alicloud_network_interface'], ['nat_gateway','ngw-new','alicloud_nat_gateway'],
-        ['eip','eip-new','alicloud_eip_address'], ['route_table','vtb-new','alicloud_route_table'],
-        ['snat_entry','stb-new:snat-new','alicloud_snat_entry'], ['dnat_entry','ftb-new:fwd-new','alicloud_forward_entry']]
-      : [['vpc','vpc-new','tencentcloud_vpc'], ['vswitch','subnet-new','tencentcloud_subnet'], ['security_group','sg-new','tencentcloud_security_group'],
-        ['network_acl','acl-new','tencentcloud_vpc_acl'], ['eni','eni-new','tencentcloud_eni'], ['nat_gateway','nat-new','tencentcloud_nat_gateway'],
-        ['eip','eip-new','tencentcloud_eip'], ['route_table','rtb-new','tencentcloud_route_table'],
-        ['snat_entry','nat-new#subnet-new','tencentcloud_nat_gateway_snat'], ['dnat_entry','TCP://vpc-new:nat-new@203.0.113.1:3389','tencentcloud_dnat']];
+  it('accepts exact alibaba_cloud network creation identities including native rule IDs', async () => {
+    const f = await fixture('alibaba_cloud');
+    const entities = [
+      ['vpc','vpc-new','alicloud_vpc'], ['vswitch','vsw-new','alicloud_vswitch'], ['security_group','sg-new','alicloud_security_group'],
+      ['network_acl','nacl-new','alicloud_network_acl'], ['eni','eni-new','alicloud_network_interface'], ['nat_gateway','ngw-new','alicloud_nat_gateway'],
+      ['eip','eip-new','alicloud_eip_address'], ['route_table','vtb-new','alicloud_route_table'],
+      ['snat_entry','stb-new:snat-new','alicloud_snat_entry'], ['dnat_entry','ftb-new:fwd-new','alicloud_forward_entry'],
+    ];
     let source: any;
     await runInCloudWorkspace(f.scope, async () => {
       source = await f.job('update', 'update');
@@ -234,13 +231,13 @@ async function fixture(provider:'alibaba_cloud'|'tencent_cloud'='alibaba_cloud',
 }
 
 describe('confirmed inventory native cleanup without Terraform state',()=>{
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('deletes exact resources in dependency order on %s without state, init or apply',async provider=>{
-    const f=await fixture(provider);await runInCloudWorkspace(f.scope,()=>f.service.execute(f.job,f.instance,f.claim));
+  it('deletes exact resources in dependency order on alibaba_cloud without state, init or apply',async()=>{
+    const f=await fixture('alibaba_cloud');await runInCloudWorkspace(f.scope,()=>f.service.execute(f.job,f.instance,f.claim));
     expect(f.state.size).toBe(0);expect(f.alerts.alerts[0].status).toBe('resolved');
     const names=f.calls.map(call=>call.action);
-    expect(names.indexOf('DetachNetworkInterface')).toBeLessThan(names.indexOf(provider==='alibaba_cloud'?'DeleteInstances':'TerminateInstances'));
+    expect(names.indexOf('DetachNetworkInterface')).toBeLessThan(names.indexOf('DeleteInstances'));
     expect(names.indexOf('DeleteNatGateway')).toBeLessThan(names.indexOf('DeleteVpc'));
-    expect(names.indexOf(provider==='alibaba_cloud'?'ReleaseEipAddress':'ReleaseAddresses'))[provider==='alibaba_cloud'?'toBeLessThan':'toBeGreaterThan'](names.indexOf('DeleteNatGateway'));
+    expect(names.indexOf('ReleaseEipAddress')).toBeLessThan(names.indexOf('DeleteNatGateway'));
     expect(names.some(name=>/create|apply|init/i.test(name))).toBe(false);
   });
   it('rejects a forged creation receipt before any native deletion',async()=>{
@@ -274,10 +271,10 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
     });expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:expect.arrayContaining([{type:'nat_gateway',id:'ngw-owned'}])});
   });
   it('continues cleanup when ECS and its system disk were already released by the cloud timer',async()=>{
-    const f=await fixture('tencent_cloud');f.state.delete('ecs:ins-owned');f.state.delete('disk:disk-owned');f.state.delete('eni:eni-primary');
+    const f=await fixture('alibaba_cloud');f.state.delete('ecs:i-owned');f.state.delete('disk:d-owned');f.state.delete('eni:eni-primary');
     const secondary=f.state.get('eni:eni-owned');secondary.attachedInstanceId=null;
     await runInCloudWorkspace(f.scope,()=>f.service.execute(f.job,f.instance,f.claim));
-    expect(f.calls.some(call=>call.action==='TerminateInstances')).toBe(false);expect(f.state.size).toBe(0);
+    expect(f.calls.some(call=>call.action==='DeleteInstances')).toBe(false);expect(f.state.size).toBe(0);
   });
   it('dispatches the dedicated native branch before ordinary range destroy can depend on missing state',async()=>{
     const f=await fixture();await runInCloudWorkspace(f.scope,async()=>{
@@ -296,33 +293,27 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
     expect(f.calls).toHaveLength(0);expect(f.state.has('security_group:sg-owned')).toBe(true);
   });
   it('reconciles a lost delete response without sending a second deletion or claiming an unverified success',async()=>{
-    const f=await fixture('tencent_cloud',true),mutate=f.cloud.mutate.getMockImplementation()!;
-    f.cloud.mutate.mockImplementation(async(...args:any[])=>{const result=await (mutate as any)(...args);if(args[2]==='TerminateInstances')throw new Error('response lost');return result;});
+    const f=await fixture('alibaba_cloud',true),mutate=f.cloud.mutate.getMockImplementation()!;
+    f.cloud.mutate.mockImplementation(async(...args:any[])=>{const result=await (mutate as any)(...args);if(args[2]==='DeleteInstances')throw new Error('response lost');return result;});
     await runInCloudWorkspace(f.scope,()=>f.service.execute(f.job,f.instance,f.claim));
-    expect(f.calls.filter(call=>call.action==='TerminateInstances')).toHaveLength(1);expect(f.alerts.alerts[0].status).toBe('resolved');
+    expect(f.calls.filter(call=>call.action==='DeleteInstances')).toHaveLength(1);expect(f.alerts.alerts[0].status).toBe('resolved');
   });
-  it('accepts mandatory Tencent system-disk lifecycle only when native CVM and CBS identities agree',async()=>{
-    const f=await fixture('tencent_cloud',true);f.state.get('disk:disk-owned').raw.deleteWithInstance=null;
-    await runInCloudWorkspace(f.scope,()=>f.service.execute(f.job,f.instance,f.claim));
-    expect(f.alerts.alerts[0].status).toBe('resolved');expect(f.calls.map(call=>call.action)).toEqual(['TerminateInstances']);
-  });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('keeps %s hosts and disks when deletion lifecycle is explicitly false',async provider=>{
-    const f=await fixture(provider,true),diskId=provider==='alibaba_cloud'?'d-owned':'disk-owned';
-    f.state.get(`disk:${diskId}`).raw=provider==='alibaba_cloud'?{DeleteWithInstance:false}:{diskUsage:'SYSTEM_DISK',deleteWithInstance:false};
+  it('keeps alibaba_cloud hosts and disks when deletion lifecycle is explicitly false',async()=>{
+    const f=await fixture('alibaba_cloud',true),diskId='d-owned';
+    f.state.get(`disk:${diskId}`).raw={DeleteWithInstance:false};
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));
     expect(f.calls).toHaveLength(0);expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:expect.arrayContaining([{type:'disk',id:diskId}])});
     const logs=await runInCloudWorkspace(f.scope,()=>f.repo.listProvisionJobStepLogs(f.job.id));
     expect(logs.find(row=>row.stepName==='confirmed_inventory_remaining')?.message).toContain('system_disk_lifecycle_unverified');
   });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('keeps an unverified %s disk lifecycle instead of guessing',async provider=>{
-    const f=await fixture(provider,true),hostId=provider==='alibaba_cloud'?'i-owned':'ins-owned',diskId=provider==='alibaba_cloud'?'d-owned':'disk-owned';
-    if(provider==='alibaba_cloud')f.state.get(`disk:${diskId}`).raw={};
-    else f.state.get(`ecs:${hostId}`).raw.detail.systemDiskId='disk-other';
+  it('keeps an unverified alibaba_cloud disk lifecycle instead of guessing',async()=>{
+    const f=await fixture('alibaba_cloud',true),diskId='d-owned';
+    f.state.get(`disk:${diskId}`).raw={};
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));
     expect(f.calls).toHaveLength(0);expect(f.alerts.alerts[0].status).toBe('failed');
   });
-  it.each(['alibaba_cloud','tencent_cloud'] as const)('never uses a data-disk deletion API for a %s residual system disk after host disappearance',async provider=>{
-    const f=await fixture(provider,true),hostId=provider==='alibaba_cloud'?'i-owned':'ins-owned',diskId=provider==='alibaba_cloud'?'d-owned':'disk-owned';
+  it('never uses a data-disk deletion API for an alibaba_cloud residual system disk after host disappearance',async()=>{
+    const f=await fixture('alibaba_cloud',true),hostId='i-owned',diskId='d-owned';
     f.state.delete(`ecs:${hostId}`);f.state.delete('eni:eni-primary');f.state.get(`disk:${diskId}`).attachedInstanceId=null;
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));
     expect(f.calls).toHaveLength(0);expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:[{type:'disk',id:diskId}]});

@@ -6,7 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
 import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
-import type { SessionUserProfile } from '../src/admin/admin-user-auth';
+import type { SessionUserProfile } from '../src/auth/admin-auth.types';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from '../src/admin/cloud-account-contexts.service';
 import { ImageImportsController } from '../src/admin/image-imports.controller';
 import { ImageImportsService } from '../src/admin/image-imports.service';
@@ -369,7 +369,7 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
         ),
       );
 
-      const uploadToken = created.upload.headers['X-Upload-Session-Token'];
+      const uploadToken = (created.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'];
       const streamedBuffers: Buffer[] = [];
 
       const createRecordSpy = jest
@@ -580,7 +580,7 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
           Readable.from([Buffer.alloc(16, 0x41)]),
           {
             contentLengthHeader: '16',
-            uploadSessionToken: createdA.upload.headers['X-Upload-Session-Token'],
+            uploadSessionToken: (createdA.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
           },
           OWNER,
         );
@@ -634,7 +634,7 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
           createdB.job.id,
           Readable.from([Buffer.alloc(8, 1), Buffer.alloc(8, 2)]), // 16 bytes > declared 10 bytes
           {
-            uploadSessionToken: createdB.upload.headers['X-Upload-Session-Token'],
+            uploadSessionToken: (createdB.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
           },
           OWNER,
         ),
@@ -684,7 +684,7 @@ describe('OpenStack Glance v2 streaming image import & worker convergence', () =
         Readable.from([Buffer.alloc(12, 0x55)]),
         {
           contentLengthHeader: '12',
-          uploadSessionToken: created.upload.headers['X-Upload-Session-Token'],
+          uploadSessionToken: (created.upload as { headers: Record<string, string> }).headers['X-Upload-Session-Token'],
         },
         OWNER,
       );

@@ -33,8 +33,6 @@ import { ImageCatalogController } from './admin/image-catalog.controller';
 import { PlatformContainerImagesController } from './admin/platform-container-images.controller';
 import { PlatformContainerImagesService } from './admin/platform-container-images.service';
 import { ImageCatalogService } from './admin/image-catalog.service';
-import { TencentCloudCatalogController } from './admin/tencent-cloud-catalog.controller';
-import { TencentCloudCatalogService } from './admin/tencent-cloud-catalog.service';
 import { OpenStackCatalogController } from './admin/openstack-catalog.controller';
 import { OpenStackContainerImagesController } from './admin/openstack-container-images.controller';
 import { OpenStackContainerImagesService } from './admin/openstack-container-images.service';
@@ -92,14 +90,11 @@ import { ClassIdentityWorkerService } from './teaching/class-identity-worker.ser
 import { TeachingClassService } from './teaching/teaching-class.service';
 import { LearnerAuthController } from './identity/learner-auth.controller';
 import { LearnerAuthService } from './identity/learner-auth.service';
-import { IdentityImportController } from './identity/identity-import.controller';
-import { IdentityImportService } from './identity/identity-import.service';
 import { KeycloakAccountProvisioner } from './identity/keycloak-account-provisioner';
 import { CloudWorkspaceInterceptor } from './auth/cloud-workspace.interceptor';
 import { McpResponseInterceptor } from './auth/mcp-response.interceptor';
 import { ImageImportsController } from './admin/image-imports.controller';
 import { ImageImportsService } from './admin/image-imports.service';
-import { TencentCosManagedBucketService, TENCENT_COS_BUCKETS } from './admin/tencent-cos-managed-bucket.service';
 import { ImageImportsWorkerService } from './admin/image-imports-worker.service';
 import { ImageExportsController } from './admin/image-exports.controller';
 import { ImageExportsService } from './admin/image-exports.service';
@@ -120,7 +115,6 @@ import { BillingBssClient } from './admin/billing-bss-client';
 import { BillingDiagnosticsService } from './admin/billing-diagnostics.service';
 import { BillingController } from './admin/billing.controller';
 import { BillingService } from './admin/billing.service';
-import { TencentBillingClient } from './admin/tencent-billing-client';
 import { BillingSyncService } from './admin/billing-sync.service';
 import { BillingOssBindingController } from './admin/billing-oss-binding.controller';
 import { BillingOssBindingService } from './admin/billing-oss-binding.service';
@@ -133,12 +127,9 @@ import { AliyunVpcReadPacingService } from './admin/aliyun-vpc-read-pacing.servi
 import { OPENSTACK_CONTAINER_CLEANUP_HOOK, ResourceAlertReclaimer } from './admin/resource-alert-reclaimer';
 import { PlatformImagesController } from './admin/platform-images.controller';
 import { PlatformImageTagsController } from './admin/platform-image-tags.controller';
-import { AdminUsersController } from './admin/admin-users.controller';
-import { AdminUsersService } from './admin/admin-users.service';
-import { KeycloakAdminService } from './admin/keycloak-admin.service';
 import { OidcJwtVerifier } from './admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from './admin/oidc-principal-resolver';
-import { KeycloakIdentityService, usesKeycloakRoles } from './auth/keycloak-identity.service';
+import { KeycloakIdentityService } from './auth/keycloak-identity.service';
 import { PlatformAccountsController, TeachingTeachersController } from './identity/platform-accounts.controller';
 import { PlatformAccountsService } from './identity/platform-accounts.service';
 import { WorkspaceRangeOperationsService } from './admin/workspace-range-operations.service';
@@ -164,7 +155,6 @@ import { SingleInstancesService } from './admin/single-instances.service';
 import { AppController } from './app.controller';
 import { PrismaAdminRepository } from './database/prisma-admin.repository';
 import { PrismaService } from './database/prisma.service';
-import { OidcAdminBootstrapService } from './oidc-admin-bootstrap.service';
 import { OperationControlService } from './operations/operation-control.service';
 import { CidrPoolService } from './provisioning/cidr-pool.service';
 import { DryRunRangeProvisioner } from './provisioning/dry-run-range-provisioner';
@@ -200,7 +190,6 @@ function resolveProjectRootDir() {
   controllers: [
     AppController,
     WorkbenchHomeController,
-    ...(usesKeycloakRoles() ? [] : [AdminUsersController]),
     ScenariosController,
     RangesController,
     ProvisionJobsController,
@@ -212,7 +201,6 @@ function resolveProjectRootDir() {
     ImageCatalogController,
     AcrCatalogController,
     PlatformContainerImagesController,
-    TencentCloudCatalogController,
     OpenStackCatalogController,
     OpenStackContainerImagesController,
     PlatformPortMappingController,
@@ -245,7 +233,6 @@ function resolveProjectRootDir() {
     TeachingLegacyImportReconciliationController,
     TeachingLearnerAccountsController,
     TeachingLearnerPasswordResetsController,
-    IdentityImportController,
     LearnerAuthController,
     AuthorizationController,
     PlatformAccountsController,
@@ -261,14 +248,11 @@ function resolveProjectRootDir() {
     ImageCatalogService,
     AcrCatalogService,
     PlatformContainerImagesService,
-    TencentCloudCatalogService,
     CloudAccountContextsService,
     CloudWorkspacesService,
     { provide: APP_INTERCEPTOR, useClass: CloudWorkspaceInterceptor },
     { provide: APP_INTERCEPTOR, useClass: McpResponseInterceptor },
     ImageImportsService,
-    TencentCosManagedBucketService,
-    { provide: TENCENT_COS_BUCKETS, useExisting: TencentCosManagedBucketService },
     ImageImportsWorkerService,
     ImageExportsService,
     ImageExportsWorkerService,
@@ -364,7 +348,7 @@ function resolveProjectRootDir() {
           clientKeyPem: readPemFromEnvOrFile('OPENSTACK_DOCKER_CLIENT_KEY_PEM', 'OPENSTACK_DOCKER_CLIENT_KEY_PATH'),
           timeoutMs: resolveDockerApiTimeoutMs(),
           imageOperationTimeoutMs: resolveDockerImageTimeoutMs(),
-          privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost(),
+          privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost() || undefined,
         }),
     },
     ContainerHostPoolService,
@@ -413,8 +397,6 @@ function resolveProjectRootDir() {
     ResourcePatrolCloudClient,
     AliyunVpcReadPacingService,
     ResourceAlertReclaimer,
-    TencentBillingClient,
-    ...(usesKeycloakRoles() ? [] : [AdminUsersService, KeycloakAdminService, OidcAdminBootstrapService]),
     OidcJwtVerifier,
     OidcPrincipalResolver,
     KeycloakIdentityService,
@@ -438,7 +420,6 @@ function resolveProjectRootDir() {
     TeachingLearnerLifecycleService,
     TeachingLearnerPasswordResetsService,
     ClassIdentityWorkerService,
-    IdentityImportService,
     LearnerAuthService,
     RangeTemplatesService,
     RangeInstancesService,

@@ -12,15 +12,13 @@ describe('AdminAuthGuard', () => {
     ).toBe(true);
   });
 
-  it('keeps cloud source access admin-only while allowing users to browse and collect from 墨攻', () => {
+  it('keeps cloud source access admin-only', () => {
     const guard = new AdminAuthGuard({} as never, {} as never);
     const allowsUser = (path: string, method: string) =>
       (guard as unknown as { isAuthenticatedUserRoute: (pathname: string, method: string) => boolean }).isAuthenticatedUserRoute(path, method);
     expect(allowsUser('/admin/image-catalog/public', 'GET')).toBe(false);
     expect(allowsUser('/admin/image-catalog/custom', 'GET')).toBe(false);
-    expect(allowsUser('/admin/image-catalog/mogong', 'GET')).toBe(true);
-    expect(allowsUser('/admin/image-catalog/mogong/12/collect', 'POST')).toBe(true);
-    expect(allowsUser('/admin/image-catalog/mogong/sync', 'POST')).toBe(false);
+    expect(allowsUser('/admin/image-catalog/mogong', 'GET')).toBe(false);
   });
 
   it('rejects legacy non-jwt bearer tokens', async () => {

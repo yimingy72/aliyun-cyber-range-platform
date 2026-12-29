@@ -1,4 +1,14 @@
 import { createHash, X509Certificate } from 'node:crypto';
+import {
+  IPV4_STRICT_PATTERN,
+  isBlockedMetadataHost,
+  isForbiddenRemoteEndpointHost,
+  isValidIpv4OrIpv6Cidr as isValidCidr,
+  isWildcardCidr,
+  parseIpv4CidrRange,
+} from '@aliyun-cyber-range/scenario-runtime/compiled';
+
+export { isBlockedMetadataHost, isForbiddenRemoteEndpointHost, isValidCidr, isWildcardCidr };
 
 export type OpenStackAuthType = 'application_credential' | 'password';
 export type OpenStackEndpointInterface = 'public' | 'internal';
@@ -476,154 +486,6 @@ const OPENSTACK_UUID_V4_PATTERN =
 const OPENSTACK_HEX_ID_PATTERN = /^[0-9a-f]{32}$/i;
 const OPENSTACK_REGION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const OPENSTACK_ZONE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
-const IPV4_PATTERN =
-  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-const IPV4_CIDR_PATTERN =
-  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\/(?:[0-9]|[12]\d|3[0-2])$/;
-const IPV6_CIDR_PATTERN = /^[0-9a-fA-F:]+\/(?:[0-9]|[1-9]\d|1[01]\d|12[0-8])$/;
-const CONTAINER_INTERNAL_SHORT_HOSTS = new Set([
-  'registry',
-  'api',
-  'web',
-  'mcp',
-  'keycloak',
-  'postgres',
-  'keycloak-postgres',
-  'caddy',
-  'caddy-direct',
-  'provisioner-worker',
-  'billing-worker',
-]);
-
-export function isValidCidr(value: string): boolean {
-  const trimmed = value.trim();
-  if (IPV4_CIDR_PATTERN.test(trimmed)) return true;
-  if (trimmed.includes(':') && IPV6_CIDR_PATTERN.test(trimmed)) return true;
-  return false;
-}
-
-/**
- * Detects any wildcard `/0` CIDR prefix (including non-canonical forms like `10.0.0.0/0` or `0:0:0:0:0:0:0:0/0`).
- */
-export function isWildcardCidr(value: string): boolean {
-  const trimmed = value.trim();
-  const slashIdx = trimmed.lastIndexOf('/');
-  if (slashIdx < 0) return false;
-  const prefix = trimmed.slice(slashIdx + 1).trim();
-  return /^0+$/.test(prefix);
-}
-
-function expandIpv6Groups(rawIp: string): number[] | null {
-  if (!rawIp.includes(':')) return null;
-  let work = rawIp;
-  const lastColon = work.lastIndexOf(':');
-  const tail = work.slice(lastColon + 1);
-  if (tail.includes('.')) {
-    if (!IPV4_PATTERN.test(tail)) return null;
-    const octets = tail.split('.').map(Number);
-    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
-    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
-    work = `${work.slice(0, lastColon + 1)}${hi}:${lo}`;
-  }
-  const parts = work.split('::');
-  if (parts.length > 2) return null;
-  const left = parts[0] ? parts[0].split(':') : [];
-  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
-  const missing = 8 - (left.length + right.length);
-  if (parts.length === 1 && missing !== 0) return null;
-  if (parts.length === 2 && missing < 0) return null;
-  const full = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  const groups: number[] = [];
-  for (const g of full) {
-    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
-    groups.push(Number.parseInt(g, 16));
-  }
-  return groups;
-}
-
-function extractMappedIpv4FromIpv6Groups(groups: number[]): string | null {
-  const isMapped =
-    groups[0] === 0 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0xffff;
-  if (!isMapped) return null;
-  const hi = groups[6]!;
-  const lo = groups[7]!;
-  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-}
-
-function isForbiddenIpv4Address(ipv4: string): boolean {
-  return (
-    ipv4.startsWith('127.') ||
-    ipv4.startsWith('0.') ||
-    ipv4.startsWith('169.254.') ||
-    isBlockedMetadataHost(ipv4)
-  );
-}
-
-const VALID_MULTI_LABEL_DNS_PATTERN =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-
-export function isForbiddenRemoteEndpointHost(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!normalized) return true;
-  if (
-    normalized.includes('/') ||
-    normalized.includes('\\') ||
-    normalized.includes('..') ||
-    normalized.startsWith('.') ||
-    normalized.endsWith('.')
-  ) {
-    return true;
-  }
-  if (
-    normalized === 'localhost' ||
-    normalized.endsWith('.localhost') ||
-    isForbiddenIpv4Address(normalized) ||
-    isBlockedMetadataHost(normalized)
-  ) {
-    return true;
-  }
-  if (normalized.includes(':')) {
-    const groups = expandIpv6Groups(normalized);
-    if (!groups) return true;
-    const isUnspecified = groups.every((g) => g === 0);
-    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
-    const isLinkLocal = (groups[0]! & 0xffc0) === 0xfe80;
-    const isAwsMetadataV6 =
-      groups[0] === 0xfd00 &&
-      groups[1] === 0x0ec2 &&
-      groups[2] === 0 &&
-      groups[3] === 0 &&
-      groups[4] === 0 &&
-      groups[5] === 0 &&
-      groups[6] === 0 &&
-      groups[7] === 0x0254;
-    if (isUnspecified || isLoopback || isLinkLocal || isAwsMetadataV6) {
-      return true;
-    }
-    const mappedIpv4 = extractMappedIpv4FromIpv6Groups(groups);
-    if (mappedIpv4 && isForbiddenIpv4Address(mappedIpv4)) {
-      return true;
-    }
-    return false;
-  }
-  if (CONTAINER_INTERNAL_SHORT_HOSTS.has(normalized)) {
-    return true;
-  }
-  if (IPV4_PATTERN.test(normalized)) {
-    return false;
-  }
-  // Reject bare single-label hostnames, malformed labels, or dot-segment traversal like ".."
-  if (!VALID_MULTI_LABEL_DNS_PATTERN.test(normalized)) {
-    return true;
-  }
-  return false;
-}
 
 export function normalizeOpenStackNoVncUpstreamUrl(raw: string): string {
   const normalized = normalizeOpenStackAuthUrl(raw);
@@ -908,7 +770,7 @@ function sanitizeOpenStackContainerHostPoolConfig(raw: unknown): OpenStackContai
     throw new Error('containerHostPool.managementSubnetId 必须是有效的 OpenStack UUID');
   }
   const managementSubnetCidr = readOptStr('managementSubnetCidr', 64);
-  if (managementSubnetCidr && !IPV4_CIDR_PATTERN.test(managementSubnetCidr)) {
+  if (managementSubnetCidr && !parseIpv4CidrRange(managementSubnetCidr)) {
     throw new Error('containerHostPool.managementSubnetCidr 必须是有效的 IPv4 CIDR（如 10.90.0.0/24）');
   }
   const managementSecurityGroupId = readOptStr('managementSecurityGroupId', 128);
@@ -1036,18 +898,6 @@ export function isOpenStackZoneId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 80 && OPENSTACK_ZONE_PATTERN.test(value);
 }
 
-const METADATA_HOSTS = new Set([
-  '169.254.169.254',
-  '::ffff:169.254.169.254',
-  '::ffff:a9fe:a9fe',
-  'fd00:ec2::254',
-]);
-
-export function isBlockedMetadataHost(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return METADATA_HOSTS.has(normalized);
-}
-
 export function normalizeOpenStackAuthUrl(authUrl: string): string {
   if (typeof authUrl !== 'string' || !authUrl.trim()) {
     throw new Error('OpenStack authUrl is required');
@@ -1161,7 +1011,7 @@ export function normalizePlatformIngressHost(raw: string): string {
     throw new Error('平台统一入口主机名（platformIngressHost）仅支持纯域名或 IPv4（如 39.107.114.93、range.school.edu、localhost），禁止包含协议、路径、端口或空白字符');
   }
   const lowered = trimmed.toLowerCase();
-  if (lowered === 'localhost' || IPV4_PATTERN.test(lowered)) {
+  if (lowered === 'localhost' || IPV4_STRICT_PATTERN.test(lowered)) {
     return lowered;
   }
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(lowered)) {
@@ -1256,7 +1106,7 @@ export function sanitizeOpenStackProviderConfig(raw: unknown): OpenStackProvider
       throw new Error('OpenStack providerConfig.dnsNameservers must be an array of up to 8 IPv4 addresses');
     }
     dnsNameservers = input.dnsNameservers.map((entry) => {
-      if (typeof entry !== 'string' || !IPV4_PATTERN.test(entry.trim())) {
+      if (typeof entry !== 'string' || !IPV4_STRICT_PATTERN.test(entry.trim())) {
         throw new Error('OpenStack providerConfig.dnsNameservers contains an invalid IPv4 address');
       }
       return entry.trim();

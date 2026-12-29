@@ -1,7 +1,6 @@
 import { runInCloudWorkspace, runInSystemCloudWorkspaceScope, getCurrentCloudWorkspaceScope, getCurrentCloudWorkspaceId } from '../src/auth/cloud-workspace-scope';
 import { runInExecutionCloudWorkspace, listExecutionCloudWorkspaces } from '../src/auth/background-cloud-workspace';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
-import { TencentCloudRequestError } from '../src/admin/tencent-cloud-client';
 import { ImageImportsService } from '../src/admin/image-imports.service';
 import { PackedImagesService } from '../src/admin/packed-images.service';
 import { BillingSyncService } from '../src/admin/billing-sync.service';
@@ -11,7 +10,7 @@ import { BadRequestException } from '@nestjs/common';
 const spaces = [
   { id: 'account-a', provider: 'alibaba_cloud' as const, accountUid: 'uid-a', isReadOnly: false },
   { id: 'account-b', provider: 'alibaba_cloud' as const, accountUid: 'uid-b', isReadOnly: false },
-  { id: 'account-tencent', provider: 'tencent_cloud' as const, accountUid: 'uid-tencent', isReadOnly: false },
+  { id: 'account-openstack', provider: 'openstack' as const, accountUid: 'uid-openstack', isReadOnly: false },
   { id: 'historical', provider: 'alibaba_cloud' as const, accountUid: null, isReadOnly: true },
 ];
 const scope = (id: string) => { const row = spaces.find(row => row.id === id)!; return { cloudWorkspaceId: row.id, provider: row.provider, accountUid: row.accountUid, isReadOnly: row.isReadOnly }; };
@@ -57,7 +56,7 @@ describe('Frozen source workspaces for background tasks', () => {
     const executed: string[] = [];
     const executor = { executeCreateBatch: jest.fn(async (items: any[]) => { await new Promise(resolve => setImmediate(resolve)); executed.push(getCurrentCloudWorkspaceId()!); for (const item of items) await repository.updateProvisionJob(item.job.id, { status: 'succeeded' }); }) };
     const worker = new ProvisioningWorkerService(repository, {} as any, config as any, executor as any);
-    await runInCloudWorkspace(scope('account-tencent'), () => Promise.all([worker.process(a.job.id), worker.process(b.job.id)]));
+    await runInCloudWorkspace(scope('account-openstack'), () => Promise.all([worker.process(a.job.id), worker.process(b.job.id)]));
     expect(executed.sort()).toEqual(['account-a', 'account-b']);
     expect(config.runInWorkspace.mock.calls.map(([id]) => id).sort()).toEqual(['account-a', 'account-b']);
     const jobs = await runInSystemCloudWorkspaceScope(() => repository.listProvisionJobs());
@@ -100,7 +99,7 @@ describe('Frozen source workspaces for background tasks', () => {
     const repository = createMemoryAdminRepository(), config = runner();
     const a = await single(repository, 'account-a', 'running'), b = await single(repository, 'account-b', 'running');
     const worker = new ProvisioningWorkerService(repository, {} as any, config as any);
-    await runInCloudWorkspace(scope('account-tencent'), () => worker.processExpiredInstances(new Date()));
+    await runInCloudWorkspace(scope('account-openstack'), () => worker.processExpiredInstances(new Date()));
     const jobs = (await runInSystemCloudWorkspaceScope(() => repository.listProvisionJobs())).filter(job => job.jobType === 'destroy');
     expect(jobs.map(job => [job.rangeInstanceId, job.cloudWorkspaceId]).sort()).toEqual([[a.instance.id, 'account-a'], [b.instance.id, 'account-b']].sort());
   });
@@ -110,7 +109,7 @@ describe('Frozen source workspaces for background tasks', () => {
     const reconcile = jest.fn(async () => { visited.push(getCurrentCloudWorkspaceId()!); if (getCurrentCloudWorkspaceId() === 'account-a') throw new Error('Synthetic permission failure'); return {}; });
     const worker = new ProvisioningWorkerService(createMemoryAdminRepository(), {} as any, config as any, {} as any, { reconcile } as any);
     await expect(worker.reconcilePlatformResources(new Date())).rejects.toThrow('other source workspaces');
-    expect(visited).toEqual(['account-a', 'account-b', 'account-tencent']);
+    expect(visited).toEqual(['account-a', 'account-b', 'account-openstack']);
   });
 
   it('logs only frozen source identifiers and sanitized typed SDK code while processing other contexts', async () => {
@@ -121,16 +120,14 @@ describe('Frozen source workspaces for background tasks', () => {
     const visited: string[] = [], reconcile = jest.fn(async () => {
       const id = getCurrentCloudWorkspaceId()!; visited.push(id);
       if (id === 'account-a') throw Object.assign(new Error('synthetic-private-password-and-params'), { code: 'synthetic-private-code', accessKeySecret: 'synthetic-private-key' });
-      if (id === 'account-tencent') throw new TencentCloudRequestError('InvalidParameter.FilterInvalidKey', 'safe-request-id', { service: 'vpc', action: 'DescribeNatGateways' });
       return {};
     });
     const worker = new ProvisioningWorkerService(createMemoryAdminRepository(), {} as any, config as any, {} as any, { reconcile } as any);
     const log = jest.spyOn((worker as any).logger, 'error').mockImplementation(() => {});
     await expect(worker.reconcilePlatformResources(new Date())).rejects.toThrow('other source workspaces');
-    expect(visited).toEqual(['account-a','account-b','account-tencent']);
+    expect(visited).toEqual(['account-a','account-b','account-openstack']);
     expect(log.mock.calls.map(([value]) => JSON.parse(String(value)))).toEqual([
       { provider: 'alibaba_cloud', workspaceId: 'account-a', contextId: 'context-account-a', error: { code: 'UNCLASSIFIED_RECONCILIATION_ERROR' } },
-      { provider: 'tencent_cloud', workspaceId: 'account-tencent', contextId: 'context-account-tencent', error: { code: 'InvalidParameter.FilterInvalidKey', service: 'vpc', action: 'DescribeNatGateways' } },
     ]);
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/synthetic-private|safe-request-id|accessKeySecret|params/);
   });
@@ -174,8 +171,8 @@ describe('Frozen source workspaces for background tasks', () => {
     const visited: Array<[string | null, string]> = [];
     const reconcile = jest.fn(async () => { visited.push([getCurrentCloudWorkspaceId(), (getCurrentCloudWorkspaceScope() as any).cloudAccountContextId]); return {}; });
     const worker = new ProvisioningWorkerService(createMemoryAdminRepository(), {} as any, config as any, {} as any, { reconcile } as any);
-    await runInCloudWorkspace(scope('account-tencent'), () => worker.reconcilePlatformResources(new Date()));
-    expect(visited).toEqual([['account-a', 'a-hangzhou'], ['account-a', 'a-shanghai'], ['account-b', 'b-beijing'], ['account-tencent', 'tencent-nanjing']]);
+    await runInCloudWorkspace(scope('account-openstack'), () => worker.reconcilePlatformResources(new Date()));
+    expect(visited).toEqual([['account-a', 'a-hangzhou'], ['account-a', 'a-shanghai'], ['account-b', 'b-beijing'], ['account-openstack', 'tencent-nanjing']]);
     expect(config.runInAccountContext).toHaveBeenCalledTimes(4);
     expect(getCurrentCloudWorkspaceScope()).toBeNull();
   });
@@ -225,9 +222,9 @@ describe('Frozen source workspaces for background tasks', () => {
     const service = new ImageImportsService({} as any, prisma as any, {} as any, config as any);
     const visited: Array<[string, string | null]> = [];
     jest.spyOn(service, 'refreshImport').mockImplementation(async id => { visited.push([id, getCurrentCloudWorkspaceId()]); return {} as any; });
-    await runInCloudWorkspace(scope('account-tencent'), () => service.refreshPendingImports());
+    await runInCloudWorkspace(scope('account-openstack'), () => service.refreshPendingImports());
     expect(visited.sort()).toEqual([['import-account-a', 'account-a'], ['import-account-b', 'account-b']]);
-    expect(queries.every(query => JSON.stringify(query.where.cloudWorkspaceId) === JSON.stringify({ in: ['account-a', 'account-b', 'account-tencent'] }))).toBe(true);
+    expect(queries.every(query => JSON.stringify(query.where.cloudWorkspaceId) === JSON.stringify({ in: ['account-a', 'account-b', 'account-openstack'] }))).toBe(true);
   });
 
   it('keeps packed artifact and snapshot accounting in the source workspace', async () => {
@@ -239,7 +236,7 @@ describe('Frozen source workspaces for background tasks', () => {
       await repository.createBillingLedgerResource({ cloudAccountUid: artifact.cloudAccountUid, regionId: artifact.regionId, cloudResourceId: `s-${id}`, cloudResourceType: 'snapshot', billingScope: 'user', ownerUserId: artifact.ownerUserId, billingStartAt: new Date(), tagsSnapshot: {} });
       return artifact;
     });
-    await runInCloudWorkspace(scope('account-tencent'), () => service.refreshPending());
+    await runInCloudWorkspace(scope('account-openstack'), () => service.refreshPending());
     const ledgers = await runInSystemCloudWorkspaceScope(() => repository.listBillingLedgerResources());
     expect(ledgers.map(row => [row.cloudResourceId, row.cloudWorkspaceId, row.cloudAccountUid]).sort()).toEqual([[`s-${a.id}`, 'account-a', 'uid-a'], [`s-${b.id}`, 'account-b', 'uid-b']].sort());
   });
@@ -249,7 +246,7 @@ describe('Frozen source workspaces for background tasks', () => {
     const previous = process.env.BILLING_SYNC_INTERVAL_MS; process.env.BILLING_SYNC_INTERVAL_MS = '21600000';
     const config = runner(), service = new BillingSyncService({} as any, {} as any, config as any), visited: string[] = [];
     jest.spyOn(service, 'syncRecentDays').mockImplementation(async () => { visited.push(getCurrentCloudWorkspaceId()!); return {} as any; });
-    try { runInCloudWorkspace(scope('account-tencent'), () => service.onModuleInit()); await jest.advanceTimersByTimeAsync(21600000); expect(visited).toEqual(['account-a', 'account-b', 'account-tencent']); }
+    try { runInCloudWorkspace(scope('account-openstack'), () => service.onModuleInit()); await jest.advanceTimersByTimeAsync(21600000); expect(visited).toEqual(['account-a', 'account-b', 'account-openstack']); }
     finally { service.onModuleDestroy(); if (previous === undefined) delete process.env.BILLING_SYNC_INTERVAL_MS; else process.env.BILLING_SYNC_INTERVAL_MS = previous; }
   });
 

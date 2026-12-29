@@ -16,7 +16,7 @@ import type { SystemCloudAccountContext, SystemConfigService } from '../src/admi
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import { assertDelegatedApiScopes } from '../src/auth/delegated-api-scopes';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 
 describe('billing-bss-integrity', () => {
 const DAY = '2026-10-01';
@@ -221,7 +221,7 @@ describe('billing cloud isolation', () => {
   it.each(['tencent_cloud', 'other_cloud', undefined])('blocks sync writes and retains all historical bills for provider %s', async provider => {
     const repository = createMemoryAdminRepository();
     const { ledger } = await createProvenBillingLedger(repository, base);
-    await repository.upsertBillingLineItems([item(ledger)]);
+    await seedMemoryBillingLineItems(repository, [item(ledger)]);
     const previous = await repository.listBillingLineItems();
     const read = jest.spyOn(repository, 'listBillingLedgerResources');
     const replace = jest.spyOn(repository, 'replaceBillingDay');
@@ -248,9 +248,8 @@ describe('billing cloud isolation', () => {
 
   it('matches an Aliyun bill only to Aliyun when physical ID, account UID and region collide across clouds', async () => {
     const repository = createMemoryAdminRepository();
-    const foreign = await tencentLedger(repository);
+    await tencentLedger(repository);
     const { ledger } = await createProvenBillingLedger(repository, base);
-    expect(isPlatformCreatedLedger(foreign, await loadPlatformBillingProof(repository))).toBe(true);
     const client = { listDailyBillingItems: async () => [row] } as unknown as BillingBssClient;
     await new BillingSyncService(repository, client, config(CONTEXT)).syncRange(WINDOW);
     expect(await repository.listBillingLineItems()).toEqual([expect.objectContaining({ matchedLedgerId: ledger.id,
@@ -261,7 +260,7 @@ describe('billing cloud isolation', () => {
   it.each([undefined, 'tencent_cloud', 'other_cloud', null])('does not reinterpret a historical foreign line with marker %s as Aliyun fees', async marker => {
     const repository = createMemoryAdminRepository();
     const foreign = await tencentLedger(repository);
-    await repository.upsertBillingLineItems([item(foreign, marker)]);
+    await seedMemoryBillingLineItems(repository, [item(foreign, marker)]);
     const service = new BillingService(repository);
     expect((await service.getSummary(WINDOW)).totalPretaxAmount).toBe(0);
     expect(await service.listPlatformItems(WINDOW)).toEqual([]);
@@ -273,7 +272,7 @@ describe('billing cloud isolation', () => {
   it.each(['tencent_cloud', 'other_cloud', null])('ignores contradictory raw cloud markers %s even on a proven Aliyun ledger', async marker => {
     const repository = createMemoryAdminRepository();
     const { ledger } = await createProvenBillingLedger(repository, base);
-    await repository.upsertBillingLineItems([item(ledger, marker)]);
+    await seedMemoryBillingLineItems(repository, [item(ledger, marker)]);
     expect((await new BillingService(repository).getSummary(WINDOW)).totalPretaxAmount).toBe(0);
   });
 
@@ -282,7 +281,7 @@ describe('billing cloud isolation', () => {
     const { ledger } = await createProvenBillingLedger(repository, base);
     const foreign = item(ledger);
     foreign.rawPayload!.__platformBillingSource = 'DescribeBillDetail';
-    await repository.upsertBillingLineItems([foreign]);
+    await seedMemoryBillingLineItems(repository, [foreign]);
     expect(await new BillingService(repository).listPlatformItems(WINDOW)).toEqual([]);
     const client = { listDailyBillingItems: async () => [foreign.rawPayload!] } as unknown as BillingBssClient;
     const replace = jest.spyOn(repository, 'replaceBillingDay');
@@ -427,11 +426,11 @@ describe('billing source and displayed totals completeness', () => {
     const f = await fixture();
     const image = await f.repository.createBillingLedgerResource({ cloudAccountUid: scope.accountUid, regionId: 'cn-beijing', cloudResourceId: 'm-paid', cloudResourceType: 'image',
       ownerUserId: 'alice', billingScope: 'user', rangeInstanceId: f.source.instance.id, sourceProvisionJobId: f.source.job.id, billingStartAt: new Date(day) });
-    jest.spyOn(provenance, 'loadPlatformBillingProof').mockResolvedValue({ ledgers: [f.source.ledger, image], imageImports: [], packedImages: [], cosBuckets: [],
+    jest.spyOn(provenance, 'loadPlatformBillingProof').mockResolvedValue({ ledgers: [f.source.ledger, image], imageImports: [], packedImages: [],
       createdLedgerIds: new Set([f.source.ledger.id, image.id]), unverifiedSourceLedgerIds: new Set() });
     for (const [id, amount, currency] of [[f.source.ledger.id, 2, 'CNY'], [image.id, 4, 'CNY'], [f.source.ledger.id, -0.25, 'CNY'], [f.source.ledger.id, 1.2, 'USD']] as const) {
       const ledger = id === image.id ? image : f.source.ledger;
-      await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: id + '-' + amount + currency, billCycle: '2026-10', billingDate: day,
+      await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: id + '-' + amount + currency, billCycle: '2026-10', billingDate: day,
         productCode: ledger.cloudResourceType === 'image' ? 'image' : 'ecs', billItem: 'fee', cloudResourceId: ledger.cloudResourceId, cloudResourceType: ledger.cloudResourceType,
         pretaxAmount: amount, currency, billingScope: 'user', ownerUserId: 'alice', matchedLedgerId: id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: ledger.cloudResourceId } }]);
     }
@@ -447,7 +446,7 @@ describe('billing source and displayed totals completeness', () => {
     const f = await fixture();
     const other = await createProvenBillingLedger(f.repository, { cloudAccountUid: 'foreign-account', cloudResourceId: 'i-foreign', cloudResourceType: 'ecs',
       regionId: 'cn-beijing', ownerUserId: 'alice', billingScope: 'user', billingStartAt: new Date(day) });
-    await f.repository.upsertBillingLineItems([{ cloudAccountUid: 'foreign-account', syncBatchId: 'fixture', sourceFingerprint: 'foreign-booked', billCycle: '2026-10', billingDate: day,
+    await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: 'foreign-account', syncBatchId: 'fixture', sourceFingerprint: 'foreign-booked', billCycle: '2026-10', billingDate: day,
       productCode: 'ecs', billItem: 'fee', cloudResourceId: 'i-foreign', cloudResourceType: 'ecs', pretaxAmount: 99, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
       matchedLedgerId: other.ledger.id, rawPayload: { OwnerID: 'foreign-account', Region: 'cn-beijing', InstanceID: 'i-foreign' } }]);
     const list = await f.service.list({ startAt: day, endAt: day });
@@ -456,14 +455,14 @@ describe('billing source and displayed totals completeness', () => {
   }));
   it('keeps an old bill with missing account UID when its exact creation ledger proves the selected account', async () => inScope(async () => {
     const f = await fixture();
-    await f.repository.upsertBillingLineItems([{ cloudAccountUid: null, syncBatchId: 'legacy', sourceFingerprint: 'old-account-uid', billCycle: '2026-10', billingDate: day,
+    await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: null, syncBatchId: 'legacy', sourceFingerprint: 'old-account-uid', billCycle: '2026-10', billingDate: day,
       productCode: 'ecs', billItem: 'fee', cloudResourceId: 'i-audit', cloudResourceType: 'ecs', pretaxAmount: 2, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
       matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-audit' } }]);
     expect((await f.service.list({ startAt: day, endAt: day })).filteredAmounts).toEqual([{ currency: 'CNY', pretaxAmount: 2 }]);
   }));
   it('keeps aggregate fractions in the API and CSV instead of rounding them out', async () => inScope(async () => {
     const f = await fixture();
-    for (const [index, amount] of [99999999999, 1e-18, -2e-18].entries()) await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'exact-' + index,
+    for (const [index, amount] of [99999999999, 1e-18, -2e-18].entries()) await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'exact-' + index,
       billCycle: '2026-10', billingDate: day, productCode: 'ecs', billItem: 'fee', cloudResourceId: 'i-audit', cloudResourceType: 'ecs', pretaxAmount: amount, currency: 'CNY',
       billingScope: 'user', ownerUserId: 'alice', matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-audit' } }]);
     const list = await f.service.list({ startAt: day, endAt: day });
@@ -763,7 +762,7 @@ describe('lifecycle billing projections', () => {
         jest.setSystemTime(new Date('2026-10-28T00:00:00Z'));
         await f.repository.updateRangeInstance(f.source.instance.id, { status });
         await f.repository.updateProvisionJob(f.source.job.id, { status: 'failed', startedAt: new Date('2026-10-14T00:00:00Z') });
-        await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'failed-cost', billCycle: '2026-10', billingDate: '2026-10-14',
+        await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'failed-cost', billCycle: '2026-10', billingDate: '2026-10-14',
             productCode: 'ecs', billItem: 'CPU', cloudResourceId: 'i-original', cloudResourceType: 'ecs', pretaxAmount: 1.25, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
             matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-original' } }]);
         expect((await f.service.list(window)).items[0].amounts).toEqual([{ currency: 'CNY', pretaxAmount: 1.25 }]);
@@ -861,7 +860,7 @@ describe('lifecycle billing projections', () => {
     it('keeps post-release refunds attached to the original instance', async () => inScope(async () => {
         const f = await fixture();
         jest.setSystemTime(new Date('2026-10-28T00:00:00Z'));
-        await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'late-refund', billCycle: '2026-10', billingDate: '2026-10-25',
+        await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'late-refund', billCycle: '2026-10', billingDate: '2026-10-25',
             productCode: 'ecs', billItem: 'refund', cloudResourceId: 'i-original', cloudResourceType: 'ecs', pretaxAmount: -0.25, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
             matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-original', Item: 'Refund' } }]);
         const rows = (await f.service.list({ startAt: '2026-10-24', endAt: '2026-10-27' })).items;
@@ -871,7 +870,7 @@ describe('lifecycle billing projections', () => {
     it('retains an official zero row and records expiry changes as events in the original entry', async () => inScope(async () => {
         const f = await fixture();
         jest.setSystemTime(new Date('2026-10-28T00:00:00Z'));
-        await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'official-zero', billCycle: '2026-10', billingDate: '2026-10-14',
+        await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'fixture', sourceFingerprint: 'official-zero', billCycle: '2026-10', billingDate: '2026-10-14',
                 productCode: 'ecs', billItem: 'CPU', cloudResourceId: 'i-original', cloudResourceType: 'ecs', pretaxAmount: 0, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
                 matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-original' } }]);
         const job = await f.repository.createProvisionJob({ rangeInstanceId: f.source.instance.id, jobType: 'change_expiry', triggeredBy: 'alice', topologySnapshot: {
@@ -926,14 +925,14 @@ describe('lifecycle billing projections', () => {
         const snapshot = await f.repository.createBillingLedgerResource({ cloudAccountUid: scope.accountUid, regionId: 'cn-beijing', cloudResourceId: 's-new',
             cloudResourceType: 'snapshot', billingScope: 'user', ownerUserId: 'alice', rangeInstanceId: f.source.instance.id, sourceProvisionJobId: f.source.job.id,
             billingStartAt: new Date('2026-10-21T00:00:00Z') });
-        jest.spyOn(provenance, 'loadPlatformBillingProof').mockResolvedValue({ ledgers: [f.source.ledger, snapshot], imageImports: [], packedImages: [], cosBuckets: [],
+        jest.spyOn(provenance, 'loadPlatformBillingProof').mockResolvedValue({ ledgers: [f.source.ledger, snapshot], imageImports: [], packedImages: [],
             createdLedgerIds: new Set([f.source.ledger.id, snapshot.id]), unverifiedSourceLedgerIds: new Set() });
         jest.spyOn(snapshotEvidence, 'readAliyunSnapshotEcsScope').mockReturnValue({ sourceLedgerId: f.source.ledger.id, sourceInstanceId: 'i-original',
             snapshotLedgerIds: [snapshot.id], snapshotIds: ['s-new'], artifactIds: ['artifact'], regionId: 'cn-beijing' } as any);
         const saved = process.env.PLATFORM_BILLING_STARTED_AT;
         process.env.PLATFORM_BILLING_STARTED_AT = '2026-10-15T00:00:00.000Z';
         try {
-            await f.repository.upsertBillingLineItems([{ cloudAccountUid: scope.accountUid, syncBatchId: 'billing-current:2026-10-15T00:00:00.000Z:fixture',
+            await seedMemoryBillingLineItems(f.repository, [{ cloudAccountUid: scope.accountUid, syncBatchId: 'billing-current:2026-10-15T00:00:00.000Z:fixture',
                     sourceFingerprint: 'parent-snapshot-fee', billCycle: '2026-10', billingDate: '2026-10-22', productCode: 'snapshot', billItem: 'snapshot',
                     cloudResourceId: 'i-original', cloudResourceType: 'ecs', pretaxAmount: 2, currency: 'CNY', billingScope: 'user', ownerUserId: 'alice',
                     matchedLedgerId: f.source.ledger.id, rawPayload: { OwnerID: scope.accountUid, Region: 'cn-beijing', InstanceID: 'i-original' } }]);

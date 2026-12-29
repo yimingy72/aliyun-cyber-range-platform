@@ -68,9 +68,7 @@ export class ResourceAlertReclaimer {
       if (plan.provider === 'openstack') {
         await this.executeOpenStackReclaim(account, plan, proof, confirmed, initial, recorded, instance, snapshot, assertClaim, job);
       } else {
-      const order:PatrolResourceType[]=plan.provider==='tencent_cloud'
-        ? ['dnat_entry','snat_entry','eni','ecs','disk','nat_gateway','eip','security_group','network_acl','vswitch','route_table','vpc']
-        : ['dnat_entry','snat_entry','eni','ecs','disk','eip','nat_gateway','security_group','network_acl','vswitch','route_table','vpc'];
+      const order:PatrolResourceType[]=['dnat_entry','snat_entry','eni','ecs','disk','eip','nat_gateway','security_group','network_acl','vswitch','route_table','vpc'];
       for (const type of order) {
       for (const resource of plan.resources.filter(row=>row.type===type)) {
         await assertClaim();await this.assertUnused(plan,instance,recorded);
@@ -478,56 +476,45 @@ export class ResourceAlertReclaimer {
     }
   }
 
-  private deleteWithHost(provider:ConfirmedPlan['provider'],host:PatrolCloudResource,disk:PatrolCloudResource) {
+  private deleteWithHost(_provider:ConfirmedPlan['provider'],_host:PatrolCloudResource,disk:PatrolCloudResource) {
     const flag=disk.raw.DeleteWithInstance??disk.raw.deleteWithInstance;
-    if(flag===false) return false;
-    if(provider==='alibaba_cloud') return flag===true;
-    // Tencent system-disk lifecycle is mandatory; generic CBS attributes may omit DeleteWithInstance.
-    return disk.raw.diskUsage==='SYSTEM_DISK' && (host.raw.detail as any)?.systemDiskId===disk.id;
+    return flag===true;
   }
   private async remove(account:SystemCloudAccountContext,row:PatrolCloudResource,proof:ProvenInventory,confirmed:Set<string>,assertClaim:()=>Promise<void>,job:ProvisionJobRecord) {
-    const write=async(service:'ecs'|'cvm'|'vpc',action:string,parameters:Record<string,unknown>)=>{
+    const write=async(service:'ecs'|'vpc',action:string,parameters:Record<string,unknown>)=>{
       await assertClaim();await this.log(job,'confirmed_inventory_delete_intent',{resource:{type:row.type,id:row.id},action,regionId:account.defaultRegion,accountUid:account.accountUid});
       await assertClaim();const response=await this.cloud.mutate(account,service,action,parameters);
       if(typeof response.requestId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(response.requestId)
         || [account.accessKeyId,account.accessKeySecret].some(secret=>secret&&response.requestId.includes(secret))) throw new Error('UNKNOWN_RECLAIM_RESPONSE');
       await this.log(job,'confirmed_inventory_delete_receipt',{resource:{type:row.type,id:row.id},action,requestId:response.requestId});return response;
     };
-    const tencent=account.provider==='tencent_cloud';
     if(row.type==='eni'&&row.attachedInstanceId) {
-      await write(tencent?'vpc':'ecs','DetachNetworkInterface',{NetworkInterfaceId:row.id,InstanceId:row.attachedInstanceId});
+      await write('ecs','DetachNetworkInterface',{NetworkInterfaceId:row.id,InstanceId:row.attachedInstanceId});
       await this.waitDetached(account,row,proof.resources,assertClaim);
     }
     if(row.type==='eip'&&row.attachedInstanceId) {
-      if(tencent) await write('vpc','DisassociateAddress',{AddressId:row.id});
-      else await write('vpc','UnassociateEipAddress',{AllocationId:row.id,InstanceId:row.attachedInstanceId,
+      await write('vpc','UnassociateEipAddress',{AllocationId:row.id,InstanceId:row.attachedInstanceId,
         InstanceType:typeof row.raw.InstanceType==='string'?row.raw.InstanceType:'Nat'});
       await this.waitDetached(account,row,proof.resources,assertClaim);
     }
     if(row.type==='network_acl') {
-      const ids:string[]=tencent?(row.raw.relatedSubnetIds as string[]??[]):((row.raw.Resources as any)?.Resource??[]).map((item:any)=>item.ResourceId);
+      const ids:string[]=((row.raw.Resources as any)?.Resource??[]).map((item:any)=>item.ResourceId);
       if(ids.some(id=>!confirmed.has(`vswitch:${id}`))) throw new Error('Network ACL has an unconfirmed subnet association');
-      if(ids.length) await write('vpc',tencent?'DisassociateNetworkAclSubnets':'UnassociateNetworkAcl',tencent?{NetworkAclId:row.id,SubnetIds:ids}
-        :{NetworkAclId:row.id,...Object.fromEntries(ids.flatMap((id,index)=>[[`Resource.${index+1}.ResourceId`,id],[`Resource.${index+1}.ResourceType`,'VSwitch']]))});
+      if(ids.length) await write('vpc','UnassociateNetworkAcl',{NetworkAclId:row.id,...Object.fromEntries(ids.flatMap((id,index)=>[[`Resource.${index+1}.ResourceId`,id],[`Resource.${index+1}.ResourceType`,'VSwitch']]))});
     }
-    if(row.type==='ecs') {await write(tencent?'cvm':'ecs',tencent?'TerminateInstances':'DeleteInstances',tencent
-      ?{InstanceIds:[row.id],ReleaseAddress:false,ReleasePrepaidDataDisks:false}:{'InstanceId.1':row.id,Force:true});return;}
+    if(row.type==='ecs') {await write('ecs','DeleteInstances',{'InstanceId.1':row.id,Force:true});return;}
     if(row.type==='snat_entry'||row.type==='dnat_entry') {
       if(!row.parentId||!proof.proven.has(`nat_gateway:${row.parentId}`)) throw new Error('Rule lacks a proven parent gateway');
-      if(tencent) await write('vpc',row.type==='snat_entry'?'DeleteNatGatewaySourceIpTranslationNatRule':'DeleteNatGatewayDestinationIpPortTranslationNatRule',row.type==='snat_entry'
-        ?{NatGatewayId:row.parentId,NatGatewaySnatIds:[row.raw.NatGatewaySnatId]}
-        :{NatGatewayId:row.parentId,DestinationIpPortTranslationNatRules:[{IpProtocol:row.raw.IpProtocol,PublicIpAddress:row.raw.PublicIpAddress,
-          PublicPort:row.raw.PublicPort,PrivateIpAddress:row.raw.PrivateIpAddress,PrivatePort:row.raw.PrivatePort}]});
-      else {const [table,id]=row.id.split(':');if(!table||!id) throw new Error('Rule has no exact provider table identity');
-        await write('vpc',row.type==='snat_entry'?'DeleteSnatEntry':'DeleteForwardEntry',row.type==='snat_entry'?{SnatTableId:table,SnatEntryId:id}:{ForwardTableId:table,ForwardEntryId:id});}
+      const [table,id]=row.id.split(':');if(!table||!id) throw new Error('Rule has no exact provider table identity');
+      await write('vpc',row.type==='snat_entry'?'DeleteSnatEntry':'DeleteForwardEntry',row.type==='snat_entry'?{SnatTableId:table,SnatEntryId:id}:{ForwardTableId:table,ForwardEntryId:id});
       return;
     }
-    const api:Partial<Record<PatrolResourceType,[string,string]>>={eni:['DeleteNetworkInterface','NetworkInterfaceId'],eip:[tencent?'ReleaseAddresses':'ReleaseEipAddress',tencent?'AddressIds':'AllocationId'],
+    const api:Partial<Record<PatrolResourceType,[string,string]>>={eni:['DeleteNetworkInterface','NetworkInterfaceId'],eip:['ReleaseEipAddress','AllocationId'],
       nat_gateway:['DeleteNatGateway','NatGatewayId'],security_group:['DeleteSecurityGroup','SecurityGroupId'],network_acl:['DeleteNetworkAcl','NetworkAclId'],
-      vswitch:[tencent?'DeleteSubnet':'DeleteVSwitch',tencent?'SubnetId':'VSwitchId'],route_table:['DeleteRouteTable','RouteTableId'],vpc:['DeleteVpc','VpcId']};
+      vswitch:['DeleteVSwitch','VSwitchId'],route_table:['DeleteRouteTable','RouteTableId'],vpc:['DeleteVpc','VpcId']};
     const [action,idKey]=api[row.type]??[];
     if(!action||!idKey) throw new Error('Unsupported confirmed native cleanup type');
-    await write(tencent||!['eni','security_group'].includes(row.type)?'vpc':'ecs',action,{[idKey]:tencent&&row.type==='eip'?[row.id]:row.id});
+    await write(!['eni','security_group'].includes(row.type)?'vpc':'ecs',action,{[idKey]:row.id});
   }
   private async waitGone(account:SystemCloudAccountContext,resource:ResourceIdentity,parents:ResourceIdentity[],assertClaim:()=>Promise<void>) {
     let empty=0;

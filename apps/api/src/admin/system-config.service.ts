@@ -11,7 +11,6 @@ import {
   readAliyunCapacity,
   readAllAliyunInstanceTypes,
 } from '../provisioning/aliyun-capacity-read';
-import { requestTencentCloud, TencentCloudRequestError } from './tencent-cloud-client';
 
 export type SystemCloudConfig = {
   provider: 'alibaba_cloud';
@@ -247,9 +246,6 @@ export class SystemConfigService {
   }
 
   async getInstanceTypeAvailabilityInContext(input: { cpu: number; memory: number }, accountContext: SystemCloudAccountContext): Promise<InstanceTypeAvailabilitySnapshot> {
-    if (accountContext.provider === 'tencent_cloud') {
-      return this.getTencentInstanceTypeAvailability(input, accountContext);
-    }
     if (accountContext.provider === 'openstack') {
       return this.getOpenStackInstanceTypeAvailability(input, accountContext);
     }
@@ -393,7 +389,7 @@ export class SystemConfigService {
 
   async listExecutionCloudWorkspaces() {
     return runInSystemCloudWorkspaceScope(() => this.prisma.cloudWorkspace.findMany({
-      where: { archivedAt: null, isReadOnly: false, provider: { in: ['alibaba_cloud', 'tencent_cloud', 'openstack'] }, accountUid: { not: null }, activeCloudAccountContextId: { not: null } },
+      where: { archivedAt: null, isReadOnly: false, provider: { in: ['alibaba_cloud', 'openstack'] }, accountUid: { not: null }, activeCloudAccountContextId: { not: null } },
       select: { id: true, provider: true, accountUid: true, isReadOnly: true }, orderBy: { id: 'asc' },
     }));
   }
@@ -544,53 +540,6 @@ export class SystemConfigService {
       warning: matches.length > 0
         ? null
         : `当前 OpenStack 区域 ${context.defaultRegion} 未找到精确匹配 ${input.cpu}C${input.memory}G 的可用 Flavor。`,
-    };
-  }
-
-  private async getTencentInstanceTypeAvailability(input: { cpu: number; memory: number }, context: SystemCloudAccountContext): Promise<InstanceTypeAvailabilitySnapshot> {
-    if (!Number.isSafeInteger(input.cpu) || input.cpu <= 0 || !Number.isSafeInteger(input.memory) || input.memory <= 0) {
-      throw new BadRequestException('cpu 和 memory 必须是大于 0 的整数');
-    }
-    let payload: { InstanceTypeQuotaSet?: unknown };
-    try {
-      payload = await requestTencentCloud({
-        service: 'cvm', version: '2017-03-12', action: 'DescribeZoneInstanceConfigInfos',
-        regionId: context.defaultRegion, accessKeyId: context.accessKeyId, accessKeySecret: context.accessKeySecret,
-        parameters: { Filters: [
-          { Name: 'zone', Values: [context.defaultZoneId] },
-          { Name: 'instance-charge-type', Values: ['POSTPAID_BY_HOUR'] },
-        ] },
-      });
-    } catch (error) {
-      if (error instanceof TencentCloudRequestError) throw new BadRequestException(`腾讯云可售机型查询失败（${error.code}）。`);
-      throw error;
-    }
-    if (!Array.isArray(payload.InstanceTypeQuotaSet)) {
-      throw new BadRequestException('腾讯云可售机型响应无效，无法确认库存。');
-    }
-    const matches: InstanceTypeAvailabilityMatch[] = [];
-    const seen = new Set<string>();
-    for (const raw of payload.InstanceTypeQuotaSet) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequestException('腾讯云可售机型响应无效，无法确认库存。');
-      const item = raw as { Zone?: unknown; InstanceType?: unknown; InstanceChargeType?: unknown; Status?: unknown; Cpu?: unknown; Memory?: unknown; InstanceFamily?: unknown; CpuType?: unknown };
-      if (item.Zone !== context.defaultZoneId || item.InstanceChargeType !== 'POSTPAID_BY_HOUR'
-        || item.Status !== 'SELL' || item.Cpu !== input.cpu || item.Memory !== input.memory) continue;
-      if (typeof item.InstanceType !== 'string' || !/^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(item.InstanceType)) {
-        throw new BadRequestException('腾讯云可售机型响应缺少准确的实例规格。');
-      }
-      if (seen.has(item.InstanceType)) continue;
-      seen.add(item.InstanceType);
-      const processor = typeof item.CpuType === 'string' ? item.CpuType : '';
-      matches.push({
-        instanceTypeId: item.InstanceType, cpu: input.cpu, memoryGiB: input.memory,
-        family: typeof item.InstanceFamily === 'string' ? item.InstanceFamily : '', generation: '',
-        architecture: /\b(?:intel|amd|hygon)\b/i.test(processor) ? 'X86_64' : /\b(?:arm|ampere)\b/i.test(processor) ? 'ARM64' : 'UNKNOWN',
-      });
-    }
-    return {
-      cpu: input.cpu, memory: input.memory, regionId: context.defaultRegion, zoneId: context.defaultZoneId,
-      exactAvailable: matches.length > 0, matches,
-      warning: matches.length ? '腾讯云机型库存已核验；创建前会再次校验所选账号、镜像与规格。' : `当前腾讯云可用区 ${context.defaultZoneId} 没有可售的 ${input.cpu}C${input.memory}G 按量付费实例规格。`,
     };
   }
 

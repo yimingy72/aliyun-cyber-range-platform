@@ -13,7 +13,7 @@ import {
 import { describeAliyunEcsPasswordFailure, validateAliyunEcsPassword } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { loadCreatorDisplay, matchesCreatorFilter } from './creator-display';
 import { generateAliyunEcsPassword } from './ecs-password-generator';
 import {
@@ -26,7 +26,6 @@ import {
 import { RangeInstanceNodeActionsService } from './range-instance-node-actions.service';
 import { SingleInstanceBatchExecutionService } from './single-instance-batch-execution.service';
 import { SingleInstanceNetworkService } from './single-instance-network.service';
-import { assertTencentImagesAvailable } from '../provisioning/tencent-cloud-zone-instance-scheduler';
 import {
   assertOpenStackImagesAvailable,
   assertOpenStackNetworkAndVolumeQuotas,
@@ -43,12 +42,8 @@ import { isPowerJob, publicPowerControl } from './instance-power-types';
 import type { LaunchSingleInstanceDto } from './dto/single-instance.dto';
 import { ProvisioningWorkerService } from '../provisioning/provisioning-worker.service';
 import { buildSingleInstanceBlueprint } from './single-instance-blueprint';
-import {
-  readOpenStackSingleRecordedResourceStatus,
-  readTencentSingleRecordedResourceStatus,
-} from './single-instance-recorded-resource-status';
+import { readOpenStackSingleRecordedResourceStatus } from './single-instance-recorded-resource-status';
 import { packedImageArtifactSummaries } from './packed-image-diagnostic';
-import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
 import { readAliyunImageSystemDisk } from './aliyun-image-capacity';
 import { getCurrentCloudWorkspaceId, getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import type { AuthenticatedPlatformRequest } from '../auth/request-auth-context';
@@ -132,8 +127,7 @@ export class SingleInstancesService {
     if (readOnly) return { ...detail, packedImageArtifacts: [], packSourceSnapshots: [] };
     const packedImageArtifacts = packedImageArtifactSummaries(instance, await this.adminRepository.listPackedImageArtifacts({ sourceRangeInstanceId: id, cloudAccountUid: instance.singleInstanceConfig?.cloudAccountUid ?? undefined,
       regionId: instance.singleInstanceConfig?.regionId }));
-    const packSourceSnapshots = await readPackedImageSourceSnapshots(packedImageArtifacts, this.systemConfigService);
-    return { ...detail, packedImageArtifacts, packSourceSnapshots };
+    return { ...detail, packedImageArtifacts, packSourceSnapshots: [] };
   }
 
   private async listItemMapper(rows: RangeInstanceRecord[], actor: SessionUserProfile) {
@@ -268,11 +262,9 @@ export class SingleInstancesService {
 
   async getCloudResourceStatus(id: string, currentUser: SessionUserProfile) {
     const instance = await this.requireSingleInstance(id, currentUser);
-    const recordedResourceStatus = instance.cloudProvider === 'tencent_cloud'
-      ? await readTencentSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
-      : instance.cloudProvider === 'openstack'
-        ? await readOpenStackSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
-        : undefined;
+    const recordedResourceStatus = instance.cloudProvider === 'openstack'
+      ? await readOpenStackSingleRecordedResourceStatus(instance, await this.singleInstanceBatchExecutionService.resolveInstanceAccount(instance), this.adminRepository)
+      : undefined;
     const result = await this.singleInstanceBatchExecutionService.findCloudInstanceIdsByRangeInstanceId(instance.id, instance);
 
     return {
@@ -455,7 +447,7 @@ export class SingleInstancesService {
       ]);
       if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
       const offered = availabilityResult.value;
-      const matches = accountContext.provider === 'tencent_cloud' ? offered.matches.filter(match => match.architecture === 'X86_64') : offered.matches;
+      const matches = offered.matches;
       availability = { ...offered, matches, exactAvailable: offered.exactAvailable && matches.length > 0 };
       if (!availability.exactAvailable || !availability.matches.length) throw new ConflictException(availability.warning ?? '规格不可售');
       if (diskSizeResult.status === 'rejected') throw diskSizeResult.reason;
@@ -472,17 +464,12 @@ export class SingleInstancesService {
     accountContext: SystemCloudAccountContext, availability: InstanceTypeAvailabilitySnapshot, checkedImageId: string,
     systemDiskSize: number, teaching?: TeachingSingleInstanceIntake) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    if (accountContext.provider === 'tencent_cloud' && availability.matches[0]?.architecture !== 'X86_64') throw new ConflictException('腾讯云实例需要已核验的 x86_64 可售机型。');
 
     if (accountContextFingerprint(accountContext) !== accountContextFingerprint(await this.systemConfigService.getExecutionAccountContext({ regionId: accountContext.defaultRegion,
       ...(teaching ? { cloudAccountContextId: teaching.imageSource.cloudAccountContextId } : {}) })))
       throw new ConflictException('云账号配置在规格检查期间发生变化，请重新提交。');
     const selectedImageForCapacity = await this.launchImage(input.platformImageAssetId, currentUserId, accountContext, teaching);
     if (selectedImageForCapacity.imageId !== checkedImageId) throw new ConflictException('镜像来源在规格检查期间发生变化，请重新提交。');
-    if (accountContext.provider === 'tencent_cloud') {
-      const metadata = await assertTencentImagesAvailable(accountContext,[selectedImageForCapacity.imageId]);
-      if (systemDiskSize < metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize) throw new ConflictException(`腾讯云镜像至少需要 ${metadata[selectedImageForCapacity.imageId].minimumSystemDiskSize} GiB 系统盘。`);
-    }
     let resolvedOpenStackBootFromVolume: boolean | undefined;
     if (accountContext.provider === 'openstack') {
       const osClient = createOpenStackClientForProvisioning(accountContext);
@@ -553,10 +540,6 @@ export class SingleInstancesService {
       this.adminRepository.countCurrentSingleInstances(),
     ]);
     if (image.imageId !== checkedImageId) throw new ConflictException('镜像来源在网络准备期间发生变化，请重新提交。');
-    if (accountContext.provider === 'tencent_cloud') {
-      const metadata = await assertTencentImagesAvailable(accountContext,[image.imageId]);
-      if (systemDiskSize < metadata[image.imageId].minimumSystemDiskSize) throw new ConflictException('腾讯云镜像系统盘要求已变化，请重新提交。');
-    }
     if (accountContext.provider === 'openstack') {
       const metadata = await assertOpenStackImagesAvailable(accountContext, [image.imageId]);
       const minDisk = metadata[image.imageId]?.minimumSystemDiskSize ?? 0;
@@ -789,9 +772,7 @@ export class SingleInstancesService {
           ?? (instance.singleInstanceConfig?.executionBackend === 'opentofu'
             ? instance.cloudProvider === 'openstack'
               ? 'infra/opentofu/modules/openstack-single-instance-batch'
-              : instance.cloudProvider === 'tencent_cloud'
-                ? 'infra/opentofu/modules/tencentcloud-single-instance-batch'
-                : 'infra/opentofu/modules/alicloud-single-instance-batch'
+              : 'infra/opentofu/modules/alicloud-single-instance-batch'
             : ''),
       },
     });

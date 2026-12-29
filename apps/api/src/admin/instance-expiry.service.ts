@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { ADMIN_REPOSITORY, type AdminRepository, type CloudProvider, type HostCloudReleaseDeadline, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { SystemConfigService } from './system-config.service';
 import { InstancePowerService } from './instance-power.service';
 import { InstancePowerCloudClient } from './instance-power-cloud';

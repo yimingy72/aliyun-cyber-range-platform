@@ -138,10 +138,10 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       {
         id: 'img-plat-1',
         cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
-        registryUrl: 'http://registry:5000',
+        registryUrl: 'https://registry.school.edu.cn:5000',
         repository: 'lab/web',
         tag: 'v1',
-        imageReference: 'registry:5000/lab/web:v1',
+        imageReference: 'registry.school.edu.cn:5000/lab/web:v1',
         digest: sharedDigest,
         sourceType: 'registry_sync',
         ownerUserId: 'admin-1',
@@ -150,10 +150,10 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       {
         id: 'img-plat-2',
         cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
-        registryUrl: 'http://registry:5000',
+        registryUrl: 'https://registry.school.edu.cn:5000',
         repository: 'lab/web',
         tag: 'latest',
-        imageReference: 'registry:5000/lab/web:latest',
+        imageReference: 'registry.school.edu.cn:5000/lab/web:latest',
         digest: sharedDigest,
         sourceType: 'registry_sync',
         ownerUserId: 'admin-1',
@@ -162,10 +162,10 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       {
         id: 'img-unique',
         cloudWorkspaceId: OS_SCOPE.cloudWorkspaceId,
-        registryUrl: 'http://registry:5000',
+        registryUrl: 'https://registry.school.edu.cn:5000',
         repository: 'lab/solo',
         tag: 'v1',
-        imageReference: 'registry:5000/lab/solo:v1',
+        imageReference: 'registry.school.edu.cn:5000/lab/solo:v1',
         digest: uniqueDigest,
         sourceType: 'registry_sync',
         ownerUserId: 'admin-1',
@@ -213,7 +213,16 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       return new Response('{}', { status: 200 });
     });
 
-    const svc = new OpenStackContainerImagesService(prismaMock as any);
+    const systemConfigMock = {
+      getExecutionAccountContext: jest.fn(async () => ({
+        provider: 'openstack',
+        accountUid: OS_SCOPE.accountUid,
+        providerConfig: {
+          containerRegistry: { type: 'oci_registry', url: 'https://registry.school.edu.cn:5000', pullHost: 'registry.school.edu.cn:5000' },
+        },
+      })),
+    };
+    const svc = new OpenStackContainerImagesService(prismaMock as any, systemConfigMock as any);
     const regularUser = { id: 'user-1', username: 'u1', role: 'user' as const, isPlatformManager: false };
     const adminUser = { id: 'admin-1', username: 'admin', role: 'admin' as const, isPlatformManager: true };
 
@@ -894,14 +903,21 @@ describe('Audit Track 1: Security, Auth, Container Runtime & OpenStack Infrastru
       return { statusCode: 200, body: 'ok', headers: {} };
     });
 
-    const out = await client.runHostMaintenanceCommand({
-      image: 'registry:5000/cyber-range/alpine:3.20',
-      command: ['echo ok'],
-    });
-    expect(out.exitCode).toBe(0);
-    expect(requests[0]!.path).toBe(`/images/${encodeURIComponent('10.37.129.10:5000/cyber-range/alpine:3.20')}/json`);
-    const createReq = requests.find((r) => r.path.startsWith('/containers/create'));
-    expect(createReq?.body?.Image).toBe('10.37.129.10:5000/cyber-range/alpine:3.20');
+    const prevRegUrl = process.env.OPENSTACK_REGISTRY_URL;
+    process.env.OPENSTACK_REGISTRY_URL = 'http://registry.internal:5000';
+    try {
+      const out = await client.runHostMaintenanceCommand({
+        image: 'registry.internal:5000/cyber-range/alpine:3.20',
+        command: ['echo ok'],
+      });
+      expect(out.exitCode).toBe(0);
+      expect(requests[0]!.path).toBe(`/images/${encodeURIComponent('10.37.129.10:5000/cyber-range/alpine:3.20')}/json`);
+      const createReq = requests.find((r) => r.path.startsWith('/containers/create'));
+      expect(createReq?.body?.Image).toBe('10.37.129.10:5000/cyber-range/alpine:3.20');
+    } finally {
+      if (prevRegUrl === undefined) delete process.env.OPENSTACK_REGISTRY_URL;
+      else process.env.OPENSTACK_REGISTRY_URL = prevRegUrl;
+    }
   });
 
   // --- Wave 2 Deep-Audit Regression Tests ---

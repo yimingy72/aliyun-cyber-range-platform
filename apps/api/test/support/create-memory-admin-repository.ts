@@ -121,6 +121,23 @@ function schedulingInstance({ cloudWorkspaceId, id, instanceMode, singleInstance
   return { cloudWorkspaceId, id, instanceMode, singleInstanceBatchId, status, lastJobId, ownerUserId, expiresAt };
 }
 
+const memoryBillingSeeders = new WeakMap<AdminRepository, {
+  upsertBillingLineItems: (input: CreateBillingLineItemInput[]) => Promise<BillingLineItemRecord[]>;
+  createBillingAnomaly: (input: CreateBillingAnomalyInput) => Promise<BillingAnomalyRecord>;
+}>();
+
+export function seedMemoryBillingLineItems(repository: AdminRepository, input: CreateBillingLineItemInput[]) {
+  const seeder = memoryBillingSeeders.get(repository);
+  if (!seeder) throw new Error('seedMemoryBillingLineItems requires a memory AdminRepository');
+  return seeder.upsertBillingLineItems(input);
+}
+
+export function seedMemoryBillingAnomaly(repository: AdminRepository, input: CreateBillingAnomalyInput) {
+  const seeder = memoryBillingSeeders.get(repository);
+  if (!seeder) throw new Error('seedMemoryBillingAnomaly requires a memory AdminRepository');
+  return seeder.createBillingAnomaly(input);
+}
+
 export function createMemoryAdminRepository(): AdminRepository {
   const packedImageArtifacts = workspaceRecords<PackedImageArtifactRecord>();
   const packedImageClaims = new Map<string, { token: string; expiresAt: Date }>();
@@ -390,11 +407,6 @@ export function createMemoryAdminRepository(): AdminRepository {
     },
     async getPlatformUserById(id: string) {
       const record = platformUsers.find((user) => user.id === id);
-
-      return record ? clone(record) : null;
-    },
-    async getPlatformUserByUsername(username: string) {
-      const record = platformUsers.find((user) => user.username === username && (!getCurrentCloudWorkspaceId() || !user.isPlatformManager));
 
       return record ? clone(record) : null;
     },
@@ -1961,7 +1973,6 @@ export function createMemoryAdminRepository(): AdminRepository {
       return clone(record);
     },
     async listBillingImageImportResources() { return []; },
-    async listBillingManagedCosBuckets() { return []; },
     async createBillingLedgerResource(input: CreateBillingLedgerResourceInput) {
       const timestamp = now();
       const record: BillingLedgerResourceRecord = {
@@ -2087,8 +2098,8 @@ export function createMemoryAdminRepository(): AdminRepository {
         for (const item of billingLineItems) if (!input.replacementSyncBatchId && (item.cloudProvider ?? 'alibaba_cloud') === cloudProvider && item.cloudAccountUid == null && item.billingDate.getTime() === date && billingLedgerResources.some(ledger => ledger.id === item.matchedLedgerId && ledger.cloudProvider === cloudProvider && ledger.cloudResourceId === item.cloudResourceId && ledger.cloudResourceType === item.cloudResourceType && ledger.cloudAccountUid === input.cloudAccountUid)) item.cloudAccountUid = input.cloudAccountUid;
         for (let i = billingLineItems.length - 1; i >= 0; i--) if (visibleInWorkspace(billingLineItems[i]) && (billingLineItems[i].cloudProvider ?? 'alibaba_cloud') === cloudProvider && billingLineItems[i].cloudAccountUid === input.cloudAccountUid && billingLineItems[i].billingDate.getTime() === date && (!input.replacementSyncBatchId || billingLineItems[i].syncBatchId === input.replacementSyncBatchId)) billingLineItems.splice(i, 1);
         for (let i = billingAnomalies.length - 1; i >= 0; i--) if (visibleInWorkspace(billingAnomalies[i]) && (billingAnomalies[i].cloudProvider ?? 'alibaba_cloud') === cloudProvider && billingAnomalies[i].cloudAccountUid === input.cloudAccountUid && billingAnomalies[i].billingDate.getTime() === date && (!input.replacementSyncBatchId || billingAnomalies[i].syncBatchId === input.replacementSyncBatchId)) billingAnomalies.splice(i, 1);
-        await this.upsertBillingLineItems(input.lineItems);
-        for (const item of input.anomalies) await this.createBillingAnomaly(item);
+        await upsertLineItemsInternal(input.lineItems);
+        for (const item of input.anomalies) await createAnomalyInternal(item);
       } catch (error) {
         for (let index = billingLineItems.length - 1; index >= 0; index--) if (visibleInWorkspace(billingLineItems[index])) billingLineItems.splice(index, 1);
         for (let index = billingAnomalies.length - 1; index >= 0; index--) if (visibleInWorkspace(billingAnomalies[index])) billingAnomalies.splice(index, 1);
@@ -2096,62 +2107,6 @@ export function createMemoryAdminRepository(): AdminRepository {
         billingAnomalies.push(...oldAnomalies);
         throw error;
       }
-    },
-    async upsertBillingLineItems(input: CreateBillingLineItemInput[]) {
-      const timestamp = now();
-
-      return input.map((item) => {
-        const existing = billingLineItems.find((entry) => entry.sourceFingerprint === item.sourceFingerprint && (entry.cloudProvider ?? 'alibaba_cloud') === (item.cloudProvider ?? 'alibaba_cloud'));
-
-        if (existing) {
-          existing.cloudProvider = item.cloudProvider ?? 'alibaba_cloud';
-          existing.cloudAccountUid = item.cloudAccountUid ?? null;
-          existing.syncBatchId = item.syncBatchId;
-          existing.billCycle = item.billCycle;
-          existing.billingDate = parseDateValue(item.billingDate);
-          existing.productCode = item.productCode;
-          existing.productDetail = item.productDetail ?? null;
-          existing.billItem = item.billItem;
-          existing.cloudResourceId = item.cloudResourceId;
-          existing.cloudResourceType = item.cloudResourceType;
-          existing.pretaxAmount = item.pretaxAmount;
-          existing.pretaxAmountExact = item.pretaxAmountExact;
-          existing.currency = item.currency;
-          existing.billingScope = item.billingScope;
-          existing.ownerUserId = item.ownerUserId ?? null;
-          existing.matchedLedgerId = item.matchedLedgerId ?? null;
-          existing.rawPayload = clone(item.rawPayload ?? {});
-          existing.updatedAt = timestamp;
-
-          return clone(existing);
-        }
-
-        const created: BillingLineItemRecord = {
-          id: nextId(),
-          cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
-          cloudAccountUid: item.cloudAccountUid ?? null,
-          syncBatchId: item.syncBatchId,
-          sourceFingerprint: item.sourceFingerprint,
-          billCycle: item.billCycle,
-          billingDate: parseDateValue(item.billingDate),
-          productCode: item.productCode,
-          productDetail: item.productDetail ?? null,
-          billItem: item.billItem,
-          cloudResourceId: item.cloudResourceId,
-          cloudResourceType: item.cloudResourceType,
-          pretaxAmount: item.pretaxAmount, ...(item.pretaxAmountExact ? { pretaxAmountExact: item.pretaxAmountExact } : {}),
-          currency: item.currency,
-          billingScope: item.billingScope,
-          ownerUserId: item.ownerUserId ?? null,
-          matchedLedgerId: item.matchedLedgerId ?? null,
-          rawPayload: clone(item.rawPayload ?? {}),
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-
-        billingLineItems.unshift(created);
-        return clone(created);
-      });
     },
     async listBillingLineItems(filter: ListBillingLineItemsFilter = {}) {
       return cloneList(
@@ -2166,54 +2121,100 @@ export function createMemoryAdminRepository(): AdminRepository {
         ),
       );
     },
-    async createBillingAnomaly(input: CreateBillingAnomalyInput) {
-      const existing = billingAnomalies.find((item) => item.sourceFingerprint === input.sourceFingerprint && (item.cloudProvider ?? 'alibaba_cloud') === (input.cloudProvider ?? 'alibaba_cloud'));
-
-      if (existing) {
-        existing.cloudProvider = input.cloudProvider ?? 'alibaba_cloud';
-        existing.cloudAccountUid = input.cloudAccountUid ?? null;
-        existing.syncBatchId = input.syncBatchId;
-        existing.billCycle = input.billCycle;
-        existing.billingDate = parseDateValue(input.billingDate);
-        existing.cloudResourceId = input.cloudResourceId;
-        existing.cloudResourceType = input.cloudResourceType;
-        existing.pretaxAmount = input.pretaxAmount;
-          existing.pretaxAmountExact = input.pretaxAmountExact;
-        existing.currency = input.currency;
-        existing.reason = input.reason;
-        existing.rawPayload = clone(input.rawPayload ?? {});
-        existing.updatedAt = now();
-
-        return clone(existing);
-      }
-
-      const timestamp = now();
-      const record: BillingAnomalyRecord = {
-        id: nextId(),
-        cloudProvider: input.cloudProvider ?? 'alibaba_cloud',
-        cloudAccountUid: input.cloudAccountUid ?? null,
-        syncBatchId: input.syncBatchId,
-        sourceFingerprint: input.sourceFingerprint,
-        billCycle: input.billCycle,
-        billingDate: parseDateValue(input.billingDate),
-        cloudResourceId: input.cloudResourceId,
-        cloudResourceType: input.cloudResourceType,
-        pretaxAmount: input.pretaxAmount, ...(input.pretaxAmountExact ? { pretaxAmountExact: input.pretaxAmountExact } : {}),
-        currency: input.currency,
-        reason: input.reason,
-        rawPayload: clone(input.rawPayload ?? {}),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-
-      billingAnomalies.unshift(record);
-
-      return clone(record);
-    },
     async listBillingAnomalies(filter: ListBillingAnomaliesFilter = {}) {
       return cloneList(billingAnomalies.filter((item) => inDateRange(item.billingDate, filter.startAt, filter.endAt) && (filter.cloudProvider === undefined || (item.cloudProvider ?? 'alibaba_cloud') === filter.cloudProvider) && (filter.cloudAccountUid === undefined || item.cloudAccountUid === filter.cloudAccountUid)));
     },
   };
+  async function upsertLineItemsInternal(input: CreateBillingLineItemInput[]) {
+    const timestamp = now();
+    return input.map((item) => {
+      const existing = billingLineItems.find((entry) => entry.sourceFingerprint === item.sourceFingerprint && (entry.cloudProvider ?? 'alibaba_cloud') === (item.cloudProvider ?? 'alibaba_cloud'));
+      if (existing) {
+        existing.cloudProvider = item.cloudProvider ?? 'alibaba_cloud';
+        existing.cloudAccountUid = item.cloudAccountUid ?? null;
+        existing.syncBatchId = item.syncBatchId;
+        existing.billCycle = item.billCycle;
+        existing.billingDate = parseDateValue(item.billingDate);
+        existing.productCode = item.productCode;
+        existing.productDetail = item.productDetail ?? null;
+        existing.billItem = item.billItem;
+        existing.cloudResourceId = item.cloudResourceId;
+        existing.cloudResourceType = item.cloudResourceType;
+        existing.pretaxAmount = item.pretaxAmount;
+        existing.pretaxAmountExact = item.pretaxAmountExact;
+        existing.currency = item.currency;
+        existing.billingScope = item.billingScope;
+        existing.ownerUserId = item.ownerUserId ?? null;
+        existing.matchedLedgerId = item.matchedLedgerId ?? null;
+        existing.rawPayload = clone(item.rawPayload ?? {});
+        existing.updatedAt = timestamp;
+        return clone(existing);
+      }
+      const created: BillingLineItemRecord = {
+        id: nextId(),
+        cloudProvider: item.cloudProvider ?? 'alibaba_cloud',
+        cloudAccountUid: item.cloudAccountUid ?? null,
+        syncBatchId: item.syncBatchId,
+        sourceFingerprint: item.sourceFingerprint,
+        billCycle: item.billCycle,
+        billingDate: parseDateValue(item.billingDate),
+        productCode: item.productCode,
+        productDetail: item.productDetail ?? null,
+        billItem: item.billItem,
+        cloudResourceId: item.cloudResourceId,
+        cloudResourceType: item.cloudResourceType,
+        pretaxAmount: item.pretaxAmount, ...(item.pretaxAmountExact ? { pretaxAmountExact: item.pretaxAmountExact } : {}),
+        currency: item.currency,
+        billingScope: item.billingScope,
+        ownerUserId: item.ownerUserId ?? null,
+        matchedLedgerId: item.matchedLedgerId ?? null,
+        rawPayload: clone(item.rawPayload ?? {}),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      billingLineItems.unshift(created);
+      return clone(created);
+    });
+  }
+  async function createAnomalyInternal(input: CreateBillingAnomalyInput) {
+    const existing = billingAnomalies.find((item) => item.sourceFingerprint === input.sourceFingerprint && (item.cloudProvider ?? 'alibaba_cloud') === (input.cloudProvider ?? 'alibaba_cloud'));
+    if (existing) {
+      existing.cloudProvider = input.cloudProvider ?? 'alibaba_cloud';
+      existing.cloudAccountUid = input.cloudAccountUid ?? null;
+      existing.syncBatchId = input.syncBatchId;
+      existing.billCycle = input.billCycle;
+      existing.billingDate = parseDateValue(input.billingDate);
+      existing.cloudResourceId = input.cloudResourceId;
+      existing.cloudResourceType = input.cloudResourceType;
+      existing.pretaxAmount = input.pretaxAmount;
+      existing.pretaxAmountExact = input.pretaxAmountExact;
+      existing.currency = input.currency;
+      existing.reason = input.reason;
+      existing.rawPayload = clone(input.rawPayload ?? {});
+      existing.updatedAt = now();
+      return clone(existing);
+    }
+    const timestamp = now();
+    const record: BillingAnomalyRecord = {
+      id: nextId(),
+      cloudProvider: input.cloudProvider ?? 'alibaba_cloud',
+      cloudAccountUid: input.cloudAccountUid ?? null,
+      syncBatchId: input.syncBatchId,
+      sourceFingerprint: input.sourceFingerprint,
+      billCycle: input.billCycle,
+      billingDate: parseDateValue(input.billingDate),
+      cloudResourceId: input.cloudResourceId,
+      cloudResourceType: input.cloudResourceType,
+      pretaxAmount: input.pretaxAmount, ...(input.pretaxAmountExact ? { pretaxAmountExact: input.pretaxAmountExact } : {}),
+      currency: input.currency,
+      reason: input.reason,
+      rawPayload: clone(input.rawPayload ?? {}),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    billingAnomalies.unshift(record);
+    return clone(record);
+  }
   const scopedRepository = new Proxy(repository, {
     get(target, property) {
       const value = Reflect.get(target, property);
@@ -2227,6 +2228,10 @@ export function createMemoryAdminRepository(): AdminRepository {
         return value.apply(target, args);
       };
     },
+  });
+  memoryBillingSeeders.set(scopedRepository, {
+    upsertBillingLineItems: upsertLineItemsInternal,
+    createBillingAnomaly: createAnomalyInternal,
   });
   return scopedRepository;
 }

@@ -691,8 +691,6 @@ export type BillingImageImportResourceRecord = {
   temporaryObjectDeletedAt: Date | null;
 };
 
-export type BillingManagedCosBucketRecord = import('./tencent-cos-proof').CosBucketIdentity;
-
 export type BillingLedgerResourceRecord = {
   cloudWorkspaceId?: string;
   id: string;
@@ -1331,7 +1329,6 @@ export interface AdminRepository {
   listPlatformUsers(): Promise<PlatformUserRecord[]>;
   listCreatorUsernames(ids: string[]): Promise<Pick<PlatformUserRecord, 'id' | 'username'>[]>;
   getPlatformUserById(id: string): Promise<PlatformUserRecord | null>;
-  getPlatformUserByUsername(username: string): Promise<PlatformUserRecord | null>;
   getPlatformUserByOidcIdentity(issuer: string, subject: string): Promise<PlatformUserRecord | null>;
   updatePlatformUser(id: string, input: UpdatePlatformUserInput): Promise<PlatformUserRecord>;
   createOperationConfirmation(input: CreateOperationConfirmationInput): Promise<OperationConfirmationRecord>;
@@ -1484,7 +1481,6 @@ export interface AdminRepository {
     input: UpsertSingleInstanceNetworkProfileInput,
   ): Promise<SingleInstanceNetworkProfileRecord>;
   listBillingImageImportResources(): Promise<BillingImageImportResourceRecord[]>;
-  listBillingManagedCosBuckets(): Promise<BillingManagedCosBucketRecord[]>;
   createBillingLedgerResource(input: CreateBillingLedgerResourceInput): Promise<BillingLedgerResourceRecord>;
   findBillingLedgerResource(input: FindBillingLedgerResourceInput): Promise<BillingLedgerResourceRecord | null>;
   updateBillingLedgerResource(id: string, input: UpdateBillingLedgerResourceInput): Promise<BillingLedgerResourceRecord>;
@@ -1500,8 +1496,6 @@ export interface AdminRepository {
     lineItems: CreateBillingLineItemInput[];
     anomalies: CreateBillingAnomalyInput[];
   }): Promise<void>;
-  upsertBillingLineItems(input: CreateBillingLineItemInput[]): Promise<BillingLineItemRecord[]>;
   listBillingLineItems(filter?: ListBillingLineItemsFilter): Promise<BillingLineItemRecord[]>;
-  createBillingAnomaly(input: CreateBillingAnomalyInput): Promise<BillingAnomalyRecord>;
   listBillingAnomalies(filter?: ListBillingAnomaliesFilter): Promise<BillingAnomalyRecord[]>;
 }

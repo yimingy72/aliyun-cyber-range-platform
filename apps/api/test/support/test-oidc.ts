@@ -35,7 +35,7 @@ export function overrideTestOidc(moduleBuilder: TestingModuleBuilder, repository
 }
 
 export async function loginAsRepositoryUser(repository: AdminRepository, username: string) {
-  let user = await repository.getPlatformUserByUsername(username);
+  let user = (await repository.listPlatformUsers()).find((u) => u.username === username) ?? null;
 
   if (!user && username === process.env.ADMIN_USERNAME?.trim()) {
     user = await repository.createPlatformUser({

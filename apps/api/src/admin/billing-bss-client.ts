@@ -7,7 +7,10 @@ import type { BillingQueryEvidence } from './billing-reconciliation-types';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';
 import { BillingDecimal } from './billing-amount';
 
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import {
+  buildAliyunSignedRpcQuery,
+  readSafeAliyunRequestId,
+} from './aliyun-rpc-client';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 
 type RawBssItem = Record<string, unknown>;
@@ -33,10 +36,6 @@ export class BillingSplitBillUnavailableError extends Error {
 }
 export class BillingRpcError extends Error {
   constructor(readonly action:string,readonly code:string,readonly requestId?:string){super(`${action} failed: ${code}; previous bills were retained`);}
-}
-
-function formatAliyunTimestamp(value: Date) {
-  return value.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 function normalizeItems(value: unknown, action = 'DescribeInstanceBill') {
@@ -387,21 +386,14 @@ export class BillingBssClient {
     await this.pace();
     if (query) query.evidence.pageCount++;
     const endpoint = 'https://business.aliyuncs.com/';
-    const signedQuery = signAliyunRpcQuery(
-      {
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        RegionId: 'cn-hangzhou',
-        SignatureMethod: 'HMAC-SHA1',
-        SignatureNonce: randomUUID(),
-        SignatureVersion: '1.0',
-        Timestamp: formatAliyunTimestamp(new Date()),
-        Version: '2017-12-14',
-        ...(input.parameters ?? {}),
-      },
-      input.accessKeySecret,
-    );
+    const signedQuery = buildAliyunSignedRpcQuery({
+      action: input.action,
+      accessKeyId: input.accessKeyId,
+      accessKeySecret: input.accessKeySecret,
+      service: 'bss',
+      regionId: 'cn-hangzhou',
+      parameters: input.parameters,
+    });
 
     const response = await fetch(`${endpoint}?${signedQuery}`, {
       method: 'GET',
@@ -444,8 +436,7 @@ export class BillingBssClient {
           : `HTTP_${response.status}`;
       const errorCode=sanitizeAliyunErrorCode(rawErrorCode,[input.accessKeyId,input.accessKeySecret])??'RESPONSE_UNVERIFIED';
       const nativeId=payload&&typeof payload==='object'?(payload as {RequestId?:unknown}).RequestId:undefined;
-      const requestId=typeof nativeId==='string'&&/^[A-Za-z0-9-]{1,128}$/.test(nativeId)
-        &&![input.accessKeyId,input.accessKeySecret].some(secret=>secret&&nativeId.includes(secret))?nativeId:undefined;
+      const requestId=readSafeAliyunRequestId(nativeId,[input.accessKeyId,input.accessKeySecret]);
       if (input.action === 'DescribeSplitItemBill') throw new BillingSplitBillUnavailableError(errorCode,requestId);
       throw new BillingRpcError(input.action,errorCode,requestId);
     }

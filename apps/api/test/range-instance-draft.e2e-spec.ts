@@ -8,7 +8,6 @@ import {
 } from '@aliyun-cyber-range/scenario-runtime';
 import request from 'supertest';
 
-import { hashPassword } from '../src/admin/admin-user-auth';
 import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap/configure-app';
@@ -170,7 +169,7 @@ describe('Range instance draft API', () => {
     await repository.createPlatformUser({
       id: draftUser.id,
       username: draftUser.username,
-      passwordHash: hashPassword(draftUser.password),
+      passwordHash: 'unused-test-hash',
       role: 'user',
       status: 'active',
     });

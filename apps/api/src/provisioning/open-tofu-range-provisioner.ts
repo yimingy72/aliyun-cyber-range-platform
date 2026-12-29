@@ -3,7 +3,7 @@ import path from 'node:path';
 import { APPLY_PENDING_FILE, assertWorkspaceCanApply, readWorkspaceState, readPendingApplyEvidence, recordApplyPlan, completeApply, hasUnresolvedApply, assertDestroyComplete, assertPendingApplyAncestor, fileExists, type WorkspaceState } from './opentofu-state-evidence';
 import { prepareOpenTofuProviderEnv, migrateAliCloudWorkspaceProvider } from './provider-mirror-publication';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { requestTencentCloud } from '../admin/tencent-cloud-client';
+import { performAliyunRpcRequest as executeAliyunRpcRequest } from '../admin/aliyun-rpc-client';
 import { isAliyunRequestTimeout, sanitizeAliyunErrorCode } from '../admin/aliyun-error-code';
 import { readAliyunImageSystemDisk } from '../admin/aliyun-image-capacity';
 import { assertApprovedRangeUpdatePlan, assertRangeStateOwnership, assertRangeStateMatchesInventory, preserveDeployedRangeHostFacts } from './range-update-plan-safety';
@@ -38,17 +38,13 @@ import type {
 } from '../admin/admin.repository';
 import { selectZoneAndHostInstanceTypes } from './aliyun-zone-instance-scheduler';
 import { DryRunRangeProvisioner } from './dry-run-range-provisioner';
-import { describeTencentResourceInventory } from '../admin/tencent-cloud-resources';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
-import type { SystemCloudAccountContext } from '../admin/system-config.service';
-import { renderTencentRangeVariables } from './renderers/tencent-cloud-range-renderer';
 import type { CompiledContainerNode } from '@aliyun-cyber-range/scenario-runtime';
 import {
   resolveRegistryPullHost,
   rewritePrivateRegistryImageRef,
 } from '../container-runtime/registry-endpoint';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import { selectTencentHostInstanceTypes, assertTencentImagesAvailable } from './tencent-cloud-zone-instance-scheduler';
 import {
   planRangeContainerHostPlacement,
   type ContainerHostFlavorTier,
@@ -94,10 +90,6 @@ type OpenTofuProvisionerEnv = Partial<
     NodeJS.ProcessEnv,
     | 'OPENSTACK_PROVIDER_ZIP_PATH'
     | 'OPENSTACK_PROVIDER_UNPACKED_MIRROR_ROOT'
-    | 'TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED'
-    | 'TENCENTCLOUD_PROVIDER_ZIP_PATH'
-    | 'TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT'
-    | 'TENCENTCLOUD_SYSTEM_DISK_TYPE'
     | 'ALICLOUD_ACCESS_KEY'
     | 'ALICLOUD_SECRET_KEY'
     | 'ALICLOUD_REGION'
@@ -525,7 +517,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
   }
 
   async create(input: RangeProvisionCreateInput): Promise<RangeProvisionCreateResult> {
-    if (input.runtimeConfig?.provider === 'tencent_cloud' && input.instanceMode === 'single') throw new Error('Tencent single instances must use the frozen batch executor');
     if (input.runtimeConfig?.provider === 'openstack' && input.instanceMode === 'single') throw new Error('OpenStack single instances must use the frozen batch executor');
     const plan =
       input.instanceMode === 'single'
@@ -568,7 +559,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         };
       });
       const isFreshCreate = !input.preserveWorkspaceState && !workspace.hasPriorState;
-      const vmResourceTypes = ['alicloud_instance', 'tencentcloud_instance', 'openstack_compute_instance_v2'];
+      const vmResourceTypes = ['alicloud_instance', 'openstack_compute_instance_v2'];
       await runProvisionStep(input.reportStep, 'tofu_plan', async () => {
         const command = await this.runner.plan({
           workspaceDir: workspace.workspaceDir,
@@ -591,7 +582,8 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       const containerRegistryPullHost =
         ((input.runtimeConfig as { providerConfig?: { containerRegistry?: { pullHost?: string } } } | undefined)
           ?.providerConfig?.containerRegistry?.pullHost?.trim()) ||
-        resolveRegistryPullHost();
+        resolveRegistryPullHost() ||
+        undefined;
       const buildContainerFingerprint = (spec: {
         nodeKey?: unknown;
         zoneKey?: unknown;
@@ -705,11 +697,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
               for (const host of added) {
                 const deadline = deadlines[host.key];
                 assertCloudReleaseDeadlineCanCreate(deadline);
-                if (input.runtimeConfig?.provider === 'tencent_cloud') {
-                  host.terminate_at = deadline.cloudReleaseAt;
-                  const frozen = Object.fromEntries(['image_id','instance_type','private_ip','zone_key','system_disk_type','system_disk_size','terminate_at'].map(key => [key, host[key]]));
-                  host.creation_intent_id = createHash('sha256').update(JSON.stringify(['tencent_cloud',input.runtimeConfig.cloudAccountContextId,input.runtimeConfig.accountUid,input.runtimeConfig.defaultRegion,input.runtimeConfig.defaultZoneId,input.rangeInstanceId,deadline.sourceProvisionJobId,host.key,frozen])).digest('hex').slice(0,32);
-                } else host.auto_release_time = deadline.cloudReleaseAt;
+                host.auto_release_time = deadline.cloudReleaseAt;
               }
               await fs.writeFile(workspace.varsFilePath, `${JSON.stringify(variables, null, 2)}\n`, { mode: 0o600 });
               // On a fresh create, network-apply just wrote exact state seconds ago; skip redundant cloud refresh of all network resources.
@@ -1187,7 +1175,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       const entryHostRole = publicEntry?.host_role ?? plan?.entryHostKey ?? 'dmz';
       const entryUsername = input.runtimeCredentials?.[entryHostRole]?.username;
       const sshDisabledForWindows =
-        (input.runtimeConfig?.provider === 'tencent_cloud' || input.runtimeConfig?.provider === 'openstack') &&
+        input.runtimeConfig?.provider === 'openstack' &&
         entryUsername === 'Administrator';
 
       return {
@@ -1328,8 +1316,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       const priorState = (await readWorkspaceState(workspace.workspaceDir, true))!;
       assertPendingApplyAncestor(priorState, await readPendingApplyEvidence(workspace.workspaceDir));
       const unresolvedApply = await hasUnresolvedApply(workspace.workspaceDir, priorState);
-      const tencentRecovery = unresolvedApply && input.runtimeConfig?.provider === 'tencent_cloud'
-        ? await this.readTencentDestroyRecoveryIntent(input, workspace.workspaceDir) : null;
       await runProvisionStep(input.reportStep, 'destroy', async () => {
         // Release OpenStack hybrid range containers, detach hot-attached container_host_ports,
         // and destroy dedicated range container host VMs BEFORE OpenTofu destroys Neutron ports/subnets.
@@ -1397,29 +1383,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           varsFilePath: workspace.varsFilePath,
         });
 
-        let absenceProof = input.runtimeConfig?.provider === 'tencent_cloud'
-          ? await this.readTencentAbsenceProof(workspace.workspaceDir,input,priorState) : false;
-        if (tencentRecovery) {
-          if (!absenceProof && await fileExists(path.join(workspace.workspaceDir, '.tencent-apply-absence-proved.json')))
-            throw new Error('Tencent previous apply outcome is unknown; recorded absence proof no longer matches its generation');
-          const empty = (await readWorkspaceState(workspace.workspaceDir, true))!;
-          if (empty.lineage !== priorState.lineage || empty.serial < priorState.serial || empty.instances.length)
-            throw new Error('Tencent absence recovery requires a verified empty state in its original lineage');
-          await this.assertTencentDestroyRecoveryIntent(input, workspace.workspaceDir, tencentRecovery);
-          if (!absenceProof) {
-            const originalVpcIds = [...new Set([input.knownResourceSummary?.vpcId,
-              ...priorState.instances.filter(resource => resource.type === 'tencentcloud_vpc').map(resource => resource.attributes.id)]
-              .filter((id): id is string => typeof id === 'string' && Boolean(id)))];
-            if (originalVpcIds.length !== 1) throw new Error('Tencent absence recovery requires its original persisted VPC identity');
-            await this.proveTencentUnknownApplyAbsent(input, workspace.workspaceDir, tencentRecovery.pending, empty,
-              tencentRecovery.variables.tags, originalVpcIds[0], input.assertRecoveryClaim!, priorState);
-            await this.assertTencentDestroyRecoveryIntent(input, workspace.workspaceDir, tencentRecovery);
-            const currentState = (await readWorkspaceState(workspace.workspaceDir, true))!;
-            if (currentState.lineage !== empty.lineage || currentState.serial !== empty.serial || currentState.instances.length)
-              throw new Error('Tencent state generation changed during absence recovery');
-            absenceProof = await this.readTencentAbsenceProof(workspace.workspaceDir, input, empty);
-          }
-        }
+        let absenceProof = false;
         if (unresolvedApply && input.runtimeConfig?.provider === 'alibaba_cloud' && input.verifyUnresolvedApplyAbsence) {
           const empty = await readWorkspaceState(workspace.workspaceDir, true);
           if (!empty || empty.lineage !== priorState.lineage || empty.serial < priorState.serial || empty.instances.length)
@@ -1450,7 +1414,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           absenceProof = true;
         }
         await assertDestroyComplete(workspace.workspaceDir, priorState, unresolvedApply && !absenceProof);
-        await fs.rm(path.join(workspace.workspaceDir,'.tencent-apply-absence-proved.json'),{force:true});
         return {
           result: command,
           message: 'OpenTofu destroy completed.',
@@ -1463,268 +1426,14 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     }
   }
 
-  private async readTencentDestroyRecoveryIntent(input: RangeProvisionDestroyInput, dir: string) {
-    if (!input.assertRecoveryClaim || !input.assertRecoverySourceJob)
-      throw new Error('Tencent destroy recovery requires its active platform claim and original source job');
-    await input.assertRecoveryClaim();
-    const pending = await readPendingApplyEvidence(dir);
-    const variables = JSON.parse(await fs.readFile(path.join(dir, 'range.auto.tfvars.json'), 'utf8'));
-    const tags = variables.tags;
-    const bound = input.knownResourceSummary?.executionContext;
-    if (input.instanceMode === 'single' || input.templateModulePath !== 'infra/opentofu/modules/tencentcloud-enterprise-range'
-      || !pending?.sourceProvisionJobId || !pending.submittedAt || !Number.isFinite(Date.parse(pending.submittedAt))
-      || !bound || bound.provider !== 'tencent_cloud' || bound.cloudAccountUid !== input.runtimeConfig?.accountUid
-      || bound.cloudAccountContextId !== input.runtimeConfig?.cloudAccountContextId || bound.regionId !== input.runtimeConfig?.defaultRegion
-      || bound.zoneId !== input.runtimeConfig?.defaultZoneId || !input.knownResourceSummary?.vpcId
-      || variables.region !== input.runtimeConfig?.defaultRegion || variables.zone_id !== input.runtimeConfig?.defaultZoneId
-      || variables.range_instance_id !== input.rangeInstanceId
-      || !tags || tags.CloudProvider !== 'tencent_cloud' || tags.PlatformCreateJobId !== pending.sourceProvisionJobId
-      || tags.CreatedBy !== 'cyber-range-platform' || tags.PlatformManaged !== 'true'
-      || !['user', 'platform'].includes(tags.PlatformScope) || tags.PlatformScope === 'user' && !tags.PlatformUserId
-      || tags.PlatformScope === 'platform' && Boolean(tags.PlatformUserId)
-      || ['PlatformScope', 'PlatformUserId'].some(key => input.billingTags?.[key] !== undefined && input.billingTags[key] !== tags[key])
-      || tags.RangeInstanceId !== input.rangeInstanceId || tags.CloudAccountContextId !== input.runtimeConfig?.cloudAccountContextId
-      || tags.CloudAccountUid !== input.runtimeConfig?.accountUid)
-      throw new Error('Tencent destroy recovery intent differs from its original frozen submission');
-    await input.assertRecoverySourceJob(pending.sourceProvisionJobId);
-    return { pending, variables };
-  }
-
-  private async assertTencentDestroyRecoveryIntent(input: RangeProvisionDestroyInput, dir: string,
-    intent: Awaited<ReturnType<OpenTofuRangeProvisioner['readTencentDestroyRecoveryIntent']>>) {
-    await input.assertRecoveryClaim!();
-    await this.assertTencentWorkspaceIdentity(dir, input);
-    if (JSON.stringify(await readPendingApplyEvidence(dir)) !== JSON.stringify(intent.pending)
-      || JSON.stringify(JSON.parse(await fs.readFile(path.join(dir, 'range.auto.tfvars.json'), 'utf8'))) !== JSON.stringify(intent.variables))
-      throw new Error('Tencent pending apply generation changed during absence recovery');
-    await input.assertRecoverySourceJob!(intent.pending.sourceProvisionJobId!);
-  }
-
-  async recoverUntrackedResources(input: RangeProvisionDestroyInput, assertCurrent: () => Promise<void>, persist: (summary: RangeResourceSummary, sourceProvisionJobId: string) => Promise<void>) {
-    if (input.runtimeConfig?.provider !== 'tencent_cloud') return;
-    const account = input.runtimeConfig as SystemCloudAccountContext;
-    const dir = path.join(this.workspacesRootDir,input.rangeInstanceId);
-    const pending = await readPendingApplyEvidence(dir);
-    if (!pending) return;
-    await this.assertTencentWorkspaceIdentity(dir,input);
-    const state = await readWorkspaceState(dir,true);
-    if (!state || !pending.sourceProvisionJobId || !pending.submittedAt || !Number.isFinite(Date.parse(pending.submittedAt))) throw new Error('Tencent recovery requires the original durable submission and state lineage');
-    assertPendingApplyAncestor(state, pending);
-    if (!input.assertRecoverySourceJob) throw new Error('Tencent recovery requires the original submitted platform source job proof');
-    const verifiedSourceJobs = new Set<string>();
-    const verifySourceJob = async (id: unknown) => {
-      if (typeof id !== 'string' || !id) throw new Error('Tencent recovery resource has no original submitted platform source job');
-      if (!verifiedSourceJobs.has(id)) { await input.assertRecoverySourceJob!(id); verifiedSourceJobs.add(id); }
-    };
-    await verifySourceJob(pending.sourceProvisionJobId);
-    const variables = JSON.parse(await fs.readFile(path.join(dir,'range.auto.tfvars.json'),'utf8'));
-    const tags = variables.tags as Record<string,string>;
-    if (!tags || tags.PlatformCreateJobId !== pending.sourceProvisionJobId || tags.CloudAccountContextId !== account.cloudAccountContextId || tags.CloudAccountUid !== account.accountUid || tags.RangeInstanceId !== input.rangeInstanceId) throw new Error('Tencent recovery intent differs from its original source job');
-    const vpc = state.instances.find(resource => resource.type === 'tencentcloud_vpc');
-    const originalVpcId = vpc ? String(vpc.attributes.id) : input.knownResourceSummary?.vpcId;
-    if (!originalVpcId) throw new Error('Tencent recovery cannot adopt a network without its original persisted VPC identity');
-    const ownedVpcs = await describeTencentResourceInventory(account,'vpc',{ ids: [originalVpcId] });
-    if (!ownedVpcs.length) {
-      await this.proveTencentUnknownApplyAbsent(input,dir,pending,state,tags,originalVpcId,assertCurrent);
-      return;
-    }
-    if (!vpc) throw new Error('Tencent recovery cannot adopt a network without its original persisted VPC identity');
-    const tagKeys = ['CloudProvider','PlatformManaged','CreatedBy','PlatformScope','PlatformUserId','CloudAccountUid','CloudAccountContextId','RangeInstanceId','PlatformCreateJobId'];
-    const owns = (actual: Record<string,string>) => tagKeys.every(key => tags[key] === undefined ? actual[key] === undefined : actual[key] === tags[key]);
-    const ownsExisting = async (resource: { id: string; tags: Record<string,string> }, original: WorkspaceState['instances'][number], recordedIds: string[]) => {
-      const originalTags = original.attributes.tags as Record<string,string> | undefined;
-      const identityKeys = tagKeys.filter(key => key !== 'PlatformCreateJobId');
-      if (!originalTags || original.module !== 'module.range' || original.attributes.id !== resource.id || !recordedIds.includes(resource.id)
-        || identityKeys.some(key => originalTags[key] !== tags[key] || resource.tags[key] !== tags[key])
-        || ![originalTags.PlatformCreateJobId,pending.sourceProvisionJobId].includes(resource.tags.PlatformCreateJobId))
-        throw new Error('Tencent existing recovery resource differs from its frozen state and platform ownership inventory');
-      await verifySourceJob(originalTags.PlatformCreateJobId); await verifySourceJob(resource.tags.PlatformCreateJobId);
-    };
-    if (ownedVpcs.length !== 1 || input.knownResourceSummary?.mode !== 'opentofu' || !input.knownResourceSummary.executionContext
-      || input.knownResourceSummary.executionContext.provider !== 'tencent_cloud'
-      || input.knownResourceSummary.executionContext.cloudAccountUid !== account.accountUid
-      || input.knownResourceSummary.executionContext.cloudAccountContextId !== account.cloudAccountContextId
-      || input.knownResourceSummary.executionContext.regionId !== account.defaultRegion
-      || input.knownResourceSummary.executionContext.zoneId !== account.defaultZoneId)
-      throw new Error('Tencent recovery VPC ownership cannot be independently verified');
-    await ownsExisting(ownedVpcs[0],vpc,input.knownResourceSummary.vpcId ? [input.knownResourceSummary.vpcId] : []);
-    const expected = [
-      ...variables.eips.map((value: any) => ({ kind: 'eip' as const, type: 'tencentcloud_eip', name: 'range', value })),
-      ...variables.nat_gateways.map((value: any) => ({ kind: 'nat' as const, type: 'tencentcloud_nat_gateway', name: 'shared', value })),
-    ];
-    const missing = expected.filter(entry => {
-      const address = `module.range.${entry.type}.${entry.name}[${JSON.stringify(entry.value.key)}]`;
-      return pending.createAddresses.includes(address) && !state.instances.some(resource => resource.address === address);
-    });
-    if (!missing.length) {
-      // A partial first apply can be fully represented in state while outputs
-      // and creation billing evidence were never persisted. Record that proven
-      // birth job even when no native resource needs state import.
-      await assertCurrent();
-      await persist({ mode: 'opentofu' }, pending.sourceProvisionJobId);
-      return;
-    }
-    if (!this.runner.importResource) throw new Error('Tencent recovery requires fenced OpenTofu state import support');
-    // EIPs being removed can remain in partial state. They are cleanup evidence, not inputs of the new NAT.
-    const allEipIds = state.instances.filter(resource => resource.type === 'tencentcloud_eip'
-      && variables.eips.some((value: any) => value.key === resourceInstanceKey(resource.address))).map(resource => String(resource.attributes.id));
-    const eips = allEipIds.length ? await describeTencentResourceInventory(account,'eip',{ ids: allEipIds }) : [];
-    if (eips.length !== allEipIds.length || new Set(eips.map(eip => eip.id)).size !== eips.length
-      || eips.some(eip => !allEipIds.includes(eip.id))) throw new Error('Tencent existing recovery EIP inventory is incomplete');
-    for (const eip of eips) {
-      const original = state.instances.find(resource => resource.type === 'tencentcloud_eip' && resource.attributes.id === eip.id)!;
-      const allocation = variables.eips.filter((value: any) => value.key === resourceInstanceKey(original.address));
-      const intent = allocation[0]?.creation_intent_id;
-      await ownsExisting(eip,original,Object.values(input.knownResourceSummary.eipAllocationIds ?? {}));
-      if (allocation.length !== 1 || typeof intent !== 'string' || !/^[a-f0-9]{32}$/.test(intent)
-        || original.attributes.client_token !== intent || (original.attributes.tags as Record<string,string>).CreationIntentId !== intent
-        || eip.tags.CreationIntentId !== intent || original.attributes.name !== `${variables.resource_name_prefix}-${intent.slice(0,16)}`
-        || eip.name !== original.attributes.name || eip.bandwidth !== allocation[0].bandwidth || !eip.publicIp)
-        throw new Error('Tencent existing recovery EIP differs from its frozen allocation intent');
-    }
-    const recovered: Array<{ address: string; id: string; field: 'eipAllocationIds'|'natGatewayIds'; key: string }> = [];
-    for (const entry of missing) {
-      await assertCurrent(); input.signal?.throwIfAborted();
-      const intent = entry.value.creation_intent_id;
-      if (typeof intent !== 'string' || !/^[a-f0-9]{32}$/.test(intent)) throw new Error('Tencent recovery has no exact atomic creation nonce');
-      const candidates = await describeTencentResourceInventory(account,entry.kind,{ tags: { RangeInstanceId: input.rangeInstanceId, CreationIntentId: intent }, ...(entry.kind === 'nat' ? { vpcId: ownedVpcs[0].id } : {}) });
-      const candidate = candidates[0];
-      const expectedName = `${variables.resource_name_prefix}-${intent.slice(0,16)}`;
-      if (candidates.length !== 1 || !candidate || !owns(candidate.tags) || candidate.tags.CreationIntentId !== intent || candidate.name !== expectedName) throw new Error('Tencent submitted resource has no unique independently proven recovery match');
-      if (entry.kind === 'eip') {
-        if (!candidate.publicIp || candidate.bandwidth !== entry.value.bandwidth) throw new Error('Tencent EIP recovery does not match its frozen allocation');
-        eips.push(candidate);
-      } else {
-        const expectedAddresses = eips.map(eip => eip.publicIp).filter(Boolean);
-        if (candidate.vpcId !== ownedVpcs[0].id || candidate.natProductVersion !== 2 || candidate.bandwidth !== 5000 || candidate.maxConcurrent !== 2000000 || !Array.isArray(candidate.publicIpAddresses) || !expectedAddresses.length || candidate.publicIpAddresses.length !== expectedAddresses.length || candidate.publicIpAddresses.some(ip => !expectedAddresses.includes(ip))) throw new Error('Tencent NAT recovery does not match its original VPC, EIPs and specifications');
-      }
-      recovered.push({ address: `module.range.${entry.type}.${entry.name}[${JSON.stringify(entry.value.key)}]`, id: candidate.id, key: entry.value.key, field: entry.kind === 'nat' ? 'natGatewayIds' : 'eipAllocationIds' });
-    }
-    const summary: RangeResourceSummary = { mode: 'opentofu', natGatewayIds: {}, eipAllocationIds: {} };
-    for (const entry of recovered) summary[entry.field]![entry.key] = entry.id;
-    await assertCurrent();
-    await persist(summary,pending.sourceProvisionJobId);
-    const env = await this.buildRunnerEnv(account);
-    await this.runner.init({ workspaceDir: dir, env, signal: input.signal, upgrade: true });
-    for (const entry of recovered) {
-      await assertCurrent(); input.signal?.throwIfAborted();
-      await this.runner.importResource({ workspaceDir: dir, env, signal: input.signal, varsFilePath: path.join(dir,'range.auto.tfvars.json'), address: entry.address, resourceId: entry.id });
-      const imported = await readWorkspaceState(dir,true);
-      if (imported?.lineage !== state.lineage || imported.instances.find(resource => resource.address === entry.address)?.attributes.id !== entry.id) throw new Error('Tencent recovery import did not persist its exact original identity');
-    }
-    await assertCurrent();
-  }
-
-  private async proveTencentUnknownApplyAbsent(input: RangeProvisionDestroyInput, dir: string,
-    pending: NonNullable<Awaited<ReturnType<typeof readPendingApplyEvidence>>>, state: NonNullable<Awaited<ReturnType<typeof readWorkspaceState>>>,
-    tags: Record<string,string>, vpcId: string, assertCurrent: () => Promise<void>, observedState = state) {
-    const account = input.runtimeConfig as SystemCloudAccountContext;
-    const bound = input.knownResourceSummary?.executionContext;
-    if (!bound || bound.provider !== 'tencent_cloud' || bound.cloudAccountUid !== account.accountUid || bound.cloudAccountContextId !== account.cloudAccountContextId
-      || bound.regionId !== account.defaultRegion || bound.zoneId !== account.defaultZoneId || input.knownResourceSummary?.vpcId !== vpcId
-      || tags.CloudProvider !== 'tencent_cloud' || tags.CreatedBy !== 'cyber-range-platform' || tags.PlatformManaged !== 'true'
-      || !['user','platform'].includes(tags.PlatformScope) || tags.PlatformScope === 'user' && !tags.PlatformUserId
-      || tags.PlatformScope === 'platform' && Boolean(tags.PlatformUserId)
-      || ['PlatformScope','PlatformUserId'].some(key => input.billingTags?.[key] !== undefined && input.billingTags[key] !== tags[key]))
-      throw new Error('Tencent absence recovery requires its original frozen resource inventory and owner');
-    const fields = { ecs:'hostIds',disk:'systemDiskIds',vpc:'vpcId',vswitch:'subnetIds',security_group:'securityGroupIds',network_acl:'networkAclIds',eni:'secondaryNetworkInterfaceIds',nat:'natGatewayIds',eip:'eipAllocationIds' } as const;
-    const stateKinds = { ecs:'tencentcloud_instance',vpc:'tencentcloud_vpc',vswitch:'tencentcloud_subnet',security_group:'tencentcloud_security_group',network_acl:'tencentcloud_vpc_acl',eni:'tencentcloud_eni',nat:'tencentcloud_nat_gateway',eip:'tencentcloud_eip' };
-    const ids = (kind: keyof typeof fields): string[] => {
-      const collect = (summary: RangeResourceSummary): string[] => {
-        if (!summary.executionContext || ['provider','cloudAccountUid','cloudAccountContextId','regionId','zoneId'].some(key => (summary.executionContext as any)[key] !== (bound as any)[key]))
-          throw new Error('Tencent absence recovery inventory has conflicting frozen identities');
-        const value = summary[fields[kind]];
-        return [...(typeof value === 'string' ? [value] : Object.values(value ?? {})),
-          ...(kind === 'disk' ? Object.values(summary.dataDiskIds ?? {}) : []), ...(kind === 'eip' && summary.eipAllocationId ? [summary.eipAllocationId] : []),
-          ...(summary.retiredResources ? collect(summary.retiredResources) : [])];
-      };
-      const stateIds = kind === 'disk' ? observedState.instances.filter(entry => entry.type === 'tencentcloud_instance').map(entry => entry.attributes.system_disk_id)
-        : observedState.instances.filter(entry => entry.type === stateKinds[kind]).map(entry => entry.attributes.id);
-      return [...new Set([...collect(input.knownResourceSummary!), ...stateIds.filter((value): value is string => typeof value === 'string' && Boolean(value))])];
-    };
-    const scopeTags = Object.fromEntries(['CloudProvider','PlatformManaged','CreatedBy','PlatformScope','PlatformUserId','CloudAccountUid','CloudAccountContextId','RangeInstanceId']
-      .filter(key => tags[key] !== undefined).map(key => [key,tags[key]]));
-    const verifyAccountInventory = async (action:'DescribeNetworkAcls'|'DescribeRouteTables', setKey:'NetworkAclSet'|'RouteTableSet', idKey:'NetworkAclId'|'RouteTableId', known:string[]) => {
-      const seen = new Set<string>(); let total: number | undefined;
-      for (let page=0;page<100;page++) {
-        await assertCurrent(); input.signal?.throwIfAborted();
-        const response = await requestTencentCloud<Record<string,unknown>>({service:'vpc',version:'2017-03-12',action,regionId:account.defaultRegion,
-          accessKeyId:account.accessKeyId,accessKeySecret:account.accessKeySecret,parameters: action === 'DescribeRouteTables' ? {Offset:String(seen.size),Limit:'100'} : {Offset:seen.size,Limit:100}});
-        const rows = response[setKey];
-        if (typeof response.RequestId !== 'string' || !response.RequestId.trim() || response.Error || response.NextToken
-          || !Number.isSafeInteger(response.TotalCount) || Number(response.TotalCount)<0 || !Array.isArray(rows) || rows.length>100
-          || total !== undefined && total !== response.TotalCount) throw new Error('Tencent account inventory is incomplete during absence recovery');
-        total=Number(response.TotalCount);
-        for (const raw of rows) {
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Tencent account inventory contains malformed resources');
-          const row=raw as Record<string,unknown>; const id=row[idKey];
-          if (typeof id !== 'string' || !(action === 'DescribeNetworkAcls' ? /^acl-[A-Za-z0-9]+$/ : /^rtb-[A-Za-z0-9]+$/).test(id) || seen.has(id)
-            || typeof row.VpcId !== 'string' || !/^vpc-[A-Za-z0-9]+$/.test(row.VpcId)) throw new Error('Tencent account inventory identities are incomplete or duplicated');
-          seen.add(id);
-          const actualTags:Record<string,string>=Object.create(null);
-          if (row.TagSet !== undefined && row.TagSet !== null) {
-            if (!Array.isArray(row.TagSet)) throw new Error('Tencent account inventory tags are malformed');
-            for (const tag of row.TagSet) {
-              if (!tag || typeof tag !== 'object' || typeof tag.Key !== 'string' || !tag.Key || typeof tag.Value !== 'string' || Object.hasOwn(actualTags,tag.Key))
-                throw new Error('Tencent account inventory tags are malformed');
-              actualTags[tag.Key]=tag.Value;
-            }
-          }
-          if (known.includes(id) || row.VpcId === vpcId || Object.entries(scopeTags).every(([key,value]) => actualTags[key] === value))
-            throw new Error('Tencent original network resources remain in complete account inventory');
-        }
-        if (seen.size>total || seen.size<total && !rows.length) throw new Error('Tencent account inventory pagination is incomplete');
-        if (seen.size === total) return;
-      }
-      throw new Error('Tencent account inventory pagination exceeded its recovery bound');
-    };
-    for (let round = 0; round < 2; round++) {
-      await assertCurrent(); input.signal?.throwIfAborted();
-      for (const kind of Object.keys(fields) as Array<keyof typeof fields>) {
-        await assertCurrent(); input.signal?.throwIfAborted();
-        const known = ids(kind);
-        if (known.length && (await describeTencentResourceInventory(account,kind,{ids:known})).length)
-          throw new Error('Tencent original tracked resources remain; preserve unknown apply recovery material');
-        if (kind === 'network_acl') await verifyAccountInventory('DescribeNetworkAcls','NetworkAclSet','NetworkAclId',known);
-        else if ((await describeTencentResourceInventory(account,kind,{tags:scopeTags})).length) throw new Error('Tencent original range resources remain; preserve unknown apply recovery material');
-      }
-      const recordedRoutes = (summary: RangeResourceSummary): string[] => [...Object.values(summary.routeTableIds ?? {}), ...(summary.retiredResources ? recordedRoutes(summary.retiredResources) : [])];
-      const routeIds = [...new Set([...recordedRoutes(input.knownResourceSummary!), ...observedState.instances.filter(entry => entry.type === 'tencentcloud_route_table').map(entry => String(entry.attributes.id))])];
-      await verifyAccountInventory('DescribeRouteTables','RouteTableSet','RouteTableId',routeIds);
-    }
-    await assertCurrent();
-    const proof = { version:1, identity:this.tencentWorkspaceIdentity(input), pendingHash:createHash('sha256').update(JSON.stringify(pending)).digest('hex'),
-      lineage:state.lineage, serial:state.serial, observedAt:new Date().toISOString() };
-    const file = path.join(dir,'.tencent-apply-absence-proved.json');
-    await fs.writeFile(`${file}.tmp`,JSON.stringify(proof),{mode:0o600});
-    await assertCurrent(); await fs.rename(`${file}.tmp`,file);
-  }
-
-  private async readTencentAbsenceProof(dir: string,input: RangeProvisionDestroyInput,state: NonNullable<Awaited<ReturnType<typeof readWorkspaceState>>>) {
-    const file = path.join(dir,'.tencent-apply-absence-proved.json');
-    if (!await fileExists(file)) return false;
-    const proof = JSON.parse(await fs.readFile(file,'utf8'));
-    const pending = await readPendingApplyEvidence(dir);
-    return Boolean(pending && proof.version === 1 && proof.lineage === state.lineage && proof.serial === state.serial
-      && JSON.stringify(proof.identity) === JSON.stringify(this.tencentWorkspaceIdentity(input))
-      && proof.pendingHash === createHash('sha256').update(JSON.stringify(pending)).digest('hex')
-      && Number.isFinite(Date.parse(proof.observedAt)) && Date.now()-Date.parse(proof.observedAt) >= 0 && Date.now()-Date.parse(proof.observedAt) < 5*60_000);
-  }
-
   async inspectResources(input: RangeProvisionDestroyInput): Promise<RangeResourceSummary | null> {
     const dir = path.join(this.workspacesRootDir, input.rangeInstanceId);
     const state = await readWorkspaceState(dir, input.requirePersistedState === true);
     if (!state) return null;
     const summary: RangeResourceSummary = { mode: 'opentofu', workspaceDir: dir };
-    const tencent = input.runtimeConfig?.provider === 'tencent_cloud';
     const openstack = input.runtimeConfig?.provider === 'openstack';
-    if (tencent) await this.assertTencentWorkspaceIdentity(dir, input);
     if (openstack) await this.assertOpenStackWorkspaceIdentity(dir, input);
     const fields: Record<string, keyof RangeResourceSummary> = {
-      tencentcloud_route_table: 'routeTableIds',
-      tencentcloud_subnet: 'subnetIds', tencentcloud_vpc_acl: 'networkAclIds', tencentcloud_security_group: 'securityGroupIds',
-      tencentcloud_instance: 'hostIds', tencentcloud_eni: 'secondaryNetworkInterfaceIds',
-      tencentcloud_nat_gateway: 'natGatewayIds', tencentcloud_nat_gateway_snat: 'snatEntryIds', tencentcloud_dnat: 'dnatEntryIds', tencentcloud_eip: 'eipAllocationIds',
       alicloud_vswitch: 'subnetIds', alicloud_network_acl: 'networkAclIds', alicloud_security_group: 'securityGroupIds',
       alicloud_instance: 'hostIds', alicloud_network_interface: 'secondaryNetworkInterfaceIds',
       alicloud_nat_gateway: 'natGatewayIds', alicloud_snat_entry: 'snatEntryIds', alicloud_forward_entry: 'dnatEntryIds',
@@ -1804,14 +1513,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
           }
         }
       }
-      if (tencent) {
-        const tagged = new Set(['tencentcloud_vpc','tencentcloud_subnet','tencentcloud_security_group','tencentcloud_instance','tencentcloud_eni','tencentcloud_vpc_acl','tencentcloud_eip','tencentcloud_nat_gateway','tencentcloud_route_table']);
-        const relations = new Set(['tencentcloud_security_group_rule_set','tencentcloud_eni_attachment','tencentcloud_eni_ipv4_address','tencentcloud_vpc_acl_attachment','tencentcloud_route_table_entry','tencentcloud_nat_gateway_snat','tencentcloud_dnat','tencentcloud_route_table_association']);
-        if (instance.module !== 'module.range' || !tagged.has(instance.type) && !relations.has(instance.type)) throw new Error('Tencent state contains resources outside this range');
-        const tags = instance.attributes.tags as Record<string,string> | undefined;
-        if (tagged.has(instance.type) && (!tags || tags.CloudProvider !== 'tencent_cloud' || tags.RangeInstanceId !== input.rangeInstanceId || tags.CloudAccountContextId !== input.runtimeConfig?.cloudAccountContextId || tags.CloudAccountUid !== input.runtimeConfig?.accountUid || tags.CreatedBy !== 'cyber-range-platform' || !tags.PlatformCreateJobId || ['PlatformScope','PlatformUserId'].some(key => input.billingTags?.[key] && tags[key] !== input.billingTags[key]))) throw new Error('Tencent range state ownership or creation source cannot be verified');
-        if (instance.type === 'tencentcloud_instance' && (typeof instance.attributes.client_token !== 'string' || instance.attributes.client_token !== tags?.CreationIntentId || typeof instance.attributes.action_timer_terminate_at !== 'string')) throw new Error('Tencent CVM state lacks a frozen idempotent creation and termination intent');
-      }
       if (instance.type.startsWith('alicloud_')) {
         const tagTypes = new Set(['alicloud_vpc', 'alicloud_vswitch', 'alicloud_network_acl', 'alicloud_security_group', 'alicloud_instance', 'alicloud_network_interface', 'alicloud_nat_gateway', 'alicloud_eip_address']);
         const relationTypes = new Set(['alicloud_vpc_ipv4_cidr_block', 'alicloud_security_group_rule', 'alicloud_network_interface_attachment', 'alicloud_eip_association', 'alicloud_snat_entry', 'alicloud_forward_entry']);
@@ -1823,7 +1524,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         if (tagTypes.has(instance.type) && ['CloudAccountContextId', 'CloudAccountUid'].some(key => input.billingTags?.[key] && tags?.[key] !== input.billingTags[key]))
           throw new Error('OpenTofu range resource source account could not be verified');
       }
-      if (['alicloud_vpc','tencentcloud_vpc'].includes(instance.type)) {
+      if (instance.type === 'alicloud_vpc') {
         if (summary.vpcId && summary.vpcId !== instance.attributes.id) throw new Error('OpenTofu state contains multiple VPCs');
         summary.vpcId = instance.attributes.id as string;
       }
@@ -1863,7 +1564,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         addResourceId(values, instance.address, instance.attributes.id as string);
         (summary as Record<string, unknown>)[field] = values;
       }
-      if (['alicloud_instance','tencentcloud_instance'].includes(instance.type) && typeof instance.attributes.system_disk_id === 'string' && instance.attributes.system_disk_id)
+      if (instance.type === 'alicloud_instance' && typeof instance.attributes.system_disk_id === 'string' && instance.attributes.system_disk_id)
         addResourceId(summary.systemDiskIds ??= Object.create(null), instance.address, instance.attributes.system_disk_id);
     }
     if (input.runtimeConfig?.provider === 'alibaba_cloud' && input.onExecutionZoneRecovered) {
@@ -1899,8 +1600,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     for (const file of ['main.tf', 'variables.tf', 'outputs.tf', 'versions.tf', varsFileName]) {
       await assertFileExists(path.join(workspaceDir, file), 'Persisted OpenTofu destroy configuration is missing');
     }
-    if (input.runtimeConfig?.provider === 'tencent_cloud') await this.assertTencentWorkspaceIdentity(workspaceDir, input);
-    else if (input.runtimeConfig?.provider === 'openstack') await this.assertOpenStackWorkspaceIdentity(workspaceDir, input);
+    if (input.runtimeConfig?.provider === 'openstack') await this.assertOpenStackWorkspaceIdentity(workspaceDir, input);
     else await migrateAliCloudWorkspaceProvider(workspaceDir);
 
     const { env: runnerEnv, cleanup: cleanupRunnerEnv } = await this.buildRunnerEnvWithCleanup(input.runtimeConfig, workspaceDir);
@@ -1927,14 +1627,13 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     }
 
     const moduleDir = path.resolve(this.projectRootDir, input.templateModulePath);
-    if (input.runtimeConfig?.provider === 'tencent_cloud' && input.templateModulePath !== 'infra/opentofu/modules/tencentcloud-enterprise-range') throw new Error('Tencent range module must match its cloud provider');
     if (input.runtimeConfig?.provider === 'openstack' && input.templateModulePath !== 'infra/opentofu/modules/openstack-enterprise-range') throw new Error('OpenStack range module must match its cloud provider');
     const workspaceDir = path.join(this.workspacesRootDir, input.rangeInstanceId);
     const planFilePath = path.join(workspaceDir, 'range.tfplan');
     const outputsFilePath = path.join(workspaceDir, 'outputs.json');
     const varsFilePath = path.join(workspaceDir, 'range.auto.tfvars.json');
     let priorState: WorkspaceState | null = null;
-    const vmResourceTypes = ['alicloud_instance', 'tencentcloud_instance', 'openstack_compute_instance_v2'];
+    const vmResourceTypes = ['alicloud_instance', 'openstack_compute_instance_v2'];
 
     await assertDirectoryExists(moduleDir, 'OpenTofu module path does not exist');
     if (options.preserveWorkspaceState) {
@@ -1943,7 +1642,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
         && !priorState?.instances.some(resource => vmResourceTypes.includes(resource.type))) {
         throw new Error('Original host state is missing but its exact platform inventory remains; recovery is required without recreating the range');
       }
-      if (input.runtimeConfig?.provider === 'tencent_cloud') await this.assertTencentWorkspaceIdentity(workspaceDir, input);
       if (input.runtimeConfig?.provider === 'openstack') await this.assertOpenStackWorkspaceIdentity(workspaceDir, input);
     } else {
       if (input.requirePersistedState) throw new Error('OpenTofu state recovery is required before proceeding; persisted workspace was preserved');
@@ -1953,11 +1651,9 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     await fs.mkdir(workspaceDir, { recursive: true });
 
     const wrapperFiles: Record<string,string> =
-      input.runtimeConfig?.provider === 'tencent_cloud'
-        ? {}
-        : buildRootWrapperFiles(moduleDir, input.runtimeConfig?.provider ?? 'alibaba_cloud', {
-            endpointOverrides: input.runtimeConfig?.providerConfig?.endpointOverrides,
-          });
+      buildRootWrapperFiles(moduleDir, input.runtimeConfig?.provider ?? 'alibaba_cloud', {
+        endpointOverrides: input.runtimeConfig?.providerConfig?.endpointOverrides,
+      });
 
     await Promise.all(
       Object.entries(wrapperFiles).map(async ([fileName, contents]) => {
@@ -1998,18 +1694,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       );
     }
 
-    if (input.runtimeConfig?.provider === 'tencent_cloud') {
-      const values = variables as Record<string,unknown>;
-      const lines = Object.keys(values).map(key => `  ${key} = var.${key}`).join('\n');
-      const files = {
-        'main.tf': `provider "tencentcloud" { region = var.region }\nmodule "range" {\n source = ${JSON.stringify(moduleDir)}\n${lines}\n}\n`,
-        'variables.tf': Object.keys(values).map(key => key === 'host_passwords' ? `variable "${key}" {\n type = map(string)\n sensitive = true\n}` : `variable "${key}" { type = any }`).join('\n'),
-        'outputs.tf': 'output "public_entry" { value = module.range.public_entry }\noutput "resource_summary" { value = module.range.resource_summary }\n',
-        'versions.tf': 'terraform {\n required_providers {\n  tencentcloud = { source = "tencentcloudstack/tencentcloud", version = "= 1.83.34-range.1" }\n }\n}\n',
-        'tencent-range-identity.json': JSON.stringify(this.tencentWorkspaceIdentity(input)),
-      };
-      await Promise.all(Object.entries(files).map(([name,contents]) => fs.writeFile(path.join(workspaceDir,name),contents,{ mode: 0o600 })));
-    }
     const { env: runnerEnv, cleanup: cleanupRunnerEnv } = await this.buildRunnerEnvWithCleanup(input.runtimeConfig, workspaceDir);
 
     return {
@@ -2099,7 +1783,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       allocatedCidr: input.allocatedCidr,
     });
     const runtimeConfig = this.resolveRuntimeConfig(input.runtimeConfig);
-    if (runtimeConfig.provider === 'tencent_cloud') return this.buildTencentVariables(input, plan, runtimeConfig, options);
     if (runtimeConfig.provider === 'openstack') return this.buildOpenStackVariables(input, plan, runtimeConfig, options);
     const hostProvisioningHints = buildHostInstanceResolutionHints(
       input.compiledProvisionSpec,
@@ -2582,14 +2265,15 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       });
       return result.env;
     }
-    const tencent = runtimeConfig.provider === 'tencent_cloud';
-    const providerZipPath = (tencent ? this.env.TENCENTCLOUD_PROVIDER_ZIP_PATH : this.env.ALICLOUD_PROVIDER_ZIP_PATH)?.trim();
+    const providerZipPath = this.env.ALICLOUD_PROVIDER_ZIP_PATH?.trim();
 
     const runnerEnv: NodeJS.ProcessEnv = {
       // ponytail: keep the runner env tiny; add keys here only for a concrete child-process need.
       ...pickEnv(process.env, RUNNER_ENV_KEYS),
       ...pickEnv(this.env, RUNNER_ENV_KEYS),
-      ...(tencent ? { TENCENTCLOUD_SECRET_ID: runtimeConfig.accessKeyId, TENCENTCLOUD_SECRET_KEY: runtimeConfig.accessKeySecret, TENCENTCLOUD_REGION: runtimeConfig.defaultRegion } : { ALICLOUD_ACCESS_KEY: runtimeConfig.accessKeyId, ALICLOUD_SECRET_KEY: runtimeConfig.accessKeySecret, ALICLOUD_REGION: runtimeConfig.defaultRegion }),
+      ALICLOUD_ACCESS_KEY: runtimeConfig.accessKeyId,
+      ALICLOUD_SECRET_KEY: runtimeConfig.accessKeySecret,
+      ALICLOUD_REGION: runtimeConfig.defaultRegion,
     };
 
     if (normalizeOptionalEnvValue(this.env.OPENTOFU_PASSTHROUGH_PROXY) === '1') {
@@ -2601,7 +2285,7 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
       ...await prepareOpenTofuProviderEnv({
         provider: runtimeConfig.provider, providerZipPath,
         workspacesRootDir: this.workspacesRootDir,
-        unpackedMirrorRootDir: (tencent ? this.env.TENCENTCLOUD_PROVIDER_UNPACKED_MIRROR_ROOT : this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT)?.trim(),
+        unpackedMirrorRootDir: this.env.OPENTOFU_PROVIDER_UNPACKED_MIRROR_ROOT?.trim(),
       }),
     };
   }
@@ -2609,7 +2293,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
   private resolveRuntimeConfig(
     runtimeConfig?: ResolvedProvisioningRuntimeConfig,
   ): ResolvedProvisioningRuntimeConfig {
-    if (runtimeConfig?.provider === 'tencent_cloud' && (!runtimeConfig.accessKeyId || !runtimeConfig.accessKeySecret || !runtimeConfig.defaultRegion || !runtimeConfig.defaultZoneId || !runtimeConfig.cloudAccountContextId || !runtimeConfig.accountUid)) throw new Error('Tencent runtime requires a complete frozen account; environment fallback is forbidden');
     if (runtimeConfig?.provider === 'openstack') {
       if (!runtimeConfig.accessKeyId || !runtimeConfig.accessKeySecret || !runtimeConfig.defaultRegion || !runtimeConfig.cloudAccountContextId || !runtimeConfig.accountUid || !runtimeConfig.providerConfig) {
         throw new Error('OpenStack runtime requires a complete frozen account and providerConfig; environment fallback is forbidden');
@@ -2894,74 +2577,6 @@ export class OpenTofuRangeProvisioner implements RangeProvisioner {
     return rendered;
   }
 
-  private tencentWorkspaceIdentity(input: RangeProvisionCreateInput | RangeProvisionDestroyInput) {
-    const account = input.runtimeConfig;
-    if (account?.provider !== 'tencent_cloud' || !account.cloudAccountContextId || !account.accountUid) throw new Error('Tencent workspace requires a verified frozen account');
-    return { provider: account.provider, cloudAccountContextId: account.cloudAccountContextId, cloudAccountUid: account.accountUid, regionId: account.defaultRegion, zoneId: account.defaultZoneId, rangeInstanceId: input.rangeInstanceId };
-  }
-
-  private async assertTencentWorkspaceIdentity(dir: string, input: RangeProvisionCreateInput | RangeProvisionDestroyInput) {
-    const actual = JSON.parse(await fs.readFile(path.join(dir,'tencent-range-identity.json'),'utf8'));
-    if (JSON.stringify(actual) !== JSON.stringify(this.tencentWorkspaceIdentity(input))) throw new Error('Tencent workspace differs from frozen provider/account/region/zone identity');
-  }
-
-  private async buildTencentVariables(input: RangeProvisionCreateInput | RangeProvisionDestroyInput, plan: ReturnType<typeof buildEnterpriseProvisionPlan>, account: ResolvedProvisioningRuntimeConfig, options: { requireRuntimePasswords: boolean; priorState?: WorkspaceState; priorVariables?: Record<string, any> }) {
-    if (plan.natGateways.length && this.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED !== '1') throw new Error('Tencent NAT execution is disabled until controlled recovery validation is complete');
-    const hints = buildHostInstanceResolutionHints(input.compiledProvisionSpec,input.compiledSpec,input.topologyGraph);
-    const deployedKeys = new Set(options.priorState?.instances.filter(resource => resource.type === 'tencentcloud_instance').map(resource => resourceInstanceKey(resource.address)) ?? []);
-    const addedHosts = plan.hostDefinitions.filter(host => !deployedKeys.has(host.key));
-    const images = Object.fromEntries(plan.hostDefinitions.map(host => [host.key,hints.get(host.key)?.finalImageId ?? '']));
-    const [typesResult, imageMetadataResult] = addedHosts.length
-      ? await Promise.allSettled([
-          selectTencentHostInstanceTypes(account, addedHosts.map(host => {
-            const hint = hints.get(host.key);
-            const policy = resolveHostInstanceTypePolicy({ runtimeHint: hint, runtimeSelections: plan.runtimeSelections.instanceTypePolicies });
-            return { key: host.key, cpu: hint?.requestedCpu, memory: hint?.requestedMemoryGiB, instanceType: policy.fixedInstanceType, preferredInstanceTypes: policy.preferredInstanceTypes, strictPreferredInstanceTypes: policy.strictPreferredInstanceTypes };
-          })),
-          assertTencentImagesAvailable(account, addedHosts.map(host => images[host.key])),
-        ])
-      : [{ status: 'fulfilled' as const, value: {} }, { status: 'fulfilled' as const, value: {} }];
-    if (typesResult.status === 'rejected') throw typesResult.reason;
-    if (imageMetadataResult.status === 'rejected') throw imageMetadataResult.reason;
-    const types = typesResult.value as Record<string, { instanceType: string; cpu: number }>;
-    const imageMetadata = imageMetadataResult.value as Record<string, { minimumSystemDiskSize: number; architecture: string; isWindows?: boolean; windowsUserDataSupported?: boolean }>;
-    for (const old of options.priorVariables?.hosts ?? []) if (deployedKeys.has(old.key) && plan.hostDefinitions.some(host => host.key === old.key)) {
-      images[old.key] = old.image_id;
-      const cpu = hints.get(old.key)?.requestedCpu;
-      if (typeof cpu !== 'number' || !Number.isSafeInteger(cpu) || cpu < 1) throw new Error('Original Tencent host CPU capacity cannot be verified');
-      types[old.key] = { instanceType: old.instance_type, cpu };
-    }
-    for (const host of addedHosts) {
-      if (host.dns && options.requireRuntimePasswords && (imageMetadata[images[host.key]]?.isWindows !== true || imageMetadata[images[host.key]]?.windowsUserDataSupported !== true)) throw new Error('Tencent host DNS requires an officially identified Windows Server 2012 R2 or newer image');
-    }
-    const rendered = renderTencentRangeVariables({ plan, rangeInstanceId: input.rangeInstanceId, account, hostInstanceTypes: types, hostImageIds: images,
-      hostPasswords: Object.fromEntries(plan.hostDefinitions.map(host => [host.key,options.requireRuntimePasswords ? requireRuntimePassword(input.runtimeCredentials,host.key) : DESTROY_PLACEHOLDER_PASSWORD])),
-      // Preserve the existing non-DNS login validation when legacy image metadata omits its OS.
-      hostWindows: Object.fromEntries(plan.hostDefinitions.map(host => [host.key,deployedKeys.has(host.key) ? Boolean(host.dns || input.runtimeCredentials?.[host.key]?.username === 'Administrator') : imageMetadata[images[host.key]]?.isWindows ?? (!host.dns && input.runtimeCredentials?.[host.key]?.username === 'Administrator')])),
-      expiresAt: input.expiresAt ?? '', tags: input.billingTags ?? {}, systemDiskType: this.env.TENCENTCLOUD_SYSTEM_DISK_TYPE,
-      systemDiskSize: 50,
-      hostSystemDiskSizes: Object.fromEntries(plan.hostDefinitions.map(host => [host.key, deployedKeys.has(host.key) ? options.priorVariables!.hosts.find((old: any) => old.key === host.key)?.system_disk_size : Math.max(50, imageMetadata[images[host.key]]?.minimumSystemDiskSize ?? 50)])) });
-    const oldState = options.priorState ?? await readWorkspaceState(path.join(this.workspacesRootDir,input.rangeInstanceId));
-    for (const entry of [...rendered.eips,...rendered.nat_gateways]) {
-      const isEip = 'nat_key' in entry;
-      const kind = isEip ? 'tencentcloud_eip' : 'tencentcloud_nat_gateway';
-      const prior = oldState?.instances.find(resource => resource.type === kind && resourceInstanceKey(resource.address) === entry.key);
-      if (!prior) continue;
-      const original = options.priorVariables?.[isEip ? 'eips' : 'nat_gateways']?.filter((value: any) => value.key === entry.key);
-      const priorIntent = original?.[0]?.creation_intent_id;
-      const recordedId = input.knownResourceSummary?.[isEip ? 'eipAllocationIds' : 'natGatewayIds']?.[entry.key];
-      if (original?.length !== 1 || typeof priorIntent !== 'string' || !/^[a-f0-9]{32}$/.test(priorIntent)
-        || prior.module !== 'module.range' || prior.address !== `module.range.${kind}.${isEip ? 'range' : 'shared'}[${JSON.stringify(entry.key)}]`
-        || prior.attributes.id !== recordedId || (prior.attributes.tags as Record<string,string> | undefined)?.CreationIntentId !== priorIntent
-        || isEip && prior.attributes.client_token !== priorIntent
-        || prior.attributes.name !== `${options.priorVariables!.resource_name_prefix}-${priorIntent.slice(0,16)}`)
-        throw new Error('Existing Tencent NAT or EIP creation intent conflicts with frozen variables, state or platform inventory; cloud changes were not submitted');
-      entry.creation_intent_id = priorIntent;
-    }
-    return rendered;
-
-  }
-
   private readSystemDiskCategory() {
     return normalizeOptionalEnvValue(this.env.OPENTOFU_SYSTEM_DISK_CATEGORY);
   }
@@ -2979,17 +2594,12 @@ export function preserveDeployedRangeUserData<T extends Record<string, any>>(
   const account = input.runtimeConfig;
   const prior = readObjectRecord(priorVariables);
   const provider = account?.provider;
-  const type =
-    provider === 'openstack'
-      ? 'openstack_compute_instance_v2'
-      : provider === 'tencent_cloud'
-        ? 'tencentcloud_instance'
-        : 'alicloud_instance';
-  const resources = state.instances.filter(resource => ['alicloud_instance', 'tencentcloud_instance', 'openstack_compute_instance_v2'].includes(resource.type));
+  const type = provider === 'openstack' ? 'openstack_compute_instance_v2' : 'alicloud_instance';
+  const resources = state.instances.filter(resource => ['alicloud_instance', 'openstack_compute_instance_v2'].includes(resource.type));
   if (!resources.length) return nextVariables;
-  if (!account?.accountUid || !account.cloudAccountContextId || !['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(provider ?? '') || !prior || !Array.isArray(prior.hosts) || !Array.isArray(next.hosts)) fail();
+  if (!account?.accountUid || !account.cloudAccountContextId || !['alibaba_cloud', 'openstack'].includes(provider ?? '') || !prior || !Array.isArray(prior.hosts) || !Array.isArray(next.hosts)) fail();
   const owns = (tags: any) => tags && tags.CloudProvider === provider && tags.CloudAccountUid === account!.accountUid && tags.CloudAccountContextId === account!.cloudAccountContextId && (tags.RangeInstanceId === input.rangeInstanceId || tags.range_instance_id === input.rangeInstanceId) && ['RangeInstanceId', 'range_instance_id'].every(key => tags[key] === undefined || tags[key] === input.rangeInstanceId) && tags.CreatedBy === 'cyber-range-platform' && ['PlatformScope', 'PlatformUserId'].every(key => input.billingTags?.[key] === undefined || tags[key] === input.billingTags[key]);
-  if (!owns(prior!.tags) || (provider === 'tencent_cloud' || provider === 'openstack') && prior!.region !== account!.defaultRegion) fail();
+  if (!owns(prior!.tags) || provider === 'openstack' && prior!.region !== account!.defaultRegion) fail();
   const deployed = new Set<string>();
   for (const resource of resources) {
     const key = resourceInstanceKey(resource.address);
@@ -3013,7 +2623,7 @@ export function preserveDeployedRangeUserData<T extends Record<string, any>>(
     }
     if (resource.type !== type || resource.module !== 'module.range' || resource.tainted || !resource.address.startsWith(`module.range.${type}.hosts[`) || deployed.has(key) || !owns(resource.attributes.tags)
       || typeof resource.attributes.availability_zone !== 'string' || !resource.attributes.availability_zone.startsWith(`${account!.defaultRegion}-`) || resource.attributes.availability_zone !== prior!.zone_id
-      || typeof resource.attributes.id !== 'string' || !(provider === 'tencent_cloud' ? /^ins-[a-z0-9]+$/ : /^i-[a-z0-9]+$/).test(resource.attributes.id)) fail();
+      || typeof resource.attributes.id !== 'string' || !/^i-[a-z0-9]+$/.test(resource.attributes.id)) fail();
     const oldHosts = (prior!.hosts as any[]).filter(host => host?.key === key);
     if (oldHosts.length !== 1) fail();
     deployed.add(key);
@@ -3021,22 +2631,13 @@ export function preserveDeployedRangeUserData<T extends Record<string, any>>(
   if (provider === 'openstack') {
     return preserveOpenStackHostUserData(deployed, prior as any, next) as T;
   }
-  if (provider === 'tencent_cloud') {
-    next.hosts = next.hosts.map((host: any) => {
-      if (!deployed.has(host.key)) return host;
-      const old = (prior!.hosts as any[]).find(value => value.key === host.key);
-      if (typeof old.user_data !== 'string') fail();
-      return { ...host, user_data: old.user_data };
-    });
-  } else {
-    const scripts = prior!.bootstrap_scripts as any[];
-    if (!Array.isArray(scripts) || !Array.isArray(next.bootstrap_scripts) || scripts.some(script => !script || typeof script.key !== 'string' || typeof script.name !== 'string' || !['shell', 'powershell', 'cloud-init'].includes(script.type) || typeof script.content !== 'string' || !Array.isArray(script.target_host_keys) || script.target_host_keys.some((key: unknown) => typeof key !== 'string') || new Set(script.target_host_keys).size !== script.target_host_keys.length)) fail();
-    const remaining = new Set(next.hosts.map((host: any) => host.key));
-    next.bootstrap_scripts = [
-      ...next.bootstrap_scripts.flatMap((script: any) => { const keys = script.target_host_keys.filter((key: string) => !deployed.has(key)); return keys.length ? [{ ...script, target_host_keys: keys }] : []; }),
-      ...scripts.flatMap(script => { const keys = script.target_host_keys.filter((key: string) => deployed.has(key) && remaining.has(key)); return keys.length ? [{ ...script, target_host_keys: keys }] : []; }),
-    ];
-  }
+  const scripts = prior!.bootstrap_scripts as any[];
+  if (!Array.isArray(scripts) || !Array.isArray(next.bootstrap_scripts) || scripts.some(script => !script || typeof script.key !== 'string' || typeof script.name !== 'string' || !['shell', 'powershell', 'cloud-init'].includes(script.type) || typeof script.content !== 'string' || !Array.isArray(script.target_host_keys) || script.target_host_keys.some((key: unknown) => typeof key !== 'string') || new Set(script.target_host_keys).size !== script.target_host_keys.length)) fail();
+  const remaining = new Set(next.hosts.map((host: any) => host.key));
+  next.bootstrap_scripts = [
+    ...next.bootstrap_scripts.flatMap((script: any) => { const keys = script.target_host_keys.filter((key: string) => !deployed.has(key)); return keys.length ? [{ ...script, target_host_keys: keys }] : []; }),
+    ...scripts.flatMap(script => { const keys = script.target_host_keys.filter((key: string) => deployed.has(key) && remaining.has(key)); return keys.length ? [{ ...script, target_host_keys: keys }] : []; }),
+  ];
   return nextVariables;
 }
 
@@ -3495,104 +3096,21 @@ class RetryableProvisionerReadError extends Error {
   }
 }
 
-async function performAliyunRpcRequest(input: {
+function performAliyunRpcRequest(input: {
   accessKeyId: string;
   accessKeySecret: string;
   regionId: string;
   action: string;
   parameters?: Record<string, string>;
 }) {
-  const execute = async () => {
-    const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-    const query = signAliyunRpcQuery(
-      {
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: ALICLOUD_RPC_FORMAT,
-        RegionId: input.regionId,
-        SignatureMethod: ALICLOUD_RPC_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_RPC_SIGNATURE_VERSION,
-        Timestamp: formatAliyunTimestamp(new Date()),
-        Version: ALICLOUD_RPC_API_VERSION,
-        ...(input.parameters ?? {}),
-      },
-      input.accessKeySecret,
-    );
-
-    let response: Response;
-    try {
-      response = await fetch(`${endpoint}?${query}`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(30_000),
-        redirect: 'error',
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-    } catch (error) {
-      throw new Error(`Aliyun ${input.action} ${isAliyunRequestTimeout(error) ? 'request timed out' : 'request failed: NETWORK_OR_TIMEOUT'}`);
-    }
-
-    let payload: unknown = null;
-
-    try {
-      payload = await response.json();
-    } catch (error) {
-      if (isAliyunRequestTimeout(error)) throw new Error(`Aliyun ${input.action} request timed out`);
-      payload = null;
-    }
-
-    if (!response.ok) {
-      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown } | null)?.Code, [input.accessKeyId, input.accessKeySecret]);
-      const message = `${input.action} failed: ${code ?? `HTTP_${response.status}`} (status ${response.status})`;
-      if (input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code, response.status)) {
-        throw new RetryableProvisionerReadError(message);
-      }
-      throw new Error(message);
-    }
-
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(`Aliyun ${input.action} returned an invalid response`);
-    if ('Code' in payload && (payload as { Code?: unknown }).Code !== 'Success') {
-      const code = sanitizeAliyunErrorCode((payload as { Code?: unknown }).Code, [input.accessKeyId, input.accessKeySecret]);
-      const message = `${input.action} failed: ${code ?? 'UNCLASSIFIED'}`;
-      if (input.action.startsWith('Describe') && isAliyunReadThrottlingCode(code)) {
-        throw new RetryableProvisionerReadError(message);
-      }
-      throw new Error(message);
-    }
-
-    return payload;
-  };
-  if (!input.action.startsWith('Describe')) return execute();
-  return retryReadOnlyCloudRequest(execute, {
-    isRetryable: (error) => error instanceof RetryableProvisionerReadError,
+  return executeAliyunRpcRequest({
+    service: 'ecs',
+    accessKeyId: input.accessKeyId,
+    accessKeySecret: input.accessKeySecret,
+    regionId: input.regionId,
+    action: input.action,
+    parameters: input.parameters,
   });
-}
-
-function signAliyunRpcQuery(parameters: Record<string, string>, accessKeySecret: string) {
-  const canonicalizedQuery = Object.entries(parameters)
-    .sort(([leftKey], [rightKey]) => compareAliyunRpcKeys(leftKey, rightKey))
-    .map(([key, value]) => `${percentEncodeAliyunRpc(key)}=${percentEncodeAliyunRpc(value)}`)
-    .join('&');
-  const stringToSign = `GET&${percentEncodeAliyunRpc('/')}&${percentEncodeAliyunRpc(canonicalizedQuery)}`;
-  const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign).digest('base64');
-
-  return `${canonicalizedQuery}&Signature=${percentEncodeAliyunRpc(signature)}`;
-}
-
-function percentEncodeAliyunRpc(value: string) {
-  return encodeURIComponent(value)
-    .replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%7E/g, '~');
-}
-
-function compareAliyunRpcKeys(leftKey: string, rightKey: string) {
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-}
-
-function formatAliyunTimestamp(value: Date) {
-  return value.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 function extractAvailableInstanceTypes(payload: unknown) {

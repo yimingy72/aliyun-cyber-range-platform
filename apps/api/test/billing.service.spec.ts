@@ -1,5 +1,5 @@
 import { BillingService } from '../src/admin/billing.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingAnomaly, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
 
 const executionContext = { cloudAccountContextId: 'test-context', cloudAccountUid: '1234567890', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' };
@@ -63,7 +63,7 @@ describe('BillingService', () => {
       tagsSnapshot: {},
     });
 
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'sync-1',
@@ -120,7 +120,7 @@ describe('BillingService', () => {
       },
     ]);
 
-    await repository.createBillingAnomaly({
+    await seedMemoryBillingAnomaly(repository, {
       syncBatchId: 'sync-1',
       sourceFingerprint: 'c',
       billCycle: '2026-07',
@@ -242,7 +242,7 @@ describe('BillingService', () => {
       tagsSnapshot: {},
     });
 
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'sync-1',
@@ -382,7 +382,7 @@ describe('BillingService', () => {
       billingStartAt: new Date('2026-07-29T00:00:00.000Z'),
       tagsSnapshot: {},
     });
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'sync-1',

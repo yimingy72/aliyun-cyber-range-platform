@@ -14,8 +14,6 @@ export { assertExistingHostBootstrapUnchanged } from './range-host-bootstrap-pol
 import { publicDnsVerification } from './range-dns-types';
 import { publicPowerControl, type InstancePowerControl } from './instance-power-types';
 import { rangePackedImageArtifactSummaries } from './packed-image-diagnostic';
-import { readPackedImageSourceSnapshots } from './packed-image-source-observation';
-import { assertTencentOwnedInstance, describeTencentInstances } from './tencent-cloud-resources';
 import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
@@ -39,13 +37,13 @@ import {
   RangeTemplateVersionRecord,
   RangeRuntimeCredentials,
 } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames, matchesCreatorFilter } from './creator-display';
 import { SaveRangeInstanceDraftDto } from './dto/range-instance-draft.dto';
 import { ApplyRangeInstanceDraftDto, PreviewRangeInstanceDraftDto, LaunchRangeInstanceDto } from './dto/range-instance.dto';
 import { SyncRangeInstanceTemplateDto } from './dto/range-instance-template-sync.dto';
 import { generateAliyunEcsPassword } from './ecs-password-generator';
-import { signAliyunRpcQuery } from './image-catalog-rpc-signer';
+import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import { RangeTemplatesService } from './range-templates.service';
 import { validateRangeInstanceDraftPayload } from './range-instance-draft.validation';
 import { resolveTemplateImageOsHints } from './template-image-os-hints';
@@ -188,7 +186,7 @@ export class RangeInstancesService {
       : await this.resolveNodeFacts(hydrated);
     const sourceTemplateRevision = await this.resolveSourceTemplateRevision(hydrated);
     const packedImageArtifacts = await rangePackedImageArtifactSummaries(instance, this.adminRepository);
-    const packSourceSnapshots = currentUser ? await readPackedImageSourceSnapshots(packedImageArtifacts, this.systemConfigService) : [];
+    const packSourceSnapshots: unknown[] = [];
 
     const { teachingAttemptId, teachingPaperItemId, ...detail } = hydrated;
     const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
@@ -362,9 +360,6 @@ export class RangeInstancesService {
     this.assertRangeProvisioningEnabled(template.cloudProvider);
     try { assertPlatformExpirationSupportsCloudDeadline(template.cloudProvider, input.expiresAt); }
     catch (error) { throw new ConflictException(error instanceof Error ? error.message : '云端截止时间不可用。'); }
-    if (template.cloudProvider === 'tencent_cloud' && Date.parse(input.expiresAt) - Date.now() < 600_000) {
-      throw new ConflictException('腾讯云编排实例有效期至少为 10 分钟，以便设置云端定时回收。');
-    }
 
     const sourceTemplateVersion = await this.rangeTemplatesService.resolveTemplateConsumptionVersion(template, currentUser, input.usePublishedVersion);
     const allowTemplateFallback = !input.usePublishedVersion && !this.isPlatformTemplateConsumer(template, currentUser);
@@ -387,8 +382,6 @@ export class RangeInstancesService {
     source: TeachingTemplateSource, sourceVersion: RangeTemplateVersionRecord, teaching: TeachingRangeLaunch) {
     this.assertFutureInstanceExpiration(input.expiresAt);
     this.assertRangeProvisioningEnabled(source.provider);
-    if (source.provider === 'tencent_cloud' && Date.parse(input.expiresAt) - Date.now() < 600_000)
-      throw new ConflictException('剩余作答时间不足以开启环境。');
     assertPlatformExpirationSupportsCloudDeadline(source.provider, input.expiresAt);
     const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: source.cloudAccountContextId });
     if (!account.accountUidResolved || account.provider !== source.provider || account.accountUid !== source.cloudAccountUid
@@ -1086,8 +1079,8 @@ export class RangeInstancesService {
   }
 
   private assertRangeProvisioningEnabled(provider: RangeInstanceRecord['cloudProvider']) {
-    if (provider === 'tencent_cloud' && process.env.TENCENTCLOUD_RANGE_NAT_EXECUTION_ENABLED !== '1') {
-      throw new ConflictException('腾讯云编排开通与应用变更尚未启用：NAT 回收需先完成受控验证。现有环境仍可销毁或恢复回收。');
+    if (!['alibaba_cloud', 'openstack'].includes(provider)) {
+      throw new ConflictException('当前云厂商的编排开通已停用。');
     }
   }
 
@@ -1306,19 +1299,6 @@ export class RangeInstancesService {
         };
       }
 
-      if (accountContext.provider === 'tencent_cloud') {
-        const details = await describeTencentInstances(accountContext, { instanceIds });
-        const byId = new Map(details.map(detail => [detail.instanceId, detail]));
-        for (const [hostKey, id] of Object.entries(hostIds)) {
-          const detail = byId.get(id);
-          if (detail) assertTencentOwnedInstance(instance!, accountContext, detail, hostKey);
-        }
-        return {
-          nodeStatuses: Object.fromEntries(Object.entries(hostIds).flatMap(([key, id]) => byId.has(id) ? [[key, byId.get(id)!.status]] : [])),
-          nodeBillingTags: Object.fromEntries(Object.entries(hostIds).flatMap(([key, id]) => byId.has(id) ? [[key, byId.get(id)!.tags]] : [])),
-        };
-      }
-
       const payload = await this.performAliyunRpcRequest<{
         Instances?: {
           Instance?:
@@ -1382,21 +1362,14 @@ export class RangeInstancesService {
     parameters?: Record<string, string>;
   }): Promise<ResponsePayload> {
     const endpoint = `https://ecs.${input.regionId}.aliyuncs.com/`;
-    const query = signAliyunRpcQuery(
-      {
-        Action: input.action,
-        AccessKeyId: input.accessKeyId,
-        Format: 'JSON',
-        RegionId: input.regionId,
-        SignatureMethod: ALICLOUD_SIGNATURE_METHOD,
-        SignatureNonce: randomUUID(),
-        SignatureVersion: ALICLOUD_SIGNATURE_VERSION,
-        Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        Version: ALICLOUD_ECS_API_VERSION,
-        ...(input.parameters ?? {}),
-      },
-      input.accessKeySecret,
-    );
+    const query = buildAliyunSignedRpcQuery({
+      action: input.action,
+      accessKeyId: input.accessKeyId,
+      accessKeySecret: input.accessKeySecret,
+      service: 'ecs',
+      regionId: input.regionId,
+      parameters: input.parameters,
+    });
     const response = await fetch(`${endpoint}?${query}`, {
       method: 'GET',
       headers: {

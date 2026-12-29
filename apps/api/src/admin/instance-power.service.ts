@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord, type UpdateRangeInstanceInput } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { getCurrentCloudWorkspaceId, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope, type CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { WORKSPACE_SINGLE_TIMING_PERMISSIONS } from '../authorization/permission-catalog';
 import { runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';

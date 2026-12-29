@@ -20,7 +20,7 @@ import {
   RangeTemplateTopologySpec,
   UpdateRangeTemplateMetadataInput,
 } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames } from './creator-display';
 import { SystemConfigService } from './system-config.service';
 import {

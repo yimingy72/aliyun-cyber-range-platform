@@ -4,7 +4,7 @@ import { BillingSyncService } from '../src/admin/billing-sync.service';
 import { BillingBssClient } from '../src/admin/billing-bss-client';
 import { releaseRangeInstanceBillingLedger } from '../src/admin/billing-ledger-sync';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 import type { SystemConfigService } from '../src/admin/system-config.service';
 
 const DAY = '2026-10-01';
@@ -287,7 +287,7 @@ describe('billing safety', () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-10-08T12:00:00Z'));
     const f = await fixture();
     const record = { cloudAccountUid: CONTEXT.accountUid, syncBatchId: 'date-test', sourceFingerprint: 'first', billCycle: '2026-09', billingDate: '2026-09-09', productCode: 'ecs', billItem: 'CPU', cloudResourceId: 'i-test', cloudResourceType: 'ecs' as const, pretaxAmount: 10, currency: 'CNY', billingScope: 'platform' as const, matchedLedgerId: f.ledger.id };
-    await f.repository.upsertBillingLineItems([record, { ...record, sourceFingerprint: 'future', billingDate: '2026-10-09', pretaxAmount: 99 }]);
+    await seedMemoryBillingLineItems(f.repository, [record, { ...record, sourceFingerprint: 'future', billingDate: '2026-10-09', pretaxAmount: 99 }]);
     const service = new BillingService(f.repository);
     expect((await service.getSummary({})).totalPretaxAmount).toBe(10);
     await expect(service.getSummary({ startAt: DAY })).rejects.toThrow('同时提供');

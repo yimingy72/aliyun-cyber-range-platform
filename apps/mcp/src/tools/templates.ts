@@ -88,7 +88,7 @@ export const templateTools: ToolDefinition[] = [
     async call(context, args) {
       const input = args as CreateInput;
       const workspace = await context.client.getCurrentCloudWorkspace();
-      if (!workspace || workspace.isReadOnly || !['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(workspace.provider) || !workspace.capabilities?.provisioning) {
+      if (!workspace || workspace.isReadOnly || !['alibaba_cloud', 'openstack'].includes(workspace.provider) || !workspace.capabilities?.provisioning) {
         throw new Error('模板创建需要当前已验证且可执行的云账号工作空间。');
       }
       const imageOsHints = await resolveToolImageOsHints(context.client, input.topologyGraph as Record<string, unknown>);
@@ -234,7 +234,6 @@ function metadataForTemplateCreation(input: CreateInput, provider: 'alibaba_clou
 }
 
 function templateModulePath(provider: 'alibaba_cloud' | 'tencent_cloud' | 'openstack') {
-  if (provider === 'tencent_cloud') return 'infra/opentofu/modules/tencentcloud-enterprise-range';
   if (provider === 'openstack') return 'infra/opentofu/modules/openstack-enterprise-range';
   return 'infra/opentofu/modules/alicloud-enterprise-range';
 }
@@ -242,11 +241,9 @@ function templateModulePath(provider: 'alibaba_cloud' | 'tencent_cloud' | 'opens
 function withServerOwnedMetadata(template: Record<string, unknown>) {
   const scenarioTemplateSpec = readRecord(template.scenarioTemplateSpec);
   const scenarioMetadata = readRecord(scenarioTemplateSpec?.metadata);
-  const provider = template.cloudProvider === 'tencent_cloud'
-    ? 'tencent_cloud'
-    : template.cloudProvider === 'openstack'
-      ? 'openstack'
-      : 'alibaba_cloud';
+  const provider = template.cloudProvider === 'openstack'
+    ? 'openstack'
+    : 'alibaba_cloud';
 
   return {
     ...template,

@@ -19,7 +19,7 @@ import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../a
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
 import { ADMIN_REPOSITORY, type AdminRepository, type CloudImageSnapshotRecord, type PlatformImageAssetRecord } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import type { CreateImageExportDto } from './dto/image-export.dto';
 import {

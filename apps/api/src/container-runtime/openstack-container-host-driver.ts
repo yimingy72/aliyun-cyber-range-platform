@@ -1500,7 +1500,7 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
       clientKeyPem,
       timeoutMs: resolveDockerApiTimeoutMs(),
       imageOperationTimeoutMs: resolveDockerImageTimeoutMs(),
-      privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost(),
+      privateRegistryPullHost: host.registryPullHost || resolveRegistryPullHost() || undefined,
     });
   }
 
@@ -1515,7 +1515,8 @@ export class RealOpenStackContainerHostDriver implements OpenStackContainerHostD
     const pullHost =
       host?.registryPullHost ||
       workspaceReg.pullHost ||
-      resolveRegistryPullHost();
+      resolveRegistryPullHost() ||
+      undefined;
     const image = rewritePrivateRegistryImageRef(rawImage, { pullHost });
     const registryAuth = buildDockerRegistryAuth(
       pullHost ? { ...workspaceReg, pullHost } : workspaceReg,

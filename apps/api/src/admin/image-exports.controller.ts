@@ -4,7 +4,7 @@ import { Body, Controller, Get, HttpCode, Param, Post, Req, Res, UseGuards } fro
 
 import { AdminAuthGuard } from './admin-auth.guard';
 import { CurrentAdminUser } from './current-admin-user.decorator';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CreateImageExportDto } from './dto/image-export.dto';
 import { ImageExportsService } from './image-exports.service';
 

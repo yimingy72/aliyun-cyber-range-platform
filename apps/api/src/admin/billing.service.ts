@@ -1,4 +1,5 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { toCsv } from '@aliyun-cyber-range/scenario-runtime/compiled';
 
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { BillingDecimal, billingAmountFields } from './billing-amount';
@@ -29,7 +30,7 @@ import { systemDiskBillingCoverage } from './billing-system-disk-coverage';
 import { readAliyunSnapshotEcsScope } from './aliyun-snapshot-ecs-evidence';
 import { readAliyunOssDedicatedBilling, aliyunOssBindingCoversBillingDay, aliyunOssBindingOverlapsBillingDay } from './billing-oss-binding-proof';
 import { getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import { billRegionConflict, billRegionId, isAlibabaBillingPayload, isPlatformCreatedLedger, loadPlatformBillingProof, pendingPlatformBillingEvidence, type PlatformBillingProof, isTencentBillingPayload, tencentBillRegionId, classifyTencentBillLine, pendingTencentBillingEvidence, tencentCosBillLifetimeMatches } from './billing-platform-scope';
+import { billRegionConflict, billRegionId, isAlibabaBillingPayload, isPlatformCreatedLedger, loadPlatformBillingProof, pendingPlatformBillingEvidence, type PlatformBillingProof } from './billing-platform-scope';
 
 type BillingWindowInput = Partial<{
   startAt: string | Date;
@@ -126,7 +127,7 @@ export function platformBillingItems(items: BillingLineItemRecord[], proof: Plat
         ? !isAlibabaBillingPayload(item.rawPayload) || !alibabaInstanceBillingTagsAgree(ledger, item.rawPayload)
         : ledger.cloudProvider === 'openstack'
           ? !verifiedOpenStackEstimateItem(item, ledger)
-          : !verifiedTencentItem(item, ledger))
+          : true)
       || item.cloudResourceId !== ledger.cloudResourceId || item.cloudResourceType !== ledger.cloudResourceType
       || item.cloudAccountUid && item.cloudAccountUid !== ledger.cloudAccountUid
       || item.rawPayload.OwnerID != null && String(item.rawPayload.OwnerID) !== ledger.cloudAccountUid
@@ -157,22 +158,8 @@ function verifiedOpenStackEstimateItem(item: BillingLineItemRecord, ledger: Bill
     && raw.pricingVersion > 0;
 }
 
-function verifiedTencentItem(item: BillingLineItemRecord, ledger: BillingLedgerResourceRecord) {
-  const raw = item.rawPayload;
-  const index = raw.__platformBillingComponentIndex;
-  const component = Array.isArray(raw.ComponentSet) && Number.isSafeInteger(index) ? raw.ComponentSet[index as number] as Record<string, unknown> | undefined : null;
-  const classification = classifyTencentBillLine(raw);
-  return isTencentBillingPayload(raw) && raw.OwnerUin === ledger.cloudAccountUid && raw.PayerUin === ledger.cloudAccountUid
-    && raw.ResourceId === ledger.cloudResourceId && tencentBillRegionId(raw) === ledger.regionId
-    && raw.BillDay === `${toIsoDate(item.billingDate)} 00:00:00` && raw.BillMonth === `${item.billCycle}-01 00:00:00`
-    && classification.kind === 'direct' && classification.cloudResourceType === ledger.cloudResourceType && tencentCosBillLifetimeMatches(ledger, raw, toIsoDate(item.billingDate))
-    && typeof component?.RealCost === 'string' && /^-?\d+(?:\.\d+)?$/.test(component.RealCost)
-    && new Prisma.Decimal(component.RealCost).equals(item.pretaxAmountExact ?? item.pretaxAmount) && item.currency === 'CNY';
-}
-
 function pendingEvidence(item: BillingAnomalyRecord | BillingLineItemRecord, proof: PlatformBillingProof) {
   if (!item.cloudAccountUid) return null;
-  if (item.cloudProvider === 'tencent_cloud') return pendingTencentBillingEvidence({ cloudAccountUid: item.cloudAccountUid, billingDate: toIsoDate(item.billingDate), proof, line: item.rawPayload });
   return pendingPlatformBillingEvidence({ cloudAccountUid: item.cloudAccountUid, billingDate: toIsoDate(item.billingDate), proof,
     line: { ...item.rawPayload,
       InstanceID: item.rawPayload.InstanceID ?? item.cloudResourceId,
@@ -197,18 +184,6 @@ function paginate<T>(items: T[], input: BillingWindowInput): PaginatedResult<T> 
     pageSize,
     total: items.length,
   };
-}
-
-function escapeCsvCell(value: string | number | Prisma.Decimal | null | undefined) {
-  const text = value == null ? '' : value instanceof BillingDecimal ? value.toFixed() : String(value);
-  // Prefix only string metadata; real numeric charges and refunds remain numbers.
-  const safeText = typeof value === 'string' && /^[\s\u0000-\u001f]*[=+@-]/.test(text) ? `'${text}` : text;
-  const escaped = safeText.replaceAll('"', '""');
-  return /[",\r\n]/.test(escaped) ? `"${escaped}"` : escaped;
-}
-
-function toCsv(rows: Array<Array<string | number | Prisma.Decimal | null | undefined>>) {
-  return `${rows.map((row) => row.map(escapeCsvCell).join(',')).join('\n')}\n`;
 }
 
 @Injectable()
@@ -415,7 +390,6 @@ export class BillingService {
         && !['snapshot','image'].includes(record.cloudResourceType ?? ''));
     const ledgers = fullProof.ledgers.filter(visible), ids = new Set(ledgers.map(row => row.id));
     return currentPlatformBillingProof({ ...fullProof, ledgers, imageImports: fullProof.imageImports.filter(visible), packedImages: fullProof.packedImages.filter(visible),
-      cosBuckets: scope && !('system' in scope) && scope.isPlatformManager === true ? fullProof.cosBuckets.filter(row => row.cloudWorkspaceId === scope.cloudWorkspaceId) : [],
       createdLedgerIds: new Set([...fullProof.createdLedgerIds].filter(id => ids.has(id))),
       unverifiedSourceLedgerIds: new Set([...fullProof.unverifiedSourceLedgerIds].filter(id => ids.has(id))) }, this.platformBillingStartedAt);
   }
@@ -425,7 +399,6 @@ export class BillingService {
     const inWorkspace = (record: { cloudWorkspaceId?: string }) => scope && !('system' in scope)
       ? record.cloudWorkspaceId === scope.cloudWorkspaceId : false;
     const jobs = new Map<string, Promise<ProvisionJobRecord | null>>();
-    const logs = new Map<string, ReturnType<AdminRepository['listProvisionJobStepLogs']>>();
     const ledgersByKey = new Map(proof.ledgers.filter(inWorkspace).map(row => [`ledger:${row.id}`, row]));
     return (await Promise.all([...keys].sort().map(async resourceKey => {
       const ledger = ledgersByKey.get(resourceKey);
@@ -443,17 +416,6 @@ export class BillingService {
             else if (!inWorkspace(job)) proofFailureReason = 'SOURCE_JOB_WORKSPACE_MISMATCH';
             else if (job.rangeInstanceId !== ledger.rangeInstanceId) proofFailureReason = 'SOURCE_JOB_RANGE_MISMATCH';
             else if (!isProvisionResourceCreationJob(job)) proofFailureReason = 'SOURCE_JOB_NOT_CREATION';
-            else if (ledger.cloudProvider === 'tencent_cloud') {
-              if (!logs.has(id)) logs.set(id, this.adminRepository.listProvisionJobStepLogs(id));
-              const inventories = (await logs.get(id)!).filter(log => log.jobId === id && inWorkspace(log)
-                && log.status === 'succeeded' && log.stepName === 'platform_billing_creation_inventory').flatMap(log => {
-                try { const value = JSON.parse(log.message ?? 'null'); return value && typeof value === 'object' && !Array.isArray(value) ? [value] : []; } catch { return []; }
-              });
-              proofFailureReason = !inventories.length ? 'SOURCE_JOB_CREATION_INVENTORY_MISSING'
-                : inventories.some(inventory => Array.isArray(inventory.resources) && inventory.resources.some((resource: Record<string, unknown>) =>
-                  resource?.cloudResourceId === ledger.cloudResourceId && resource.cloudResourceType === ledger.cloudResourceType))
-                  ? 'SOURCE_CREATION_PROOF_CONFLICT' : 'SOURCE_RESOURCE_NOT_IN_CREATION_INVENTORY';
-            }
           }
         }
         return { resourceKey, ledgerId: ledger.id, cloudWorkspaceId: ledger.cloudWorkspaceId ?? null, cloudProvider: ledger.cloudProvider,

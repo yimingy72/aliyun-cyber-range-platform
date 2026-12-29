@@ -1,6 +1,6 @@
 import type { ToolDefinition } from './tool-context';
 import { cloudConfigGetInputSchema, cloudConfigUpdateInputSchema, operationSchema } from './input-schemas';
-import type { CloudAccountContext, SaveCloudAccountInput, SaveTencentCloudAccountInput, TencentCloudRegionsInput, TencentCloudImagesInput } from '@aliyun-cyber-range/platform-api-client';
+import type { CloudAccountContext, SaveCloudAccountInput } from '@aliyun-cyber-range/platform-api-client';
 import * as z from 'zod/v4';
 
 import { resultOutputSchema } from './output-schemas';
@@ -18,7 +18,7 @@ function maskCloudConfig(snapshot: Record<string, unknown>) {
   };
 }
 
-const providerEnum = z.enum(['alibaba_cloud', 'tencent_cloud', 'openstack']);
+const providerEnum = z.enum(['alibaba_cloud', 'openstack']);
 const openStackEndpointOverridesFields = {
   identity: z.string().trim().min(1).max(512).optional(),
   compute: z.string().trim().min(1).max(512).optional(),
@@ -111,7 +111,6 @@ const cloudContextSchema = z.object({
   regionId: z.string(), zoneId: z.string(), isActive: z.boolean(), status: z.enum(['provisioning', 'ready', 'degraded', 'disabled']),
   imageImportBucket: z.string(), providerConfig: openStackProviderConfigViewSchema.nullable().optional(), bucketStatus: z.string(), lastVerifiedAt: z.string().nullable().optional(),
 });
-const tencentAccountSchema = cloudContextSchema.extend({ provider: z.literal('tencent_cloud') });
 const sensitiveKey = z.string().trim().min(1).refine(value => value !== '********', 'Masked access keys cannot be reused').describe('敏感凭据，仅用于明确授权的云账号操作；不得回显。');
 const cloudWorkspaceSchema = z.object({ id: z.string(), provider: providerEnum, accountUid: z.string().nullable(),
   displayName: z.string(), isReadOnly: z.boolean(), activeCloudAccountContextId: z.string().nullable(), contexts: z.array(cloudContextSchema),
@@ -177,33 +176,6 @@ export const settingsTools: ToolDefinition[] = [
     inputSchema: z.object({ includeInactive: z.boolean().optional() }).strict(),
     outputSchema: resultOutputSchema(z.array(cloudContextSchema)),
     async call(context, args) { return (await context.client.listCloudAccountContexts(args.includeInactive === true)).map(safeCloudContext); },
-  },
-  {
-    name: 'tencent_cloud_account_save', title: '验证并保存腾讯云账号',
-    description: '验证腾讯云凭据并加密保存，镜像覆盖有权读取的区域。保存不切换当前工作空间；创建和费用同步能力以该空间 capabilities 为准，写入前需要平台确认。',
-    requiredScopes: ['settings:write'], adminOnly: true,
-    inputSchema: operationSchema.extend({ provider: z.literal('tencent_cloud'), regionId: z.string().trim().min(1).optional(), zoneId: z.string().trim().min(1).optional(), accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey }).strict(),
-    outputSchema: resultOutputSchema(tencentAccountSchema),
-    async call(context, args) {
-      const { idempotencyKey, confirmationId, ...payload } = args;
-      return tencentAccountSchema.parse(await context.client.saveTencentCloudAccount(payload as SaveTencentCloudAccountInput, operation({ idempotencyKey: idempotencyKey as string | undefined, confirmationId: confirmationId as string | undefined })));
-    },
-  },
-  {
-    name: 'tencent_cloud_region_list', title: '查询腾讯云地域与可用区',
-    description: '使用明确授权的腾讯云凭据只读查询最多三个指定地域的CVM可用区；不保存凭据、不创建资源。返回云端可用地域，可按用户指定顺序选择。',
-    requiredScopes: ['settings:read'], adminOnly: true, readOnlyHint: true,
-    inputSchema: z.object({ regionIds: z.array(z.string().regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/)).min(1).max(3).refine(ids => new Set(ids).size === ids.length, 'Region IDs must be unique'), accessKeyId: sensitiveKey, accessKeySecret: sensitiveKey }).strict(),
-    outputSchema: resultOutputSchema(z.object({ provider: z.literal('tencent_cloud'), regions: z.array(z.object({ regionId: z.string(), displayName: z.string(), zones: z.array(z.object({ zoneId: z.string(), displayName: z.string() })) })) })),
-    async call(context, args) { return context.client.discoverTencentCloudRegions(args as TencentCloudRegionsInput); },
-  },
-  {
-    name: 'tencent_cloud_image_list', title: '查询腾讯云镜像目录',
-    description: '只读查询指定已验证腾讯云账号和地域的公共/自定义镜像，按offset/limit分页，不收录镜像或认领其费用。',
-    requiredScopes: ['settings:read', 'images:read'], adminOnly: true, readOnlyHint: true,
-    inputSchema: z.object({ cloudAccountContextId: z.string().trim().min(1), scope: z.enum(['public', 'custom']), offset: z.number().int().min(0).max(100_000).optional(), limit: z.number().int().min(1).max(100).optional() }).strict(),
-    outputSchema: resultOutputSchema(z.object({ provider: z.literal('tencent_cloud'), cloudAccountContextId: z.string(), accountUid: z.string(), regionId: z.string(), zoneId: z.string(), scope: z.enum(['public', 'custom']), offset: z.number().int(), limit: z.number().int(), totalCount: z.number().int(), items: z.array(z.object({ imageId: z.string(), displayName: z.string(), status: z.string(), platform: z.string().nullable(), architecture: z.string().nullable(), isAvailable: z.boolean() })) })),
-    async call(context, args) { return context.client.listTencentCloudImages(args as TencentCloudImagesInput); },
   },
   {
     name: 'cloud_account_instance_type_availability', title: '查询云账号可售机型',

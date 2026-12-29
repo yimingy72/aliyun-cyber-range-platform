@@ -1,6 +1,6 @@
 import { PackedImagesService } from '../src/admin/packed-images.service';
 import type { CloudAccountContextCredentials, CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
-import type { SessionUserProfile } from '../src/admin/admin-user-auth';
+import type { SessionUserProfile } from '../src/auth/admin-auth.types';
 import { OpenStackClient, OpenStackRequestError } from '../src/admin/openstack-client';
 import type { OpenStackImage, OpenStackProviderConfig } from '../src/admin/openstack-types';
 import { encryptPlatformImageDefaultPassword } from '../src/admin/platform-image-password';

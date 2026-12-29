@@ -5,15 +5,11 @@ import { SystemConfigService } from './system-config.service';
 import { ADMIN_REPOSITORY, type AdminRepository, type PackedImageArtifactRecord, type UpdatePackedImageArtifactInput } from './admin.repository';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { imageRpc, cloudItems, cloudTags, cloudTotal, cloudPage } from './aliyun-image-rpc';
 import { isImageDeletionRejection } from './image-deletion-rejection';
-import { describeTencentImages, describeTencentSnapshot, tagTencentImageResources, deleteTencentImage, deleteTencentSnapshot, tencentImageRequest, type TencentSnapshot } from './tencent-image-rpc';
-import { describeTencentResourceInventory, describeTencentInstances, assertTencentOwnedInstance, type TencentResourceEvidence } from './tencent-cloud-resources';
 import { randomUUID } from 'node:crypto';
-import { TencentCloudRequestError } from './tencent-cloud-client';
-import { PackedImageCloudError, PackedImageVerificationError, safePackedCloudCode, packedImageDiagnostic, readPackedImageDiagnostic, encodePackedImageDiagnostic, type PackedImagePhase } from './packed-image-diagnostic';
-import { TENCENT_PACK_BASELINE_KIND, readTencentPackBaseline, validTencentPackBaseline } from './tencent-pack-snapshot-baseline';
+import { PackedImageCloudError, safePackedCloudCode, packedImageDiagnostic, readPackedImageDiagnostic, encodePackedImageDiagnostic, type PackedImagePhase } from './packed-image-diagnostic';
 import { collectAliyunPackSnapshotBaseline } from './aliyun-snapshot-ecs-evidence';
 import { encryptPackedImageAssetConfig, readPackedImageAssetConfig, type PackedImageAssetConfig } from './packed-image-asset-config';
 import { readAliyunPackedImageRejection } from './aliyun-packed-image-rejection';
@@ -34,8 +30,6 @@ type Image = { ImageType?: string; ImageSize?: number | null; ImageId: string; I
 type Snapshot = { SnapshotId: string; SourceDiskId?: string; SourceSnapshotId?: string; RegionId?: string; CreationTime?: string; Usage?: string; Tags?: unknown };
 const ACTIVE = ['pending', 'creating', 'deleting'];
 type LeasedContext = CloudAccountContextCredentials & { artifactLease?: { id: string; token: string } };
-type TencentPackSource = { cloudAccountContextId: string; cloudAccountUid: string; regionId: string; ownerUserId: string; sourceRangeInstanceId: string; sourceHostKey: string; sourceInstanceId: string };
-type TencentPackRequestSource = TencentPackSource & { id: string; createdAt: Date; platformImageAssetId: string | null };
 type TaskReader = Pick<SessionUserProfile, 'id' | 'role'>;
 
 @Injectable()
@@ -88,10 +82,10 @@ export class PackedImagesService {
     if (context.provider === 'openstack') {
       return this.beginOpenStack(input, context, assetConfig, actor);
     }
-    const body = context.provider === 'tencent_cloud' ? await this.tencentSourceDisks(input, context) : await imageRpc(context, 'DescribeDisks', { InstanceId: input.sourceInstanceId, PageNumber: '1', PageSize: '100' });
+    const body = await imageRpc(context, 'DescribeDisks', { InstanceId: input.sourceInstanceId, PageNumber: '1', PageSize: '100' });
     const disks = cloudItems<{ DiskId?: string }>(body, 'Disks', 'Disk');
     const sourceDiskIds = disks.map(item => item.DiskId ?? '');
-    if (!sourceDiskIds.length || sourceDiskIds.some(id => !(context.provider === 'tencent_cloud' ? /^disk-[A-Za-z0-9]+$/ : /^d-/).test(id)) || new Set(sourceDiskIds).size !== sourceDiskIds.length || cloudTotal(body) !== sourceDiskIds.length) {
+    if (!sourceDiskIds.length || sourceDiskIds.some(id => !/^d-/.test(id)) || new Set(sourceDiskIds).size !== sourceDiskIds.length || cloudTotal(body) !== sourceDiskIds.length) {
       throw new ConflictException('无法确认源实例的完整磁盘清单，未提交镜像打包。');
     }
     const submissionToken = randomUUID();
@@ -108,102 +102,14 @@ export class PackedImagesService {
       }
       const identity = { ...input, creatorUserId: actor?.id ?? null, id: randomUUID(), cloudProvider: context.provider, cloudWorkspaceId: source?.cloudWorkspaceId ?? getCurrentCloudWorkspaceId() ?? 'legacy-unbound', sourceDiskIds };
       const assetConfigCiphertext = assetConfig ? encryptPackedImageAssetConfig(identity, assetConfig) : undefined;
-      const createArtifact = (sourceSnapshotBaseline?: Record<string, unknown>) => this.repository.createPackedImageArtifact({ ...identity,
+      const sourceSnapshotBaseline = await collectAliyunPackSnapshotBaseline({ ...context, cloudAccountContextId: context.id }, identity);
+      // Missing audit permissions or inventory cannot block a pack or trigger another create.
+      // Keep the artifact; source-ECS billing remains pending without this historical baseline.
+      return this.repository.createPackedImageArtifact({ ...identity,
         ...(sourceSnapshotBaseline ? { sourceSnapshotBaseline } : {}), ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
         leaseToken: submissionToken, leaseExpiresAt: new Date(Date.now() + 300_000) });
-      if (context.provider !== 'tencent_cloud') {
-        const sourceSnapshotBaseline = await collectAliyunPackSnapshotBaseline({ ...context, cloudAccountContextId: context.id }, identity);
-        // Missing audit permissions or inventory cannot block a pack or trigger another create.
-        // Keep the artifact; source-ECS billing remains pending without this historical baseline.
-        return createArtifact(sourceSnapshotBaseline ?? undefined);
-      }
-      const account = { ...context, accountUidResolved: true, cloudAccountContextId: context.id, defaultRegion: context.regionId, defaultZoneId: context.zoneId };
-      const sourceDisks = [];
-      for (const sourceDiskId of sourceDiskIds) {
-        const evidence: TencentResourceEvidence[] = [];
-        const snapshots = await describeTencentResourceInventory(account, 'snapshot', { diskIds: [sourceDiskId], onEvidence: value => evidence.push(value) });
-        sourceDisks.push({ sourceDiskId, snapshotIds: snapshots.map(snapshot => snapshot.id), evidence });
-      }
-      const sourceSnapshotBaseline = { ...identity, kind: TENCENT_PACK_BASELINE_KIND, sourceDisks,
-        preCreateSnapshotIds: [...new Set(sourceDisks.flatMap(disk => disk.snapshotIds))], observedAt: new Date().toISOString() };
-      if (!validTencentPackBaseline(identity, sourceSnapshotBaseline)) throw new ConflictException('腾讯云提交前快照清单或官方回执不完整，未创建打包任务或镜像。');
-      return createArtifact(sourceSnapshotBaseline);
     });
     return { ...artifact, submissionToken };
-  }
-
-  private async tencentSourceDisks(input: { sourceRangeInstanceId: string; sourceHostKey: string; sourceInstanceId: string; ownerUserId: string }, context: CloudAccountContextCredentials) {
-    const instance = await this.repository.getRangeInstanceById(input.sourceRangeInstanceId);
-    const source = instance?.instanceMode === 'single' ? instance.singleInstanceConfig : instance?.resourceSummary?.executionContext;
-    if (!instance || instance.cloudProvider !== 'tencent_cloud' || (instance.ownerUserId ?? instance.createdBy) !== input.ownerUserId
-      || instance.resourceSummary?.hostIds?.[input.sourceHostKey] !== input.sourceInstanceId || source?.cloudAccountContextId !== context.id
-      || source.cloudAccountUid !== context.accountUid || source.regionId !== context.regionId) throw new ConflictException('腾讯云源实例缺少冻结账号、owner 或持久物理 ID 证明。');
-    const account = { ...context, accountUidResolved: true, cloudAccountContextId: context.id, defaultRegion: context.regionId, defaultZoneId: context.zoneId };
-    const [cloudInstance] = await describeTencentInstances(account, { instanceIds: [input.sourceInstanceId] });
-    if (!cloudInstance) throw new ConflictException('腾讯云源实例暂不可见，未提交打包。');
-    assertTencentOwnedInstance(instance, account, cloudInstance, input.sourceHostKey);
-    const resources = await describeTencentResourceInventory(account, 'disk', { instanceId: input.sourceInstanceId });
-    const known = new Set([...Object.values(instance.resourceSummary.systemDiskIds ?? {}), ...Object.values(instance.resourceSummary.dataDiskIds ?? {})]);
-    if (!resources.length || resources.some(disk => !known.has(disk.id) || disk.shared || !['SYSTEM_DISK', 'DATA_DISK'].includes(disk.diskUsage ?? ''))
-      || !resources.some(disk => disk.diskUsage === 'SYSTEM_DISK')) throw new ConflictException('腾讯云源磁盘清单有未证明或共享磁盘，拒绝打包。');
-    return { TotalCount: resources.length, Disks: { Disk: resources.map(disk => ({ DiskId: disk.id, DiskUsage: disk.diskUsage })) } };
-  }
-  async dryRunTencentImage(source: TencentPackSource, context: CloudAccountContextCredentials, input: { name: string; description?: string | null }) {
-    this.assertContext(source, context);
-    if (context.provider !== 'tencent_cloud') throw new ConflictException('此参数核验仅支持腾讯云官方 CreateImage DryRun。');
-    this.assertTencentPackMetadata(input);
-    if ((await this.repository.listPackedImageArtifacts()).some(row => row.cloudProvider === 'tencent_cloud' && ACTIVE.includes(row.status)
-      && row.cloudAccountUid === source.cloudAccountUid && row.regionId === source.regionId && row.sourceInstanceId === source.sourceInstanceId))
-      throw new ConflictException('原源实例已有未知或进行中的打包，不能借参数核验重提该来源。');
-    const body = await this.tencentSourceDisks(source, context);
-    const disks = cloudItems<{ DiskId: string; DiskUsage: string }>(body, 'Disks', 'Disk');
-    const parameters = this.tencentCreateImageParameters({ ...source, id: randomUUID(), createdAt: new Date(), platformImageAssetId: null }, input,
-      disks.map(disk => ({ id: disk.DiskId, diskUsage: disk.DiskUsage })));
-    try {
-      const result = await tencentImageRequest<{ ImageId?: string | null; RequestId: string }>(context, 'cvm', 'CreateImage', { ...parameters, DryRun: true });
-      if (result.ImageId || typeof result.RequestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(result.RequestId)
-        || [context.accessKeyId, context.accessKeySecret].some(secret => result.RequestId.includes(secret)))
-        return { status: 'unverified', dryRun: true, phase: 'create_image', cloudErrorCode: 'UNEXPECTED_DRY_RUN_RESPONSE' };
-      return { status: 'validated', dryRun: true, phase: 'create_image', cloudRequestId: result.RequestId };
-    } catch (error) {
-      const diagnostic = packedImageDiagnostic(error, 'create_image', [context.accessKeyId, context.accessKeySecret]);
-      if (error instanceof TencentCloudRequestError && error.code === 'DryRunOperation' && diagnostic.cloudRequestId)
-        return { status: 'validated', dryRun: true, ...diagnostic };
-      return { status: diagnostic.cloudRequestId ? 'rejected' : 'unverified', dryRun: true, ...diagnostic };
-    }
-  }
-  private assertTencentPackMetadata(input: { name: string; description?: string | null }) {
-    if (!input.name || [...input.name].length > 60 || input.description && [...input.description].length > 256)
-      throw new ConflictException('腾讯云镜像名称须为 1–60 字符，描述最多 256 字符；未提交创建。');
-  }
-  private tencentCreateImageParameters(artifact: TencentPackRequestSource, input: { name: string; description?: string | null }, disks: Array<{ id: string; diskUsage?: string | null }>) {
-    return { InstanceId: artifact.sourceInstanceId, ImageName: input.name, ...(input.description ? { ImageDescription: input.description } : {}),
-      // Optional data disks are omitted for a system-only source, matching the official CreateImage example.
-      // https://cloud.tencent.com/document/api/213/16726
-      ForcePoweroff: 'false', ...(disks.some(disk => disk.diskUsage === 'DATA_DISK') ? { DataDiskIds: disks.filter(disk => disk.diskUsage === 'DATA_DISK').map(disk => disk.id) } : {}),
-      TagSpecification: [{ ResourceType: 'image', Tags: Object.entries({ ...this.tags(artifact), CloudProvider: 'tencent_cloud',
-        CloudAccountUid: artifact.cloudAccountUid, CloudAccountContextId: artifact.cloudAccountContextId }).map(([Key, Value]) => ({ Key, Value })) }] };
-  }
-  async submitTencentImage(artifact: PackedImageArtifactRecord & { submissionToken: string }, context: CloudAccountContextCredentials, input: { name: string; description?: string | null }) {
-    this.assertContext(artifact, context);
-    if (context.provider !== 'tencent_cloud') throw new ConflictException('腾讯云镜像提交需要已绑定腾讯云账号。');
-    this.assertTencentPackMetadata(input);
-    if (!await this.repository.renewPackedImageArtifactClaim(artifact.id, artifact.submissionToken, new Date(Date.now() + 300_000))) throw new ConflictException('打包提交租约失效。');
-    const fresh = await this.repository.getPackedImageArtifact(artifact.id);
-    if (!fresh || fresh.status !== 'pending' || fresh.imageId) throw new ConflictException('原打包已提交或结果未知，禁止再次创建。');
-    if (!readTencentPackBaseline(fresh)) throw new ConflictException('腾讯云打包缺少完整提交前快照基线；旧或未知记录不可补基线或恢复创建。');
-    let phase: 'source_disk_inventory' | 'create_image' = 'source_disk_inventory';
-    try {
-      const disks = await describeTencentResourceInventory({ ...context, accountUidResolved: true, cloudAccountContextId: context.id,
-        defaultRegion: context.regionId, defaultZoneId: context.zoneId }, 'disk', { instanceId: artifact.sourceInstanceId });
-      if (disks.length !== artifact.sourceDiskIds.length || disks.some(disk => !artifact.sourceDiskIds.includes(disk.id) || disk.shared)) throw new ConflictException('打包提交前源盘发生变化。');
-      await this.updateClaimed(artifact.id, artifact.submissionToken, { status: 'creating' });
-      phase = 'create_image';
-      return await tencentImageRequest<{ ImageId?: string }>(context, 'cvm', 'CreateImage', this.tencentCreateImageParameters(artifact, input, disks));
-    } catch (error) {
-      if (error instanceof TencentCloudRequestError) throw new PackedImageCloudError(phase, safePackedCloudCode(error, [context.accessKeyId, context.accessKeySecret]), packedImageDiagnostic(error, phase, [context.accessKeyId, context.accessKeySecret]));
-      throw error;
-    }
   }
 
   endSubmission(id: string, token: string) { return this.repository.releasePackedImageArtifactClaim(id, token); }
@@ -348,7 +254,6 @@ export class PackedImagesService {
       // A later failed observation must not erase the original bounded submission rejection receipt.
       const original = readPackedImageDiagnostic(artifact.errorMessage);
       if (!artifact.imageId && original.phase === 'create_image' && original.cloudErrorCode !== 'UNKNOWN') return artifact;
-      if (artifact.cloudProvider === 'tencent_cloud') return this.updateClaimed(id, token, { errorMessage: encodePackedImageDiagnostic(packedImageDiagnostic(error, phase, diagnosticContext ? [diagnosticContext.accessKeyId, diagnosticContext.accessKeySecret] : [])) });
       return this.updateClaimed(id, token, { errorMessage: encodePackedImageDiagnostic(packedImageDiagnostic(error, phase, diagnosticContext ? [diagnosticContext.accessKeyId, diagnosticContext.accessKeySecret] : [])) });
     }
   }
@@ -398,7 +303,6 @@ export class PackedImagesService {
       const [image] = await this.describeImages(context, { ImageId: artifact.imageId });
       if (image) {
         this.assertImage(artifact, image);
-        if (context.provider === 'tencent_cloud' && image.Status !== 'Available' && !/Failed|UnAvailable/i.test(image.Status)) throw new ConflictException('腾讯云镜像操作仍在进行，请查询终态后再清理。');
         if (/^deleting\b/i.test(image.Status)) throw new ConflictException('云镜像删除尚未确认。');
         if (this.snapshotIds(image).sort().join(',') !== [...artifact.backingSnapshotIds].sort().join(',')) throw new ConflictException('镜像快照绑定发生变化，拒绝清理。');
       }
@@ -450,7 +354,6 @@ export class PackedImagesService {
 
   private async captureSnapshots(artifact: PackedImageArtifactRecord, context: LeasedContext, ids: string[]) {
     if (ids.length !== artifact.sourceDiskIds.length) {
-      if (context.provider === 'tencent_cloud') throw new PackedImageVerificationError('snapshot_coverage', undefined, 'snapshot_verify');
       throw new ConflictException('打包镜像快照清单未覆盖全部源磁盘，等待完整结果。');
     }
     if (artifact.backingSnapshotIds.length && artifact.backingSnapshotIds.sort().join(',') !== [...ids].sort().join(',')) throw new ConflictException('已记录的打包快照绑定发生变化。');
@@ -460,50 +363,28 @@ export class PackedImagesService {
     for (const sid of ids) {
       const snapshot = await this.describeSnapshot(context, sid);
       if (!snapshot || !this.isFreshSourceSnapshot(artifact, snapshot)) {
-        if (artifact.cloudProvider === 'tencent_cloud') {
-          const baseline = readTencentPackBaseline(artifact), tc = snapshot as TencentSnapshot | null;
-          throw new PackedImageVerificationError('snapshot_source', { snapshotChecks: { validBaseline: Boolean(baseline), newSnapshot: Boolean(snapshot && baseline && !baseline.preCreateSnapshotIds.includes(snapshot.SnapshotId)),
-            regionMatches: snapshot?.RegionId === artifact.regionId, sourceDiskMatches: Boolean(snapshot?.SourceDiskId && baseline?.sourceDiskIds.includes(snapshot.SourceDiskId)),
-            privateSnapshot: tc?.SnapshotType === 'PRIVATE_SNAPSHOT', notCopied: tc?.CopyFromRemote === false && !tc?.SourceSnapshotId, notShared: tc?.ShareReference === 0 } }, 'snapshot_verify');
-        }
         throw new ConflictException('快照来源、地域或创建时间不匹配，拒绝标记外部快照。');
       }
       if (capturedDisks.has(snapshot.SourceDiskId!)) throw new ConflictException('打包快照重复引用同一源磁盘，拒绝不完整清单。');
       capturedDisks.add(snapshot.SourceDiskId!);
-      if (context.provider === 'tencent_cloud' && ((snapshot as TencentSnapshot).ImageIds.length !== 1 || (snapshot as TencentSnapshot).ImageIds[0] !== artifact.imageId)) throw new PackedImageVerificationError('snapshot_image_binding', undefined, 'snapshot_verify');
       const existingTags = cloudTags(snapshot.Tags);
-      if (context.provider === 'tencent_cloud' && Object.entries({ CloudProvider: 'tencent_cloud', CloudAccountUid: artifact.cloudAccountUid, CloudAccountContextId: artifact.cloudAccountContextId }).some(([key,value]) => existingTags[key] !== undefined && existingTags[key] !== value)) throw new PackedImageVerificationError('snapshot_namespace_tags', undefined, 'snapshot_verify');
       if ((existingTags.PlatformPackedImageArtifactId && existingTags.PlatformPackedImageArtifactId !== artifact.id)
         || (existingTags.PlatformUserId && existingTags.PlatformUserId !== artifact.ownerUserId)
         || (existingTags.CreatedBy && existingTags.CreatedBy !== 'cyber-range-platform')) {
-        if (context.provider === 'tencent_cloud') throw new PackedImageVerificationError('snapshot_owner_tags', undefined, 'snapshot_verify');
         throw new ConflictException('快照已有其它来源或 owner 标记，拒绝覆盖。');
       }
     }
     for (const sid of ids) {
-      try { await this.upsertLedger(artifact, sid, 'snapshot', context.artifactLease!.token); }
-      catch (error) { if (context.provider === 'tencent_cloud') throw new PackedImageCloudError('snapshot_ledger', 'UNKNOWN'); throw error; }
+      await this.upsertLedger(artifact, sid, 'snapshot', context.artifactLease!.token);
     }
     for (const sid of ids) {
-      if (context.provider === 'tencent_cloud') {
-        await this.repository.withPackedImageArtifactClaim(artifact.id, context.artifactLease!.token, repo => repo.renewPackedImageArtifactClaim(artifact.id, context.artifactLease!.token, new Date(Date.now() + 300_000)));
-        try { await tagTencentImageResources(context, 'snapshot', [sid], { ...this.tags(artifact), PlatformResourceType: 'snapshot', CloudAccountUid: artifact.cloudAccountUid, CloudAccountContextId: artifact.cloudAccountContextId, CloudProvider: 'tencent_cloud' }); }
-        catch (error) { if (error instanceof TencentCloudRequestError) throw new PackedImageCloudError('snapshot_tagging', safePackedCloudCode(error, [context.accessKeyId, context.accessKeySecret]), packedImageDiagnostic(error, 'snapshot_tagging', [context.accessKeyId, context.accessKeySecret])); throw error; }
-      } else await this.rpc(context, 'TagResources', { ResourceType: 'snapshot', 'ResourceId.1': sid, ...buildAliyunTagParameters({ ...this.tags(artifact), PlatformResourceType: 'snapshot' }) });
+      await this.rpc(context, 'TagResources', { ResourceType: 'snapshot', 'ResourceId.1': sid, ...buildAliyunTagParameters({ ...this.tags(artifact), PlatformResourceType: 'snapshot' }) });
     }
     await this.updateClaimed(artifact.id, context.artifactLease!.token, { backingSnapshotIds: ids });
   }
 
   private isFreshSourceSnapshot(artifact: PackedImageArtifactRecord, snapshot: Snapshot) {
-    const tencent = snapshot as Snapshot & Partial<TencentSnapshot>;
-    if ((artifact.cloudProvider ?? 'alibaba_cloud') === 'tencent_cloud') {
-      const baseline = readTencentPackBaseline(artifact);
-      return Boolean(baseline && /^snap-[A-Za-z0-9]+$/.test(snapshot.SnapshotId) && !baseline.preCreateSnapshotIds.includes(snapshot.SnapshotId)
-        && snapshot.RegionId === artifact.regionId && !!snapshot.SourceDiskId && baseline.sourceDiskIds.includes(snapshot.SourceDiskId)
-        && !snapshot.SourceSnapshotId && tencent.SnapshotType === 'PRIVATE_SNAPSHOT' && tencent.CopyFromRemote === false && tencent.ShareReference === 0);
-    }
-    const privateOrigin = !snapshot.SnapshotId.startsWith('snap-') || tencent.SnapshotType === 'PRIVATE_SNAPSHOT' && tencent.CopyFromRemote === false && tencent.ShareReference === 0;
-    return privateOrigin && (snapshot.SnapshotId.startsWith('s-') || snapshot.SnapshotId.startsWith('snap-')) && snapshot.RegionId === artifact.regionId && !snapshot.SourceSnapshotId
+    return snapshot.SnapshotId.startsWith('s-') && snapshot.RegionId === artifact.regionId && !snapshot.SourceSnapshotId
       && !!snapshot.SourceDiskId && artifact.sourceDiskIds.includes(snapshot.SourceDiskId)
       && !!snapshot.CreationTime && Number.isFinite(Date.parse(snapshot.CreationTime)) && Date.parse(snapshot.CreationTime) >= artifact.createdAt.getTime() - 30_000
       && Date.parse(snapshot.CreationTime) <= Date.now() + 30_000;
@@ -511,7 +392,6 @@ export class PackedImagesService {
 
   private async assertSnapshotProof(artifact: PackedImageArtifactRecord, snapshot: Snapshot) {
     const tags = cloudTags(snapshot.Tags);
-    if (artifact.cloudProvider === 'tencent_cloud' && (tags.CloudProvider !== 'tencent_cloud' || tags.CloudAccountUid !== artifact.cloudAccountUid || tags.CloudAccountContextId !== artifact.cloudAccountContextId)) throw new ConflictException('腾讯云快照账号与打包来源证明不一致。');
     if (!this.isFreshSourceSnapshot(artifact, snapshot) || tags.PlatformPackedImageArtifactId !== artifact.id || tags.PlatformUserId !== artifact.ownerUserId || tags.CreatedBy !== 'cyber-range-platform') throw new ConflictException('快照来源或 owner 证明不匹配。');
     const ledger = (await this.repository.listBillingLedgerResources()).find(item => item.cloudProvider === (artifact.cloudProvider ?? 'alibaba_cloud') && item.cloudAccountUid === artifact.cloudAccountUid && item.regionId === artifact.regionId && item.cloudResourceType === 'snapshot' && item.cloudResourceId === snapshot.SnapshotId && item.ownerUserId === artifact.ownerUserId && item.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id);
     if (!ledger) throw new ConflictException('快照缺少匹配的打包台账证明。');
@@ -557,8 +437,6 @@ export class PackedImagesService {
 
   private assertImage(artifact: PackedImageArtifactRecord, image: Image) {
     const tags = cloudTags(image.Tags);
-    if (artifact.cloudProvider === 'tencent_cloud' && (!readTencentPackBaseline(artifact) || image.ImageType !== 'PRIVATE_IMAGE' || tags.CloudAccountUid !== artifact.cloudAccountUid
-      || tags.CloudAccountContextId !== artifact.cloudAccountContextId || tags.CloudProvider !== 'tencent_cloud')) throw new ConflictException('腾讯云镜像缺少冻结厂商与账号来源证明。');
     if ((artifact.imageId && artifact.imageId !== image.ImageId) || tags.PlatformPackedImageArtifactId !== artifact.id || tags.PlatformImageOrigin !== 'instance_pack' || tags.CreatedBy !== 'cyber-range-platform' || tags.PlatformUserId !== artifact.ownerUserId || !image.Status) throw new ConflictException('云镜像来源或 owner 证明不匹配。');
   }
 
@@ -566,14 +444,11 @@ export class PackedImagesService {
     const entries = image.DiskDeviceMappings?.DiskDeviceMapping;
     if (!Array.isArray(entries)) return [];
     const ids = entries.map(item => item.SnapshotId ?? '');
-    if (ids.some(id => !(id.startsWith('snap-') ? /^snap-[A-Za-z0-9]+$/ : /^s-/).test(id)) || new Set(ids).size !== ids.length) throw new ConflictException('云镜像 backing snapshot 清单格式不完整。');
+    if (ids.some(id => !/^s-/.test(id)) || new Set(ids).size !== ids.length) throw new ConflictException('云镜像 backing snapshot 清单格式不完整。');
     return ids;
   }
 
   async describeImages(context: CloudAccountContextCredentials, parameters: Record<string, string>) {
-    if (context.provider === 'tencent_cloud') return describeTencentImages(context, parameters.ImageId ? { ImageId: parameters.ImageId } : {
-      ...(parameters.SnapshotId ? { SnapshotId: parameters.SnapshotId } : {}),
-      ...(parameters['Tag.1.Key'] ? { tags: { [parameters['Tag.1.Key']]: parameters['Tag.1.Value'] } } : {}) });
     const result: Image[] = [];
     let total = 0, page = 1;
     let expectedTotal: number | undefined;
@@ -592,7 +467,6 @@ export class PackedImagesService {
   }
 
   private async describeSnapshot(context: CloudAccountContextCredentials, sid: string) {
-    if (context.provider === 'tencent_cloud') return describeTencentSnapshot(context, sid);
     const body = await this.rpc(context, 'DescribeSnapshots', { SnapshotIds: JSON.stringify([sid]), Status: 'all', PageNumber: '1', PageSize: '100' });
     const rows = cloudItems<Snapshot>(body, 'Snapshots', 'Snapshot');
     if (rows.some(item => item.SnapshotId !== sid) || rows.length > 1 || (body as { NextToken?: string }).NextToken || cloudPage(body, 1, 100, rows.length) !== rows.length) throw new Error('Invalid snapshot query identity/pagination');
@@ -600,7 +474,7 @@ export class PackedImagesService {
   }
 
   private assertContext(artifact: { cloudAccountUid: string; regionId: string; cloudAccountContextId?: string }, context: CloudAccountContextCredentials) {
-    if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(context.provider)) throw new ConflictException('该云厂商的镜像打包与快照回收尚未开放。');
+    if (!['alibaba_cloud', 'openstack'].includes(context.provider)) throw new ConflictException('该云厂商的镜像打包与快照回收尚未开放。');
     if (context.provider === 'openstack' && !context.providerConfig) throw new ConflictException('OpenStack 镜像打包缺少端点配置（providerConfig）。');
     if (artifact.cloudAccountContextId && artifact.cloudAccountContextId !== context.id || (artifact as PackedImageArtifactRecord).cloudProvider && (artifact as PackedImageArtifactRecord).cloudProvider !== context.provider || !artifact.cloudAccountUid || artifact.cloudAccountUid !== context.accountUid || artifact.regionId !== context.regionId) throw new ConflictException('打包云账号或地域上下文不匹配。');
   }
@@ -1144,11 +1018,6 @@ export class PackedImagesService {
   }
   private async rpc<T = unknown>(context: LeasedContext, action: string, parameters: Record<string, string>) {
     if (context.artifactLease && !await this.repository.renewPackedImageArtifactClaim(context.artifactLease.id, context.artifactLease.token, new Date(Date.now() + 300_000))) throw new ConflictException('打包资源操作租约已失效，请重试。');
-    if (context.provider === 'tencent_cloud') {
-      if (action === 'DeleteImage') return deleteTencentImage(context, parameters.ImageId) as Promise<T>;
-      if (action === 'DeleteSnapshot') return deleteTencentSnapshot(context, parameters.SnapshotId) as Promise<T>;
-      throw new ConflictException('腾讯云打包 RPC 操作不在已核验接口范围内。');
-    }
     return imageRpc<T>(context, action, parameters);
   }
   private async withClaim<T>(id: string, required: true, run: (token: string) => Promise<T>): Promise<T>;

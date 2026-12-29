@@ -12,7 +12,7 @@ import {
   type PlatformImageTagRecord,
   type UpsertImageSnapshotInput,
 } from './admin.repository';
-import type { SessionUserProfile } from './admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames } from './creator-display';
 import type { PlatformImageView, UpdatePlatformImageDto } from './dto/platform-image.dto';
 import type { DeleteCustomImageDto } from './dto/image-catalog.dto';
@@ -23,7 +23,6 @@ import { aliyunImageMinimumSystemDiskSize, readAliyunImageSystemDisk } from './a
 import { isImageDeletionRejection } from './image-deletion-rejection';
 import { PackedImagesService } from './packed-images.service';
 import { SystemConfigService } from './system-config.service';
-import { deleteTencentImage, describeTencentImages } from './tencent-image-rpc';
 import {
   classifyOpenStackImageScope,
   createOpenStackImageClient,
@@ -352,10 +351,6 @@ export class ImageCatalogService {
     return this.collectAvailableAsset(snapshotId, displayName, currentUser, visibility);
   }
 
-  collectMogongAsset(snapshotId: string, displayName: string, currentUser: SessionUserProfile) {
-    return this.collectAvailableAsset(snapshotId, displayName, currentUser, 'platform');
-  }
-
   private async collectAvailableAsset(snapshotId: string, displayName: string, currentUser: SessionUserProfile, visibility: 'private' | 'platform') {
     const snapshot = await this.adminRepository.getImageSnapshotById(snapshotId);
 
@@ -679,9 +674,7 @@ export class ImageCatalogService {
     const reservation = await this.adminRepository.guardCloudImageRemoval(snapshot, true);
     if (currentImage && reservation && !/^deleting\b/i.test(currentImage.Status ?? '')) {
       try {
-        if (accountContext.provider === 'tencent_cloud') {
-          await deleteTencentImage(this.tencentCredentials(accountContext), snapshot.imageId);
-        } else if (accountContext.provider === 'openstack') {
+        if (accountContext.provider === 'openstack') {
           const client = createOpenStackImageClient(accountContext, snapshot.regionId);
           await client.deleteImage(snapshot.imageId, { regionId: snapshot.regionId, ignoreNotFound: true });
         } else {
@@ -1234,11 +1227,6 @@ export class ImageCatalogService {
 
   private async readRegionImages(accountContext: Awaited<ReturnType<ImageCatalogService['selectedContext']>>, scope: CloudImageScope,
     imageOwnerAlias: 'system' | 'self', lastSyncedAt: Date): Promise<UpsertImageSnapshotInput[]> {
-    if (accountContext.provider === 'tencent_cloud') {
-      const images = await describeTencentImages(this.tencentCredentials(accountContext), { scope });
-      return images.map(image => ({ imageId: image.ImageId, sourceImageName: image.ImageName, osType: image.OSType, platform: image.Platform,
-        architecture: image.Architecture, minimumSystemDiskSize: image.ImageSize, status: image.Status, isAvailable: image.Status === 'Available', lastSyncedAt }));
-    }
     if (accountContext.provider === 'openstack') {
       const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
       const primaryImages = await client.listImages({ status: 'active' }, accountContext.defaultRegion);
@@ -1339,9 +1327,6 @@ export class ImageCatalogService {
     imageId: string,
     accountContext: Awaited<ReturnType<SystemConfigService['getSelectedAccountContext']>>,
   ) {
-    if (accountContext.provider === 'tencent_cloud') {
-      return (await describeTencentImages(this.tencentCredentials(accountContext), { ImageId: imageId }))[0] ?? null;
-    }
     if (accountContext.provider === 'openstack') {
       const client = createOpenStackImageClient(accountContext, accountContext.defaultRegion);
       const image = await client.getImage(imageId, accountContext.defaultRegion);
@@ -1372,14 +1357,6 @@ export class ImageCatalogService {
     const items = this.normalizeImages(response);
     if (cloudPage(response, 1, 100, items.length) !== items.length || items.length > 1 || items.some(item => item.ImageId !== imageId || !item.Status)) throw new Error('Invalid exact image query');
     return items[0] ?? null;
-  }
-
-  private tencentCredentials(account: Awaited<ReturnType<SystemConfigService['getSelectedAccountContext']>>) {
-    if (account.provider !== 'tencent_cloud' || !account.accountUidResolved || !account.accountUid || !account.cloudAccountContextId) {
-      throw new BadRequestException('腾讯云镜像操作缺少已验证账号配置。');
-    }
-    return { provider: account.provider, id: account.cloudAccountContextId, accountUid: account.accountUid,
-      regionId: account.defaultRegion, accessKeyId: account.accessKeyId, accessKeySecret: account.accessKeySecret };
   }
 
   private async performAliyunRpcRequest<ResponsePayload>(input: {

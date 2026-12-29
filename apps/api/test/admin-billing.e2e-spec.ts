@@ -7,7 +7,7 @@ import { BillingBssClient } from '../src/admin/billing-bss-client';
 import { SystemConfigService } from '../src/admin/system-config.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap/configure-app';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createMemoryAdminRepository, seedMemoryBillingAnomaly, seedMemoryBillingLineItems } from './support/create-memory-admin-repository';
 import { createProvenBillingLedger } from './support/create-billing-fixture';
 import { loginAsRepositoryUser, overrideTestOidc } from './support/test-oidc';
 
@@ -67,7 +67,7 @@ describe('Admin billing', () => {
       tagsSnapshot: { CreatedBy: 'cyber-range-platform' },
     });
 
-    await repository.upsertBillingLineItems([
+    await seedMemoryBillingLineItems(repository, [
       {
         cloudAccountUid: '1234567890',
         syncBatchId: 'sync-1',
@@ -105,7 +105,7 @@ describe('Admin billing', () => {
       },
     ]);
 
-    await repository.createBillingAnomaly({
+    await seedMemoryBillingAnomaly(repository, {
       syncBatchId: 'sync-1',
       sourceFingerprint: 'anomaly-1',
       billCycle: '2026-07',

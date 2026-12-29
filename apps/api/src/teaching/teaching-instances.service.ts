@@ -6,7 +6,7 @@ import { isIP } from 'node:net';
 import { accountAccessInclude, accountAccessIssue } from '@aliyun-cyber-range/database/account-lifecycle';
 import { Prisma, type RangeInstanceMode } from '@aliyun-cyber-range/database/generated/client';
 import type { AdminRepository, ProvisionJobRecord, RangeInstanceRecord } from '../admin/admin.repository';
-import type { SessionUserProfile } from '../admin/admin-user-auth';
+import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { workspaceInstanceOperationScope } from '../admin/instance-list-owner';
 import type { InstancePowerService } from '../admin/instance-power.service';
 import { isPowerJob, powerHash, type PowerAction, type PowerPlan, type TeachingPowerBinding, type WorkspaceTiming } from '../admin/instance-power-types';

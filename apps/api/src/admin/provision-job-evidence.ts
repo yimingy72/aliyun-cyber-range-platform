@@ -1,5 +1,4 @@
 import type { BillingLedgerResourceRecord, BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin.repository';
-import { isIPv4 } from 'node:net';
 import { isOpenStackIdentifier } from './openstack-types';
 import { readSingleInstanceCreationRejection } from './single-instance-creation-rejection';
 
@@ -24,7 +23,7 @@ const object = (value: unknown): value is Record<string, unknown> => Boolean(val
 const maps = ['routeTableIds', 'subnetIds', 'networkAclIds', 'securityGroupIds', 'hostIds', 'systemDiskIds', 'dataDiskIds',
   'unverifiedDiskIds', 'diskInventoryHostIds', 'secondaryNetworkInterfaceIds', 'natGatewayIds', 'snatEntryIds', 'dnatEntryIds', 'eipAllocationIds'];
 const resourceKey = (value: string) => identity(value) || value.length <= 1024
-  && /^(?:observed:)?module\.range\.(?:alicloud|tencentcloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
+  && /^(?:observed:)?module\.range\.(?:alicloud|openstack)_[a-z0-9_]+\.[A-Za-z0-9_]+(?:\[(?:"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}"|\d+)\])?(?:#[1-9]\d*)?$/.test(value);
 
 function resourceIdentity(value: unknown, field: string, provider: unknown) {
   if (provider === 'openstack') {
@@ -39,13 +38,7 @@ function resourceIdentity(value: unknown, field: string, provider: unknown) {
     }
     return identity(value);
   }
-  if (identity(value)) return true;
-  if (provider !== 'tencent_cloud' || typeof value !== 'string' || value.length > 256) return false;
-  // Tencent NAT relation IDs are provider-generated composites, not plain cloud IDs.
-  if (field === 'snatEntryIds') return /^nat-[a-z0-9]+#subnet-[a-z0-9]+$/.test(value);
-  if (field !== 'dnatEntryIds') return false;
-  const match = value.match(/^(TCP|UDP):\/\/vpc-[a-z0-9]+:nat-[a-z0-9]+@([0-9.]+):([1-9]\d{0,4})$/);
-  return Boolean(match && isIPv4(match[2]) && Number(match[3]) <= 65535);
+  return identity(value);
 }
 
 function resourceIds(value: unknown, provider: unknown, depth = 0): Record<string, unknown> {
@@ -58,9 +51,7 @@ function resourceIds(value: unknown, provider: unknown, depth = 0): Record<strin
   for (const field of maps) if (value[field] != null) {
     if (!object(value[field]) || Object.keys(value[field]).length > 1000) throw new Error('Invalid resource map');
     const entries = Object.entries(value[field]);
-    if (entries.some(([key, id]) => !resourceKey(key)
-      && !(provider === 'tencent_cloud' && ['snatEntryIds', 'dnatEntryIds'].includes(field) && key === id && resourceIdentity(key, field, provider))
-      || !resourceIdentity(id, field, provider))) throw new Error('Invalid resource identity');
+    if (entries.some(([key, id]) => !resourceKey(key) || !resourceIdentity(id, field, provider))) throw new Error('Invalid resource identity');
     result[field] = Object.fromEntries(entries);
   }
   if (value.retiredResources != null) result.retiredResources = resourceIds(value.retiredResources, provider, depth + 1);
@@ -72,7 +63,7 @@ function inventory(step: ProvisionJobStepLogRecord, rangeInstanceId: string) {
   const value: unknown = JSON.parse(step.message);
   if (!object(value) || value.version !== 1 || value.rangeInstanceId !== rangeInstanceId || !object(value.executionContext)) throw new Error('Invalid inventory source');
   const context = value.executionContext;
-  if (!['alibaba_cloud', 'tencent_cloud', 'openstack'].includes(String(context.provider))
+  if (!['alibaba_cloud', 'openstack'].includes(String(context.provider))
     || ['cloudAccountContextId', 'cloudAccountUid', 'regionId'].some(key => !identity(context[key]))
     || (context.provider !== 'openstack' && !identity(context.zoneId))
     || (context.provider === 'openstack' && context.zoneId !== '' && context.zoneId !== undefined && !identity(context.zoneId))) throw new Error('Invalid frozen context');
