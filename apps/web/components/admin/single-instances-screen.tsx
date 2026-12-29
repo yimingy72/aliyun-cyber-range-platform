@@ -50,31 +50,12 @@ import { InstanceSourceSelect, useInstanceListScope } from './instance-source-fi
 import { RangeActionHint } from './range-action-hint';
 import styles from './instance-list.module.css';
 import {
-  activeInstanceColumns,
-  buildLifecycleByInstanceId,
-  exportBatchInstancesCsv,
-  getAvailableActions,
-  getPublicIp,
-  historyInstanceColumns,
-  isHistoryBatch,
-  isSingleInstanceHistoryStatus,
-  normalizeSingleInstanceListPayload,
-  parseTimestampMs,
-  readContainerLeaseImage,
-  readContainerLeaseName,
-  readContainerLeaseOwner,
-  readDefaultPackImageName,
-  readJobTimestamp,
-  readListMode,
-  readPrimaryCredential,
-  type ConfirmSingleAction,
-  type CreateInstanceKind,
-  type InstanceTypeFilter,
-  type ListMode,
-  type MenuAction,
-  type PackImageDialogState,
-  type SingleInstanceRows,
-  type UnifiedSingleRow,
+  activeInstanceColumns, buildLifecycleByInstanceId, exportBatchInstancesCsv, filterAndNormalizeSingleRows,
+  getAvailableActions, getPublicIp, historyInstanceColumns, isHistoryBatch, isSingleInstanceHistoryStatus,
+  parseTimestampMs, readContainerLeaseImage, readContainerLeaseName, readContainerLeaseOwner,
+  readDefaultPackImageName, readJobTimestamp, readListMode, readPrimaryCredential,
+  type ConfirmSingleAction, type CreateInstanceKind, type InstanceTypeFilter, type ListMode,
+  type MenuAction, type PackImageDialogState, type SingleInstanceRows, type UnifiedSingleRow,
 } from './single-instances/single-instance-helpers';
 import { SingleInstanceCreateDialog } from './single-instances/single-instance-create-dialog';
 import { SingleInstanceDialogs } from './single-instances/single-instance-dialogs';
@@ -246,34 +227,13 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             })
           : Promise.resolve({ targetAccessMode: undefined as OpenStackTargetAccessMode | undefined, items: [] as OpenStackContainerLease[] }),
       ]);
-      const normalized = normalizeSingleInstanceListPayload(nextPayload);
-      if (source !== 'all') {
-        normalized.standaloneInstances = normalized.standaloneInstances.filter((i) => i.source === source);
-        normalized.batches = normalized.batches.filter((g) => {
-          const members = g.instances.filter((i) => i.source === source);
-          if (members.length === g.instances.length && members.length === g.batch.quantity) return true;
-          normalized.standaloneInstances.push(...members);
-          return false;
-        });
-      }
-      if (!canReadCredentials) {
-        const strip = (i: RangeInstance) => ({ ...i, runtimeCredentials: null, accessEntry: i.accessEntry ? { ...i.accessEntry, ssh: null } : i.accessEntry });
-        normalized.standaloneInstances = normalized.standaloneInstances.map(strip);
-        normalized.batches = normalized.batches.map((g) => ({ ...g, instances: g.instances.map(strip) }));
-      }
-      const singleInstances = normalized.standaloneInstances.filter((i) => i.instanceMode === 'single');
-      const filteredContainers = (containerLeaseResult.items ?? []).filter((lease) => {
-        if (lease.leaseKind === 'range_hybrid') return false;
-        const isReleased = lease.status === 'released';
-        if (nextListMode === 'history' ? !isReleased : isReleased) return false;
-        if ((owner !== 'all' || creator === 'me') && session.profile?.id && lease.ownerUserId && lease.ownerUserId !== session.profile.id) return false;
-        if (instanceId && lease.instanceId !== instanceId && lease.id !== instanceId) return false;
-        return true;
+      const { batches, singleInstances, filteredContainers } = filterAndNormalizeSingleRows(nextPayload, containerLeaseResult.items ?? [], {
+        source, canReadCredentials, listMode: nextListMode, owner, creator, userId: session.profile?.id, instanceId,
       });
       return {
-        batchGroups: normalized.batches,
+        batchGroups: batches,
         instances: singleInstances,
-        jobs: withHistory ? await instanceHistoryJobs([...singleInstances, ...normalized.batches.flatMap((g) => g.instances)], apiBaseUrl, token, 'single') : [],
+        jobs: withHistory ? await instanceHistoryJobs([...singleInstances, ...batches.flatMap((g) => g.instances)], apiBaseUrl, token, 'single') : [],
         containerLeases: filteredContainers,
         openStackTargetAccessMode: containerLeaseResult.targetAccessMode,
       };

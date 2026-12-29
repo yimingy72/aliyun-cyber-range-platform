@@ -328,6 +328,46 @@ export function findPlatformImageAsset(query: string, images: PlatformImageAsset
   return matches.length === 1 ? matches[0] : null;
 }
 
+export function filterAndNormalizeSingleRows(
+  payload: RangeInstance[] | SingleInstanceListPayload,
+  containers: OpenStackContainerLease[],
+  opts: {
+    source: string;
+    canReadCredentials: boolean;
+    listMode: ListMode;
+    owner: string;
+    creator?: 'me';
+    userId?: string;
+    instanceId?: string;
+  },
+) {
+  const normalized = normalizeSingleInstanceListPayload(payload);
+  if (opts.source !== 'all') {
+    normalized.standaloneInstances = normalized.standaloneInstances.filter((i) => i.source === opts.source);
+    normalized.batches = normalized.batches.filter((g) => {
+      const members = g.instances.filter((i) => i.source === opts.source);
+      if (members.length === g.instances.length && members.length === g.batch.quantity) return true;
+      normalized.standaloneInstances.push(...members);
+      return false;
+    });
+  }
+  if (!opts.canReadCredentials) {
+    const strip = (i: RangeInstance) => ({ ...i, runtimeCredentials: null, accessEntry: i.accessEntry ? { ...i.accessEntry, ssh: null } : i.accessEntry });
+    normalized.standaloneInstances = normalized.standaloneInstances.map(strip);
+    normalized.batches = normalized.batches.map((g) => ({ ...g, instances: g.instances.map(strip) }));
+  }
+  const singleInstances = normalized.standaloneInstances.filter((i) => i.instanceMode === 'single');
+  const filteredContainers = containers.filter((lease) => {
+    if (lease.leaseKind === 'range_hybrid') return false;
+    const isReleased = lease.status === 'released';
+    if (opts.listMode === 'history' ? !isReleased : isReleased) return false;
+    if ((opts.owner !== 'all' || opts.creator === 'me') && opts.userId && lease.ownerUserId && lease.ownerUserId !== opts.userId) return false;
+    if (opts.instanceId && lease.instanceId !== opts.instanceId && lease.id !== opts.instanceId) return false;
+    return true;
+  });
+  return { batches: normalized.batches, singleInstances, filteredContainers };
+}
+
 export function buildDefaultDialogState(platformImages: PlatformImageAsset[], provider: CloudProvider = 'alibaba_cloud'): CreateDialogState {
   const img = platformImages.find((i) => i.enabled) ?? platformImages[0] ?? null;
   return {

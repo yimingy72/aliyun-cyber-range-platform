@@ -104,10 +104,9 @@ export function RangeInstanceCreateButton({ apiBaseUrl, onCreated }: { apiBaseUr
       if (!mounted.current || current.current.accessScope !== accessScope) return;
       cache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
       onCreated?.();
-      if (isUnauthorizedAdminError(failure)) {
-        if (current.current.token !== session.token) return;
-        session.logout(); router.replace('/admin/login');
-      } else setError(failure instanceof AdminApiError ? failure.message : '创建结果尚未确认，可重试当前提交查询原任务；请勿新建重复编排。');
+      if (!isUnauthorizedAdminError(failure)) {
+        setError(failure instanceof AdminApiError ? failure.message : '创建结果尚未确认，可重试当前提交查询原任务；请勿新建重复编排。');
+      }
     } finally {
       inFlight.current = false;
       if (mounted.current && current.current.accessScope === accessScope) setPending(false);

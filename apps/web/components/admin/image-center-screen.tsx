@@ -10,22 +10,12 @@ import { cloudRegionLabel } from '@/lib/cloud-region-label';
 import { startVisibilityPolling } from '@/lib/visibility-polling';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import {
-  fetchCloudAccountContexts,
-  fetchCustomImageCatalogScope,
-  fetchImageImportJobs,
-  fetchPlatformContainerImages,
-  fetchPlatformImageTags,
-  fetchPlatformImages,
-  fetchPublicImageCatalogScope,
+  fetchCloudAccountContexts, fetchCustomImageCatalogScope, fetchImageImportJobs,
+  fetchPlatformContainerImages, fetchPlatformImageTags, fetchPlatformImages, fetchPublicImageCatalogScope,
 } from '@/lib/admin-api';
 import type {
-  CloudAccountContext,
-  ImageCatalogScopePayload,
-  ImageImportJob,
-  PlatformContainerImage,
-  PlatformImageAsset,
-  PlatformImageAssetListPayload,
-  PlatformImageTag,
+  CloudAccountContext, ImageCatalogScopePayload, ImageImportJob, PlatformContainerImage,
+  PlatformImageAsset, PlatformImageAssetListPayload, PlatformImageTag,
 } from '@/lib/admin-types';
 import { useAdminRouter } from './shared/admin-route-link';
 import { ContentActivity } from './shared/content-activity';
@@ -46,28 +36,15 @@ import { useAdminSession } from './use-admin-session';
 import { cloudProviderLabel, useCloudWorkspace } from './cloud-workspace-provider';
 import { OpenStackContainerImagesView } from './openstack-container-images-view';
 import {
-  ASSET_COLUMNS,
-  CLOUD_IMAGE_COLUMNS,
-  PLATFORM_COLUMNS,
-  PUBLIC_IMAGE_COLUMNS,
-  buildCollectedImageIdSet,
-  canCreateInstanceFromAsset,
-  formatImportStatus,
-  getPlatformAssetCreator,
-  matchesPlatformAssetSearch,
-  matchesSnapshotSearch,
-  normalizeKeyword,
-  replacePlatformAsset,
-  shouldShowImageImportJob,
-  upsertPlatformAsset,
-  type ActiveTab,
-  type ImageCenterMineSnapshot,
-  type TabErrorMap,
-  type TabPageMap,
+  ASSET_COLUMNS, CLOUD_IMAGE_COLUMNS, PLATFORM_COLUMNS, PUBLIC_IMAGE_COLUMNS,
+  buildCollectedImageIdSet, canCreateInstanceFromAsset, getPlatformAssetCreator,
+  matchesPlatformAssetSearch, matchesSnapshotSearch, normalizeKeyword, replacePlatformAsset,
+  shouldShowImageImportJob, upsertPlatformAsset, type ActiveTab, type ImageCenterMineSnapshot,
+  type TabErrorMap, type TabPageMap,
 } from './image-center/image-center-helpers';
 import { ImageCenterDialogs } from './image-center/image-center-dialogs';
 import { ImageAssetRows, ImageContainerRows, ImageScopeRows } from './image-center/image-center-table-rows';
-import { ImageCenterToolbarActions, ImageCenterToolbarControls } from './image-center/image-center-toolbar';
+import { ImageCenterToolbarActions, ImageCenterToolbarControls, ImageImportJobBanner } from './image-center/image-center-toolbar';
 import { useImageUpload } from './image-center/use-image-upload';
 import { useImageCenterActions } from './image-center/use-image-center-actions';
 
@@ -106,10 +83,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   const canPublishImages = canReadImages && canUseRangePermission(session.profile, 'range.image.publish', permCtx);
   const canDeleteImages = canReadImages && canUseRangePermission(session.profile, 'range.image.delete', permCtx);
   const canManageCloud = session.isAdmin && canReadImages && canUseRangePermission(session.profile, 'platform.settings.manage', permCtx);
-  const canCreateInstances =
-    canReadImages &&
-    canUseRangePermission(session.profile, 'range.instance.create', permCtx) &&
-    canUseRangePermission(session.profile, 'range.instance.read', permCtx);
+  const canCreateInstances = canReadImages && canUseRangePermission(session.profile, 'range.instance.create', permCtx) && canUseRangePermission(session.profile, 'range.instance.read', permCtx);
   const canUploadImages = canWriteImages && canReadPrivateImages;
   const hasImageActions = !workspace?.isReadOnly && (canWriteImages || canPublishImages || canDeleteImages || canManageCloud || (canCreateInstances && (!workspace || workspace.capabilities.provisioning)));
   const metadataKey = `image-center:metadata:access:${permissionScope}`;
@@ -618,20 +592,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 ) : null}
               >
                 <div className="space-y-4">
-                  {activeTab === 'mine' && visibleImageImportJobs.length > 0 ? (
-                    <div className="image-import-job-list" aria-live="polite">
-                      {visibleImageImportJobs.slice(0, 3).map((job) => (
-                        <div key={job.id} className={`image-import-job image-import-job--${job.status}`}>
-                          <strong>{job.displayName}</strong>
-                          <span>{job.status === 'available' && job.errorMessage ? '临时文件清理重试中' : formatImportStatus(job.status)}</span>
-                          {job.errorMessage ? <AdminNotice tone="error">{job.errorMessage}</AdminNotice> : null}
-                          {canUploadImages && job.status === 'failed' && !job.imageId ? (
-                            <Button disabled={!canImportImages || pendingActionKeys.includes(`retry:image-import:${job.id}`)} onClick={() => void upload.handleRetryImageImport(job)} size="sm" type="button" variant="outline">重试导入</Button>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
+                  {activeTab === 'mine' ? <ImageImportJobBanner jobs={visibleImageImportJobs} canUploadImages={canUploadImages} canImportImages={canImportImages} pendingActionKeys={pendingActionKeys} onRetry={(job) => void upload.handleRetryImageImport(job)} /> : null}
                   <div>
                     <AdminDataTable rangeDirectory columns={activeColumns} contentVersion={tableContentVersions[activeTab]} isRefreshing={isRefreshing} label={activeTabTitle}>
                       {(columns, visible) => {

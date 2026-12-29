@@ -4,9 +4,40 @@ import type React from 'react';
 import { RefreshCw, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import type { CloudProvider, PlatformImageTag } from '@/lib/admin-types';
+import type { CloudProvider, ImageImportJob, PlatformImageTag } from '@/lib/admin-types';
+import { AdminNotice } from '../shared/admin-notice';
 import { AdminSelectField } from '../shared/admin-select-field';
-import type { ActiveTab } from './image-center-helpers';
+import { formatImportStatus, type ActiveTab } from './image-center-helpers';
+
+export function ImageImportJobBanner({
+  jobs,
+  canUploadImages,
+  canImportImages,
+  pendingActionKeys,
+  onRetry,
+}: {
+  jobs: ImageImportJob[];
+  canUploadImages: boolean;
+  canImportImages: boolean;
+  pendingActionKeys: string[];
+  onRetry: (job: ImageImportJob) => void;
+}) {
+  if (!jobs.length) return null;
+  return (
+    <div className="image-import-job-list" aria-live="polite">
+      {jobs.slice(0, 3).map((job) => (
+        <div key={job.id} className={`image-import-job image-import-job--${job.status}`}>
+          <strong>{job.displayName}</strong>
+          <span>{job.status === 'available' && job.errorMessage ? '临时文件清理重试中' : formatImportStatus(job.status)}</span>
+          {job.errorMessage ? <AdminNotice tone="error">{job.errorMessage}</AdminNotice> : null}
+          {canUploadImages && job.status === 'failed' && !job.imageId ? (
+            <Button disabled={!canImportImages || pendingActionKeys.includes(`retry:image-import:${job.id}`)} onClick={() => onRetry(job)} size="sm" type="button" variant="outline">重试导入</Button>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function ImageCenterToolbarControls({
   showOpenStackContainers,
