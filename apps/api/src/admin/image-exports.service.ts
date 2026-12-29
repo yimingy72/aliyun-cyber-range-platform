@@ -8,7 +8,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -18,7 +17,9 @@ import {
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { PrismaService } from '../database/prisma.service';
-import { ADMIN_REPOSITORY, type AdminRepository, type CloudImageSnapshotRecord, type PlatformImageAssetRecord } from './admin.repository';
+import { listPlatformImageAssetsQuery } from '../database/admin-transactions.service';
+import { getPlatformImageAssetByIdQuery } from '../database/admin-queries';
+import type { CloudImageSnapshotRecord, PlatformImageAssetRecord } from './admin-record.types';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import type { CreateImageExportDto } from './dto/image-export.dto';
@@ -120,9 +121,8 @@ export class ImageExportsService {
   private readonly activeTransfers = new Map<string, Promise<void>>();
 
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly cloudAccountContextsService: CloudAccountContextsService,
-    @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly systemConfigService?: SystemConfigService,
   ) {}
 
@@ -687,7 +687,7 @@ export class ImageExportsService {
     const workspaceId = this.currentWorkspaceId();
 
     if (input.platformImageAssetId) {
-      const asset = await this.adminRepository.getPlatformImageAssetById(input.platformImageAssetId);
+      const asset = await getPlatformImageAssetByIdQuery(this.prisma, input.platformImageAssetId);
       if (!asset) {
         throw new NotFoundException('Platform image asset not found');
       }
@@ -698,15 +698,18 @@ export class ImageExportsService {
         throw new ForbiddenException('无权导出该私有镜像。');
       }
       const snapshot = asset.sourceSnapshotId
-        ? await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId)
+        ? await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } }) as unknown as CloudImageSnapshotRecord | null
         : (
-            await this.adminRepository.listImageSnapshots({
-              provider: asset.provider,
-              accountUid: asset.accountUid,
-              regionId: asset.regionId,
-              scope: asset.sourceScope,
-              imageId: asset.imageId,
-            })
+            await this.prisma.cloudImageSnapshot.findMany({
+              where: {
+                provider: asset.provider,
+                accountUid: asset.accountUid,
+                regionId: asset.regionId,
+                scope: asset.sourceScope,
+                imageId: asset.imageId,
+              },
+              orderBy: { createdAt: 'desc' },
+            }) as unknown as CloudImageSnapshotRecord[]
           )[0] ?? null;
       if (!snapshot) {
         throw new NotFoundException('Image snapshot not found');
@@ -714,7 +717,7 @@ export class ImageExportsService {
       return { snapshot, asset };
     }
 
-    const snapshot = await this.adminRepository.getImageSnapshotById(input.snapshotId!);
+    const snapshot = await this.prisma.cloudImageSnapshot.findUnique({ where: { id: input.snapshotId! } }) as unknown as CloudImageSnapshotRecord | null;
     if (!snapshot) {
       throw new NotFoundException('Image snapshot not found');
     }
@@ -722,7 +725,7 @@ export class ImageExportsService {
       throw new NotFoundException('Image snapshot not found');
     }
 
-    const assets = await this.adminRepository.listPlatformImageAssets({
+    const assets = await listPlatformImageAssetsQuery(this.prisma, {
       provider: snapshot.provider,
       accountUid: snapshot.accountUid,
       regionId: snapshot.regionId,

@@ -1,5 +1,8 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type SingleInstanceNetworkProfileRecord, type OperationAuditPhase, type UpsertSingleInstanceNetworkProfileInput } from './admin.repository';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import type { ProvisionJobRecord, RangeInstanceRecord, SingleInstanceNetworkProfileRecord, OperationAuditPhase, UpsertSingleInstanceNetworkProfileInput } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { appendOperationAuditEventQuery, getSingleInstanceNetworkProfileQuery, upsertSingleInstanceNetworkProfileQuery } from '../database/admin-queries';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import { CidrPoolService } from '../provisioning/cidr-pool.service';
 import { SingleInstanceNetworkBootstrapService, singleNetworkWorkspaceKey } from '../provisioning/single-instance-network-bootstrap';
@@ -9,14 +12,18 @@ import { SingleInstanceBatchExecutionService } from './single-instance-batch-exe
 import { ResourcePatrolCloudClient } from './resource-patrol-cloud-client';
 @Injectable()
 export class SingleInstanceNetworkService {
+  private readonly adminTx: AdminTransactionsService;
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     private readonly bootstrap: SingleInstanceNetworkBootstrapService,
     private readonly cidrPoolService: CidrPoolService,
     @Optional() private readonly execution?: SingleInstanceBatchExecutionService,
     @Optional() private readonly patrol?: ResourcePatrolCloudClient,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async ensureDefaultProfile(account?: SystemCloudAccountContext,creatorUserId?:string, requireMatchingContext = false) {
     return this.cidrPoolService.serialize(async () => {
@@ -25,7 +32,7 @@ export class SingleInstanceNetworkService {
       if (!snapshot.accountUid || !snapshot.cloudAccountContextId)
         throw new ConflictException('Default network requires a verified cloud account');
       const identity = { createdByUserId:creatorUserId,provider: snapshot.provider, cloudAccountUid: snapshot.accountUid, cloudAccountContextId: snapshot.cloudAccountContextId, regionId: snapshot.defaultRegion, zoneId: snapshot.defaultZoneId };
-      const existing = await this.adminRepository.getSingleInstanceNetworkProfile(identity);
+      const existing = await getSingleInstanceNetworkProfileQuery(this.prisma, identity);
       if (existing) {
         if(existing.cleanupRunId && !existing.cleanupOwnerUserIds?.includes(creatorUserId??'')) throw new ConflictException('Default network is reserved for an explicitly registered validation run');
         if (existing.status === 'destroying' || !existing.vpcId || !existing.securityGroupId || existing.vswitchIds.length !== (snapshot.provider === 'openstack' ? 1 : 3)
@@ -34,12 +41,12 @@ export class SingleInstanceNetworkService {
           throw new ConflictException(`Default network cleanup is required for profile ${existing.id}`);
         return existing;
       }
-      const occupied = (await this.adminRepository.listRangeInstances()).map(value => value.allocatedCidr).filter((value): value is string => Boolean(value));
-      occupied.push(...(await this.adminRepository.listSingleInstanceNetworkProfiles()).map(profile => profile.vpcCidr));
+      const occupied = (await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } })).map(value => value.allocatedCidr).filter((value): value is string => Boolean(value));
+      occupied.push(...(await this.prisma.singleInstanceNetworkProfile.findMany()).map(profile => profile.vpcCidr));
       let pendingProfile: SingleInstanceNetworkProfileRecord | null = null;
       let cleanupVerified = false;
       const recordPending = async (recovery: UpsertSingleInstanceNetworkProfileInput) => {
-        pendingProfile = await this.adminRepository.upsertSingleInstanceNetworkProfile({ ...recovery, ...identity, status: 'destroying' });
+        pendingProfile = await upsertSingleInstanceNetworkProfileQuery(this.prisma, { ...recovery, ...identity, status: 'destroying' });
         return pendingProfile;
       };
       try {
@@ -56,7 +63,7 @@ export class SingleInstanceNetworkService {
             await this.auditNetwork(pending, creatorUserId, 'bootstrap_cleanup', 'dispatched');
           },
           onCleanupVerified: async () => {
-            pendingProfile ??= await this.adminRepository.getSingleInstanceNetworkProfile(identity);
+            pendingProfile ??= await getSingleInstanceNetworkProfileQuery(this.prisma, identity);
             if (pendingProfile) {
               if (pendingProfile.status !== 'destroying' || !pendingProfile.managedByPlatform ||
                   pendingProfile.cloudAccountContextId !== identity.cloudAccountContextId ||
@@ -65,13 +72,13 @@ export class SingleInstanceNetworkService {
               await this.verifyNetworkAbsent(pendingProfile, snapshot);
               await this.auditNetwork(pendingProfile, creatorUserId, 'bootstrap', 'failed', 'NETWORK_BOOTSTRAP_FAILED_CLEANED');
               await this.auditNetwork(pendingProfile, creatorUserId, 'bootstrap_cleanup', 'succeeded');
-              await this.adminRepository.deleteSingleInstanceNetworkProfile(pendingProfile.id);
+              await this.prisma.singleInstanceNetworkProfile.delete({ where: { id: pendingProfile.id } });
               pendingProfile = null;
             }
             cleanupVerified = true;
           },
         });
-        const ready = await this.adminRepository.upsertSingleInstanceNetworkProfile({ ...profile, ...identity, status: 'ready' });
+        const ready = await upsertSingleInstanceNetworkProfileQuery(this.prisma, { ...profile, ...identity, status: 'ready' });
         await this.auditNetwork(ready, creatorUserId, 'bootstrap', 'succeeded');
         return ready;
       }
@@ -96,7 +103,7 @@ export class SingleInstanceNetworkService {
   }
   list(currentUser: SessionUserProfile) {
     this.assertAdmin(currentUser);
-    return this.adminRepository.listSingleInstanceNetworkProfiles();
+    return this.prisma.singleInstanceNetworkProfile.findMany() as unknown as Promise<SingleInstanceNetworkProfileRecord[]>;
   }
   async prepareEnsure(currentUser: SessionUserProfile) {
     this.assertAdmin(currentUser);
@@ -117,13 +124,14 @@ export class SingleInstanceNetworkService {
     const start=new Date(createdAfter);
     if(typeof runId!=='string'||!runId.trim()||!Number.isFinite(start.getTime())||start>new Date()
       ||!Array.isArray(ownerUserIds)||!ownerUserIds.length||ownerUserIds.length>99||ownerUserIds.some(value=>typeof value!=='string'||!value.trim())) throw new ConflictException('Cleanup registration requires a run ID, start time, and exact temporary owner IDs');
-    return this.adminRepository.withSingleInstanceControlLock(async()=>{
+    return this.adminTx.withSingleInstanceControlLock(async()=>{
       const profile=await this.requireProfile(id);
       if(!profile.managedByPlatform||!profile.createdByUserId||profile.createdAt<start||!ownerUserIds.includes(profile.createdByUserId)) throw new ConflictException('Only this-run newly created profiles belonging to the declared owners can be registered');
       if(profile.cleanupRunId&&(profile.cleanupRunId!==runId||profile.cleanupRegisteredByUserId!==admin.id)) throw new ConflictException('Profile is already registered to a different cleanup run');
-      const foreign=(await this.adminRepository.listRangeInstances()).some(instance=>instance.singleInstanceConfig?.networkProfileId===id&&!ownerUserIds.includes(instance.ownerUserId??''));
+      const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
+      const foreign=instances.some(instance=>instance.singleInstanceConfig?.networkProfileId===id&&!ownerUserIds.includes(instance.ownerUserId??''));
       if(foreign) throw new ConflictException('Profile has references outside the declared validation owners');
-      await this.adminRepository.registerSingleInstanceNetworkCleanup(id,runId,admin.id,[...new Set(ownerUserIds)]);
+      await this.prisma.singleInstanceNetworkProfile.update({ where: { id }, data: { cleanupRunId: runId, cleanupRegisteredByUserId: admin.id, cleanupOwnerUserIds: [...new Set(ownerUserIds)] } });
       return {networkProfileId:id,cleanupRunId:runId,ownerUserIds};
     });
   }
@@ -135,7 +143,7 @@ export class SingleInstanceNetworkService {
   }
   async destroy(id: string, currentUser: SessionUserProfile, cleanupRunId?:string) {
     this.assertAdmin(currentUser);
-    return this.adminRepository.withSingleInstanceControlLock(async () => {
+    return this.adminTx.withSingleInstanceControlLock(async () => {
       let profile = await this.requireProfile(id);
       if(!cleanupRunId||profile.cleanupRunId!==cleanupRunId||profile.cleanupRegisteredByUserId!==currentUser.id) throw new ConflictException('Network cleanup requires its pre-registered run ID and registering administrator');
       if (!profile.managedByPlatform || !profile.cloudAccountContextId)
@@ -146,12 +154,12 @@ export class SingleInstanceNetworkService {
       const account = { ...sourceAccount, defaultZoneId: profile.zoneId };
       if (account.accountUid !== profile.cloudAccountUid || account.defaultRegion !== profile.regionId)
         throw new ConflictException('Network cloud source does not match its persisted identity');
-      const instances = await this.adminRepository.listRangeInstances();
-      const jobs = await this.adminRepository.listProvisionJobs();
+      const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
+      const jobs = await this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
       if (profile.status === 'destroying' && (!profile.vpcId || !profile.securityGroupId || !profile.vswitchIds.length)) {
         try {
           const recovered = await this.bootstrap.recoverDefaultProfile(profile, account);
-          profile = await this.adminRepository.upsertSingleInstanceNetworkProfile(recovered);
+          profile = await upsertSingleInstanceNetworkProfileQuery(this.prisma, recovered);
         } catch (recoveryError) {
           if (!this.patrol) throw recoveryError;
           const directReferences = instances.filter(instance => instance.singleInstanceConfig?.networkProfileId === id);
@@ -164,7 +172,7 @@ export class SingleInstanceNetworkService {
           if (jobs.some(job => directIds.has(job.rangeInstanceId) && ['pending', 'running'].includes(job.status)))
             throw new ConflictException('Default network still has resource jobs');
           await this.auditNetwork(profile, currentUser.id, 'destroy', 'requested');
-          await this.adminRepository.markSingleInstanceNetworkDestroying(id);
+          await this.prisma.singleInstanceNetworkProfile.update({ where: { id }, data: { status: 'destroying' } });
           let cleanupVerified = false;
           try {
             await this.bootstrap.destroyVerifiedUnknownEmptyProfile(profile, account, async () => {
@@ -172,7 +180,7 @@ export class SingleInstanceNetworkService {
               if (candidates.length) throw new ConflictException('Unknown default network apply still has tagged cloud resources; preserve the profile for recovery');
             }, async () => {
               await this.auditNetwork(profile, currentUser.id, 'destroy', 'succeeded');
-              await this.adminRepository.deleteSingleInstanceNetworkProfile(id);
+              await this.prisma.singleInstanceNetworkProfile.delete({ where: { id } });
               cleanupVerified = true;
             });
             if (!cleanupVerified) throw new ConflictException('Default network cleanup verification was not completed');
@@ -193,14 +201,14 @@ export class SingleInstanceNetworkService {
       if (!this.execution)
         throw new ConflictException('Network lifecycle executor unavailable');
       await this.auditNetwork(profile, currentUser.id, 'destroy', 'requested');
-      await this.adminRepository.markSingleInstanceNetworkDestroying(id);
+      await this.prisma.singleInstanceNetworkProfile.update({ where: { id }, data: { status: 'destroying' } });
       try {
         await this.execution.assertNetworkUnused(profile, account);
         let cleanupVerified = false;
         await this.bootstrap.destroyDefaultProfile(profile, account, async () => {
           await this.verifyNetworkAbsent(profile, account);
           await this.auditNetwork(profile, currentUser.id, 'destroy', 'succeeded');
-          await this.adminRepository.deleteSingleInstanceNetworkProfile(id);
+          await this.prisma.singleInstanceNetworkProfile.delete({ where: { id } });
           cleanupVerified = true;
         });
         if (!cleanupVerified) throw new ConflictException('Default network cleanup verification was not completed');
@@ -248,7 +256,7 @@ export class SingleInstanceNetworkService {
   private auditNetwork(profile: SingleInstanceNetworkProfileRecord, actorUserId: string | undefined,
     action: 'bootstrap' | 'bootstrap_cleanup' | 'destroy', phase: OperationAuditPhase, errorCode?: string) {
     const operationId = `single-network:${profile.id}:${action}`;
-    return this.adminRepository.appendOperationAuditEvent({
+    return appendOperationAuditEventQuery(this.prisma, {
       operationId, requestId: operationId, actorUserId: actorUserId ?? profile.createdByUserId ?? 'system',
       source: 'system', toolName: `single_instance_network_${action}`, phase,
       targetType: 'single_instance_network', targetId: profile.id, errorCode,
@@ -267,7 +275,7 @@ export class SingleInstanceNetworkService {
   }
 
   private async requireProfile(id: string) {
-    const profile = await this.adminRepository.getSingleInstanceNetworkProfileById(id);
+    const profile = await this.prisma.singleInstanceNetworkProfile.findUnique({ where: { id } }) as unknown as SingleInstanceNetworkProfileRecord | null;
     if (!profile) throw new NotFoundException('Single-instance network profile not found');
     return profile;
   }

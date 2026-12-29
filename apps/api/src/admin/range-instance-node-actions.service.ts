@@ -5,14 +5,16 @@ import {
   BadGatewayException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 
-import { ADMIN_REPOSITORY, AdminRepository, RangeInstanceRecord } from './admin.repository';
+import type { CloudImageSnapshotRecord, PackedImageArtifactRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { getPlatformImageAssetByIdQuery } from '../database/admin-queries';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { PackedImagesService } from './packed-images.service';
@@ -49,12 +51,16 @@ type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | '
 @Injectable()
 export class RangeInstanceNodeActionsService {
   private readonly logger = new Logger(RangeInstanceNodeActionsService.name);
+  private readonly adminTx: AdminTransactionsService;
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly systemConfigService: SystemConfigService,
     private readonly packedImages: PackedImagesService,
     @Optional() private readonly dnsVerification?: RangeDnsVerificationService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async run(
     rangeInstanceId: string,
@@ -65,7 +71,7 @@ export class RangeInstanceNodeActionsService {
     boundAccountContext?: SystemCloudAccountContext,
     packMode?: 'dry-run',
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -87,12 +93,12 @@ export class RangeInstanceNodeActionsService {
 
     if (instance.instanceMode === 'range') {
       if (instance.status !== 'running') throw new ConflictException('Only running ranges can control nodes');
-      const activeOperation = (await this.adminRepository.listProvisionJobs(instance.id)).some(job => ['pending', 'running'].includes(job.status));
+      const activeOperation = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).some(job => ['pending', 'running'].includes(job.status));
       if (activeOperation) throw new ConflictException('Range instance has an active operation');
     }
 
     if (instance.instanceMode === 'single' && instance.singleInstanceConfig?.executionBackend === 'opentofu' && action !== 'open-vnc') {
-      const job = instance.lastJobId ? await this.adminRepository.getProvisionJobById(instance.lastJobId) : null;
+      const job = instance.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) : null;
       if (job && ['create', 'retry'].includes(job.jobType) && ['pending', 'running'].includes(job.status)) {
         throw new ConflictException('实例仍在完成创建，请等待创建任务结束后操作。');
       }
@@ -157,7 +163,7 @@ export class RangeInstanceNodeActionsService {
     if (accountContext.provider === 'openstack' && artifact.imageId) {
       await this.packedImages.endSubmission(artifact.id, artifact.submissionToken).catch(() => undefined);
       const platformImageAsset = artifact.platformImageAssetId
-        ? await this.adminRepository.getPlatformImageAssetById(artifact.platformImageAssetId).catch(() => null)
+        ? await getPlatformImageAssetByIdQuery(this.prisma, artifact.platformImageAssetId).catch(() => null)
         : null;
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId: artifact.imageId }));
       return {
@@ -225,9 +231,9 @@ export class RangeInstanceNodeActionsService {
       packPhase = 'persist_image';
       await this.packedImages.updateClaimed(artifact.id, artifact.submissionToken, { imageId, status: 'creating' });
       packPhase = 'persist_asset';
-      const { platformImageAsset, snapshot } = await this.adminRepository.withPackedImageArtifactClaim(artifact.id, artifact.submissionToken, async claimed => {
+      const { platformImageAsset, snapshot } = await this.adminTx.withPackedImageArtifactClaim(artifact.id, artifact.submissionToken, async (claimed, claimedTx) => {
         const syncedAt = new Date();
-        await claimed.upsertImageSnapshots({
+        await claimedTx.upsertImageSnapshots({
           provider: accountContext.provider,
           accountUid: accountContext.accountUid,
           regionId: accountContext.defaultRegion,
@@ -241,25 +247,30 @@ export class RangeInstanceNodeActionsService {
               lastSyncedAt: syncedAt,
             },
           ],
-      });
+        });
 
-      const snapshot = (await claimed.listImageSnapshots({
-        provider: accountContext.provider,
-        accountUid: accountContext.accountUid,
-        regionId: accountContext.defaultRegion,
-        scope: 'custom',
-        imageId,
-      }))[0];
+        const snapshot = (await claimed.cloudImageSnapshot.findMany({
+          where: {
+            provider: accountContext.provider,
+            accountUid: accountContext.accountUid,
+            regionId: accountContext.defaultRegion,
+            scope: 'custom',
+            imageId,
+          },
+          orderBy: { createdAt: 'desc' },
+        }) as unknown as CloudImageSnapshotRecord[])[0];
 
-      if (!snapshot) {
-        throw new Error('Image snapshot was not persisted after CreateImage');
-      }
+        if (!snapshot) {
+          throw new Error('Image snapshot was not persisted after CreateImage');
+        }
 
-      const { platformImageAsset } = await this.packedImages.persistAsset((await claimed.getPackedImageArtifact(artifact.id))!, snapshot.id, claimed, false);
-      await claimed.updatePackedImageArtifact(artifact.id, { imageId, sourceSnapshotId: snapshot.id, platformImageAssetId: platformImageAsset.id, status: 'creating' });
-      await this.packedImages.upsertLedger((await claimed.getPackedImageArtifact(artifact.id))!, imageId, 'image', undefined, claimed);
+        const loadedArtifact = await claimed.packedImageArtifact.findUnique({ where: { id: artifact.id } }) as unknown as PackedImageArtifactRecord;
+        const { platformImageAsset } = await this.packedImages.persistAsset(loadedArtifact, snapshot.id, claimed, false);
+        await claimed.packedImageArtifact.update({ where: { id: artifact.id }, data: { imageId, sourceSnapshotId: snapshot.id, platformImageAssetId: platformImageAsset.id, status: 'creating' } });
+        const refreshedArtifact = await claimed.packedImageArtifact.findUnique({ where: { id: artifact.id } }) as unknown as PackedImageArtifactRecord;
+        await this.packedImages.upsertLedger(refreshedArtifact, imageId, 'image', undefined, claimed);
 
-      return { platformImageAsset, snapshot };
+        return { platformImageAsset, snapshot };
       });
 
       this.logger.log(JSON.stringify({ event: 'packed_image_submitted', packedImageArtifactId: artifact.id, rangeInstanceId, nodeId, imageId }));
@@ -318,8 +329,10 @@ export class RangeInstanceNodeActionsService {
     const account = await this.systemConfigService.getExecutionAccountContext({ cloudAccountContextId: source.cloudAccountContextId });
     if (!account.accountUidResolved || account.provider !== instance.cloudProvider || source.cloudAccountUid !== account.accountUid
       || source.regionId !== account.defaultRegion || source.cloudAccountContextId !== account.cloudAccountContextId) return { facts };
-    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
-    const inventories = await readPatrolInventories(this.adminRepository, [instance], jobs,
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
+    const inventories = await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, [instance], jobs,
       { provider: account.provider, accountUid: source.cloudAccountUid, cloudWorkspaceId: workspaceId });
     const inventory = inventories.find(item => item.context.cloudAccountContextId === source.cloudAccountContextId
       && item.context.regionId === source.regionId && item.context.zoneId === source.zoneId);
@@ -563,7 +576,7 @@ export class RangeInstanceNodeActionsService {
       throw new ConflictException('实例缺少已核验的原云账号或单机资源。');
     }
     const hostId = this.resolveHostInstanceId(instance, config.hostKey);
-    const proven = await readProvenSingleInstanceIds(this.adminRepository, instance, { independentOnly: true });
+    const proven = await readProvenSingleInstanceIds(this.prisma, instance, { independentOnly: true });
     if (!proven.has(hostId)) throw new ConflictException('原开通回执或资源账本无法确认这台主机。');
     const account = await this.systemConfigService.getAccountContextById(config.cloudAccountContextId);
     if (account.provider !== instance.cloudProvider || !account.accountUidResolved || account.cloudAccountContextId !== config.cloudAccountContextId
@@ -605,12 +618,12 @@ export class RangeInstanceNodeActionsService {
 
   async openVerifiedClassVnc(target: { instanceId: string; workspaceId: string; ownerUserId: string; version: string;
     mode: 'single' | 'range'; nodeId: string; hostId: string }) {
-    const instance = await this.adminRepository.getRangeInstanceById(target.instanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: target.instanceId } }) as unknown as RangeInstanceRecord | null;
     if (!instance?.teachingAttemptId || !instance.teachingPaperItemId || instance.cloudWorkspaceId !== target.workspaceId || instance.ownerUserId !== target.ownerUserId
       || instance.instanceMode !== target.mode || instance.status !== 'running' || instance.updatedAt.toISOString() !== target.version
       || this.resolveHostInstanceId(instance, target.nodeId) !== target.hostId) throw new ConflictException('靶机状态已变化，请核对当前实例。');
     assertPowerAllowsMutation(instance);
-    const jobs = await this.adminRepository.listProvisionJobs(instance.id);
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } });
     if (jobs.some(job => job.status === 'pending' || job.status === 'running')) throw new ConflictException('靶机仍在执行作业，请等待作业结束。');
     let account: SystemCloudAccountContext;
     if (instance.instanceMode === 'single') {
@@ -634,7 +647,7 @@ export class RangeInstanceNodeActionsService {
     ownerUserId: string;
     version: string;
   }) {
-    const instance = await this.adminRepository.getRangeInstanceById(input.instanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: input.instanceId } }) as unknown as RangeInstanceRecord | null;
     if (!instance || instance.cloudWorkspaceId !== input.workspaceId || instance.ownerUserId !== input.ownerUserId
       || instance.instanceMode !== 'single' || instance.status !== 'running' || instance.updatedAt.toISOString() !== input.version) {
       throw new ConflictException('实例状态已变化，请核对当前状态。');
@@ -667,7 +680,7 @@ export class RangeInstanceNodeActionsService {
     payload: Record<string, string>,
     currentUser?: AuthenticatedUser,
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(rangeInstanceId);
+    const instance = await this.prisma.rangeInstance.findUnique({ where: { id: rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
 
     if (!instance) {
       throw new NotFoundException('Single instance not found');
@@ -751,9 +764,9 @@ export class RangeInstanceNodeActionsService {
       ?? (typeof runtimeNode?.platformImageAssetId === 'string' ? runtimeNode.platformImageAssetId : undefined);
 
     if (platformImageAssetId) {
-      const asset = await this.adminRepository.getPlatformImageAssetById(platformImageAssetId);
+      const asset = await getPlatformImageAssetByIdQuery(this.prisma, platformImageAssetId);
       const snapshot = asset?.sourceSnapshotId
-        ? await this.adminRepository.getImageSnapshotById(asset.sourceSnapshotId)
+        ? await this.prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } })
         : null;
       const snapshotOsHint = `${snapshot?.osType ?? ''} ${snapshot?.platform ?? ''}`.trim();
 

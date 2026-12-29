@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { BillingLedgerResourceRecord, PackedImageArtifactRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, PackedImageArtifactRecord } from './admin-record.types';
 import type { PlatformBillingProof } from './billing-platform-scope';
 import { billRegionConflict, billRegionId } from './billing-platform-scope';
 import { buildAliyunSignedRpcQuery, formatAliyunTimestamp as isoSecond } from './aliyun-rpc-client';

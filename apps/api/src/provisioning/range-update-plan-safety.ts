@@ -1,7 +1,7 @@
 import type { WorkspaceState } from './opentofu-state-evidence';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';
 import type { RangeChangeApproval } from '../admin/range-draft-change-policy';
-import type { RangeResourceSummary } from '../admin/admin.repository';
+import type { RangeResourceSummary } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 export type { RangeChangeApproval } from '../admin/range-draft-change-policy';
 

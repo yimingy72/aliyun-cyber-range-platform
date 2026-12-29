@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 
-import type { CloudImageScope, UpsertImageSnapshotInput } from './admin.repository';
+import type { CloudImageScope, UpsertImageSnapshotInput } from './admin-record.types';
 import { OpenStackClient, OpenStackRequestError } from './openstack-client';
 import type { OpenStackImage, OpenStackProviderConfig } from './openstack-types';
 

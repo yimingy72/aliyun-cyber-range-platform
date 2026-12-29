@@ -25,7 +25,6 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { ADMIN_REPOSITORY } from './admin/admin.repository';
 import { AdminAuthGuard } from './admin/admin-auth.guard';
 import { AcrCatalogController } from './admin/acr-catalog.controller';
 import { AcrCatalogService } from './admin/acr-catalog.service';
@@ -153,7 +152,7 @@ import { SingleInstanceBatchExecutionService } from './admin/single-instance-bat
 import { SingleInstancesController } from './admin/single-instances.controller';
 import { SingleInstancesService } from './admin/single-instances.service';
 import { AppController } from './app.controller';
-import { PrismaAdminRepository } from './database/prisma-admin.repository';
+import { AdminTransactionsService } from './database/admin-transactions.service';
 import { PrismaService } from './database/prisma.service';
 import { OperationControlService } from './operations/operation-control.service';
 import { CidrPoolService } from './provisioning/cidr-pool.service';
@@ -433,16 +432,18 @@ function resolveProjectRootDir() {
     {
       provide: SingleInstanceOpenTofuExecutionService,
       useFactory: (
-        repository: PrismaAdminRepository,
+        prisma: PrismaService,
+        adminTx: AdminTransactionsService,
         config: SystemConfigService,
         native: SingleInstanceBatchExecutionService,
         portMappings: PlatformPortMappingService,
       ) =>
-        new SingleInstanceOpenTofuExecutionService(repository, config, native, {
+        new SingleInstanceOpenTofuExecutionService(prisma, config, native, {
           projectRootDir: resolveProjectRootDir(),
           portMappings,
+          adminTx,
         }),
-      inject: [ADMIN_REPOSITORY, SystemConfigService, SingleInstanceBatchExecutionService, PlatformPortMappingService],
+      inject: [PrismaService, AdminTransactionsService, SystemConfigService, SingleInstanceBatchExecutionService, PlatformPortMappingService],
     },
     SingleInstancesService,
     LearnerEnvironmentService,
@@ -459,12 +460,8 @@ function resolveProjectRootDir() {
     TeachingEnvironmentClosureService,
     OperationControlService,
     PrismaService,
-    PrismaAdminRepository,
+    AdminTransactionsService,
     DryRunRangeProvisioner,
-    {
-      provide: ADMIN_REPOSITORY,
-      useExisting: PrismaAdminRepository,
-    },
     {
       provide: RANGE_PROVISIONER,
       useFactory: (

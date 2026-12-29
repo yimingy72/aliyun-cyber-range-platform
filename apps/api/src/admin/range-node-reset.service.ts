@@ -1,6 +1,9 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
+import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { getIdempotentOperationQuery } from '../database/admin-queries';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { requireCurrentCloudWorkspaceId, runInCloudWorkspace } from '../auth/cloud-workspace-scope';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
@@ -28,12 +31,16 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 @Injectable()
 export class RangeNodeResetService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository:AdminRepository,
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService,
     private readonly config:SystemConfigService,private readonly cloud:RangeNodeResetCloudClient,
-    private readonly dns:RangeDnsVerificationService, @Optional() private readonly maintenance?: TeachingMaintenanceAccess) {}
+    private readonly dns:RangeDnsVerificationService, @Optional() private readonly maintenance?: TeachingMaintenanceAccess,
+    @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async assertAccess(rangeId:string,nodeId:string,user:Actor) {
-    const instance=await this.repository.getRangeInstanceById(rangeId);
+    const instance=await this.prisma.rangeInstance.findUnique({ where: { id: rangeId } }) as unknown as RangeInstanceRecord | null;
     if(!instance) throw new NotFoundException('编排实例不存在。');
     if(!canAccessAllInstanceOwners(user)&&(instance.ownerUserId!==user.id||isTeachingRange(instance))) throw new ForbiddenException('无权重置该实例。');
     const teaching = isTeachingRange(instance) ? (await this.teachingScope(user.id, requireCurrentCloudWorkspaceId(), rangeId, nodeId)).scope : undefined;
@@ -58,7 +65,7 @@ export class RangeNodeResetService {
     const { scope, source } = await this.teachingScope(actorId, workspaceId, rangeId, nodeId);
     return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider, accountUid: source.cloudAccountUid,
       cloudAccountContextId: source.cloudAccountContextId, actorUserId: actorId }, async () => {
-      const instance = await this.repository.getRangeInstanceById(rangeId);
+      const instance = await this.prisma.rangeInstance.findUnique({ where: { id: rangeId } }) as unknown as RangeInstanceRecord | null;
       if (!instance || instance.ownerUserId !== scope.learnerId || instance.teachingAttemptId !== scope.attemptId || instance.teachingPaperItemId !== scope.paperItemId)
         throw new ConflictException('原实例归属已变化。');
       this.resettable(instance, nodeId);
@@ -83,7 +90,7 @@ export class RangeNodeResetService {
     const intake = teaching ? { actorUserId: actorId, cloudWorkspaceId: teaching.workspaceId, toolName: 'teaching_node_reset',
       idempotencyKey: input.planDigest, argumentsHash: hash([instance.id, nodeId, input.confirmedNodeName, teaching.attemptId]), operationId: randomUUID() } : undefined;
     if (intake) {
-      const previous = await this.repository.getIdempotentOperation(actorId, intake.toolName, intake.idempotencyKey);
+      const previous = await getIdempotentOperationQuery(this.prisma, actorId, intake.toolName, intake.idempotencyKey);
       if (previous) {
         if (previous.argumentsHash !== intake.argumentsHash || typeof previous.result?.id !== 'string') throw new ConflictException('请核对原重置请求。');
         return { status: 'accepted' as const, action: 'reset' as const, jobId: previous.result.id, nodeId };
@@ -93,7 +100,7 @@ export class RangeNodeResetService {
     if(input.planDigest!==preview.planDigest||input.confirmedNodeName!==preview.nodeName)
       throw new ConflictException('节点、磁盘或电源状态已变化，或确认名称不符，请重新核验。');
     const {rangeInstanceId,planDigest,destructive,...target}=preview;
-    const job=await this.repository.queueRangeInstanceJob({rangeInstanceId:instance.id,jobType:'reset',triggeredBy:actorId,
+    const job=await this.adminTx.queueRangeInstanceJob({rangeInstanceId:instance.id,jobType:'reset',triggeredBy:actorId,
       ...(teaching ? { verifyTeaching: this.maintenance!.guard(actorId, instance.id, 'teaching.instance.node_reset', teaching, nodeId) } : {}),
       intakeOperation: intake, expectedStatus:'running',expectedOwnerUserId:instance.ownerUserId,expectedUpdatedAt:instance.updatedAt,nextStatus:'running',
       topologySnapshot:{draftRevision:0,topologyGraph:{},topologySpec:{},scenarioTemplateSpec:{},compiledProvisionSpec:{},compiledSpec:{},
@@ -117,7 +124,7 @@ export class RangeNodeResetService {
   async execute(job:ProvisionJobRecord,assertClaim:()=>Promise<void>) {
     const target=job.topologySnapshot?.nodeReset;
     if(job.jobType!=='reset'||job.topologySnapshot?.operation!=='reset'||!target||target.version!==1) throw new Error('RESET_SNAPSHOT_MISSING');
-    const steps=await this.repository.listProvisionJobStepLogs(job.id);
+    const steps=await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
     const intended=steps.some(step=>step.stepName==='node_reset_reinit_intent');
     const received=steps.some(step=>step.stepName==='node_reset_reinit_receipt'&&step.status==='succeeded');
     if(intended&&!received) throw new ConflictException('上次磁盘重置结果未知，禁止自动重发；请核验原任务后处理。');
@@ -152,7 +159,7 @@ export class RangeNodeResetService {
         // A lost commit response is also an unknown intent. Never resume the host or resubmit based on it.
         reinitIntent=true;
         const guard = target.teaching ? this.maintenance!.guard(job.triggeredBy, instance.id, 'teaching.instance.node_reset', target.teaching, target.nodeId) : undefined;
-        if (!await this.repository.claimNodeResetIntent(job, target, guard)) throw new ConflictException('重置请求已记录或作业领取权已变化。');
+        if (!await this.adminTx.claimNodeResetIntent(job, target, guard)) throw new ConflictException('重置请求已记录或作业领取权已变化。');
         let receipt:{requestId:string};
         try { receipt=await this.cloud.reinitialize(account,target.systemDiskId,this.password(instance,target.nodeId)); }
         catch(error) {
@@ -257,7 +264,7 @@ export class RangeNodeResetService {
         const guard = target.teaching
           ? this.maintenance!.guard(job.triggeredBy, instance.id, 'teaching.instance.node_reset', target.teaching, target.nodeId)
           : undefined;
-        if (!(await this.repository.claimNodeResetIntent(job, target, guard))) {
+        if (!(await this.adminTx.claimNodeResetIntent(job, target, guard))) {
           throw new ConflictException('重置请求已记录或作业领取权已变化。');
         }
         const hostNode = this.node(instance, target.nodeId);
@@ -350,10 +357,10 @@ export class RangeNodeResetService {
     if(instance.status!=='running') throw new ConflictException('仅已创建且无活动任务的编排实例可重置节点。');
     this.assertLifetime(instance);
     if (teaching && Date.parse(teaching.deadline) <= Date.now() + 10 * 60_000) throw new ConflictException('本轮剩余时间不足十分钟，无法重置系统盘。');
-    const jobs=await this.repository.listProvisionJobs(instance.id);
+    const jobs=await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
     if(jobs.some(job=>job.rangeInstanceId===instance.id&&['pending','running'].includes(job.status))) throw new ConflictException('实例存在活动任务，请等待完成。');
     for(const job of jobs.filter(job=>job.rangeInstanceId===instance.id&&job.jobType==='reset'&&job.topologySnapshot?.nodeReset?.nodeId===nodeId)) {
-      const steps=await this.repository.listProvisionJobStepLogs(job.id);
+      const steps=await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
       if(steps.some(step=>step.stepName==='node_reset_reinit_intent')&&!steps.some(step=>
         step.stepName==='node_reset_reinit_receipt'&&step.status==='succeeded'||step.stepName==='node_reset_reinit_rejected'&&step.status==='failed'))
         throw new ConflictException('该节点上次重置结果未知，不能再次重置；请核验原任务。');
@@ -366,7 +373,9 @@ export class RangeNodeResetService {
     const imageId=summary.resolvedImageIds?.[nodeId]??host.imageId??host.imageStrategy?.imageId;
     if(!context?.cloudAccountContextId||!context.cloudAccountUid||!context.regionId||!instanceId||!systemDiskId||typeof imageId!=='string')
       throw new ConflictException('缺少已部署主机、镜像或系统盘的准确来源，不能重置。');
-    const source=(await readPatrolInventories(this.repository,[instance],jobs,{provider:instance.cloudProvider,accountUid:context.cloudAccountUid,cloudWorkspaceId:requireCurrentCloudWorkspaceId()}))
+    const source=(await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    },[instance],jobs,{provider:instance.cloudProvider,accountUid:context.cloudAccountUid,cloudWorkspaceId:requireCurrentCloudWorkspaceId()}))
       .find(row=>row.context.cloudAccountContextId===context.cloudAccountContextId&&row.context.regionId===context.regionId);
     if(isOpenStack) {
       if(!source?.proven.has(`ecs:${instanceId}`)) throw new ConflictException('OpenStack 主机缺少同来源创建证明，不能重置。');
@@ -453,7 +462,7 @@ export class RangeNodeResetService {
   }
   private async current(job:ProvisionJobRecord,target:RangeNodeResetTarget,assertClaim:()=>Promise<void>) {
     await assertClaim();
-    const instance=await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const instance=await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     const expectedProvider = target.provider ?? 'alibaba_cloud';
     const expectedSystemDiskMatches = expectedProvider === 'openstack'
       ? (instance?.resourceSummary?.systemDiskIds?.[target.nodeId] ?? target.instanceId) === target.systemDiskId
@@ -543,11 +552,11 @@ export class RangeNodeResetService {
   }
   private async step(job:ProvisionJobRecord,stepName:string,status:'started'|'succeeded'|'failed',message:string) {
     if(status!=='started') {
-      const prior=(await this.repository.listProvisionJobStepLogs(job.id)).find(step=>step.stepName===stepName&&step.status==='running');
-      if(prior) return this.repository.updateProvisionJobStepLog(prior.id,{status,message,finishedAt:new Date()});
+      const prior=(await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } })).find(step=>step.stepName===stepName&&step.status==='running');
+      if(prior) return this.prisma.provisionJobStepLog.update({ where: { id: prior.id }, data: {status,message,finishedAt:new Date()} });
     }
-    return this.repository.createProvisionJobStepLog({jobId:job.id,stepName,status:status==='started'?'running':status,
-      message,startedAt:new Date(),...(status==='started'?{}:{finishedAt:new Date()})});
+    return this.prisma.provisionJobStepLog.create({ data: {jobId:job.id,stepName,status:status==='started'?'running':status,
+      message,startedAt:new Date(),...(status==='started'?{}:{finishedAt:new Date()})} });
   }
   private failure(error:unknown,mayHaveReset:boolean) {
     const providerLabel = error instanceof NodeResetCloudError && ['RebuildServer', 'GetServer', 'StopServer', 'StartServer', 'ListPorts'].includes(error.action)

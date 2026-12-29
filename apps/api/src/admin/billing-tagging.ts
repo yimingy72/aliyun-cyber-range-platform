@@ -1,4 +1,4 @@
-import type { BillingLedgerResourceRecord, BillingScope } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingScope } from './admin-record.types';
 import { billingDayText } from './billing-window';
 
 type BuildBillingTagsInput = {

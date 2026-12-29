@@ -6,7 +6,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  Inject,
   Injectable,
   NotFoundException,
   Optional,
@@ -17,7 +16,15 @@ import { getCurrentCloudWorkspaceScope, runInSystemCloudWorkspaceScope } from '.
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { SystemConfigService } from './system-config.service';
 
-import { ADMIN_REPOSITORY, type AdminRepository, type CloudImageSnapshotRecord } from './admin.repository';
+import {
+  collectPlatformImageAssetQuery,
+  createBillingLedgerResourceQuery,
+  findBillingLedgerResourceQuery,
+  getPlatformImageAssetByIdQuery,
+  updateBillingLedgerResourceQuery,
+} from '../database/admin-queries';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import type { CloudImageSnapshotRecord } from './admin-record.types';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import { CreateImageImportDto } from './dto/image-import.dto';
@@ -133,12 +140,16 @@ export type ImageImportJobView = Omit<ImageImportJobRow, 'sourceObjectProof' | '
 
 @Injectable()
 export class ImageImportsService {
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
     private readonly prisma: PrismaService,
     private readonly cloudAccountContextsService: CloudAccountContextsService,
     @Optional() private readonly systemConfigService?: SystemConfigService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async createUpload(input: CreateImageImportDto, currentUser: SessionUserProfile) {
     const sourceSizeBytes = Math.trunc(input.sourceSizeBytes);
@@ -909,7 +920,7 @@ export class ImageImportsService {
       if (!isAvailable && !failed && this.hasExceededImportDuration(job)) return this.toView(await this.failTimedOutImport(job));
       const importJob = await this.ensureImportArtifacts(context, job);
       const syncedAt = new Date();
-      await this.adminRepository.upsertImageSnapshots({
+      await this.adminTx.upsertImageSnapshots({
         provider: context.provider,
         accountUid: context.accountUid,
         regionId: context.regionId,
@@ -938,7 +949,7 @@ export class ImageImportsService {
           throw new Error('镜像导入完成，但平台镜像资产尚未创建。');
         }
 
-        await this.adminRepository.setPlatformImageAssetEnabled(importJob.platformImageAssetId, true);
+        await this.prisma.platformImageAsset.update({ where: { id: importJob.platformImageAssetId }, data: { enabled: true } });
       }
 
       return this.toView(
@@ -1051,8 +1062,8 @@ export class ImageImportsService {
     }
 
     const [sourceSnapshot, linkedPlatformImageAsset] = await Promise.all([
-      job.sourceSnapshotId ? this.adminRepository.getImageSnapshotById(job.sourceSnapshotId) : null,
-      job.platformImageAssetId ? this.adminRepository.getPlatformImageAssetById(job.platformImageAssetId) : null,
+      job.sourceSnapshotId ? this.prisma.cloudImageSnapshot.findUnique({ where: { id: job.sourceSnapshotId } }) as Promise<CloudImageSnapshotRecord | null> : null,
+      job.platformImageAssetId ? getPlatformImageAssetByIdQuery(this.prisma, job.platformImageAssetId) : null,
     ]);
 
     if (
@@ -1067,7 +1078,7 @@ export class ImageImportsService {
     }
 
     const syncedAt = new Date();
-    await this.adminRepository.upsertImageSnapshots({
+    await this.adminTx.upsertImageSnapshots({
       provider: context.provider,
       accountUid: context.accountUid,
       regionId: context.regionId,
@@ -1086,7 +1097,7 @@ export class ImageImportsService {
       ],
     });
     const snapshot = await this.resolveSnapshot(context, job.imageId);
-    const platformImageAsset = await this.adminRepository.collectPlatformImageAsset({
+    const platformImageAsset = await collectPlatformImageAssetQuery(this.prisma, {
       snapshotId: snapshot.id,
       displayName: job.displayName,
       defaultHostName: job.defaultHostName,
@@ -1096,7 +1107,7 @@ export class ImageImportsService {
       creatorUserId: job.creatorUserId ?? null,
       visibility: 'private',
     });
-    await this.adminRepository.setPlatformImageAssetEnabled(platformImageAsset.id, false);
+    await this.prisma.platformImageAsset.update({ where: { id: platformImageAsset.id }, data: { enabled: false } });
     job = await this.updateJob(job, { sourceSnapshotId: snapshot.id, platformImageAssetId: platformImageAsset.id, errorMessage: null });
     const snapshotIds = await this.tagImportedImageAndSnapshots(context, job, platformImageAsset.id);
     return { ...job, backingSnapshotIds: snapshotIds };
@@ -1118,7 +1129,7 @@ export class ImageImportsService {
       platformImageImportJobId: input.imageImportJobId,
       billingStartAt: input.billingStartAt,
     });
-    const legacySnapshotLedger = await this.adminRepository.findBillingLedgerResource({
+    const legacySnapshotLedger = await findBillingLedgerResourceQuery(this.prisma, {
       cloudProvider: input.cloudProvider,
       regionId: input.regionId,
       cloudResourceId: input.imageId,
@@ -1126,7 +1137,7 @@ export class ImageImportsService {
     });
 
     if (legacySnapshotLedger?.cloudAccountUid === input.accountUid && !input.snapshotIds.includes(input.imageId)) {
-      await this.adminRepository.updateBillingLedgerResource(legacySnapshotLedger.id, {
+      await updateBillingLedgerResourceQuery(this.prisma, legacySnapshotLedger.id, {
         releasedAt: input.billingStartAt,
       });
     }
@@ -1137,7 +1148,7 @@ export class ImageImportsService {
     ];
 
     for (const resource of resources) {
-      const existing = await this.adminRepository.findBillingLedgerResource({
+      const existing = await findBillingLedgerResourceQuery(this.prisma, {
         cloudProvider: input.cloudProvider,
         regionId: input.regionId,
         cloudResourceId: resource.cloudResourceId,
@@ -1146,7 +1157,7 @@ export class ImageImportsService {
 
       if (existing && (existing.cloudAccountUid !== input.accountUid || (existing.tagsSnapshot.PlatformImageImportJobId && existing.tagsSnapshot.PlatformImageImportJobId !== input.imageImportJobId))) throw new ConflictException('镜像台账云账号或导入来源不一致，拒绝覆盖。');
       if (existing) {
-        await this.adminRepository.updateBillingLedgerResource(existing.id, {
+        await updateBillingLedgerResourceQuery(this.prisma, existing.id, {
           billingScope: 'platform',
           ownerUserId: null,
           platformImageAssetId: input.platformImageAssetId || null,
@@ -1156,7 +1167,7 @@ export class ImageImportsService {
         continue;
       }
 
-      await this.adminRepository.createBillingLedgerResource({
+      await createBillingLedgerResourceQuery(this.prisma, {
         cloudProvider: input.cloudProvider,
         cloudAccountUid: input.accountUid,
         regionId: input.regionId,
@@ -1172,13 +1183,16 @@ export class ImageImportsService {
   }
 
   private async resolveSnapshot(context: ImportContext, imageId: string): Promise<CloudImageSnapshotRecord> {
-    const [snapshot] = await this.adminRepository.listImageSnapshots({
-      provider: context.provider,
-      accountUid: context.accountUid,
-      regionId: context.regionId,
-      scope: 'custom',
-      imageId,
-    });
+    const [snapshot] = await this.prisma.cloudImageSnapshot.findMany({
+      where: {
+        provider: context.provider,
+        accountUid: context.accountUid,
+        regionId: context.regionId,
+        scope: 'custom',
+        imageId,
+      },
+      orderBy: { createdAt: 'desc' },
+    }) as CloudImageSnapshotRecord[];
 
     if (!snapshot) {
       throw new Error('镜像快照记录创建失败。');
@@ -1495,13 +1509,13 @@ export class ImageImportsService {
         job = await this.updateJob(job, { backingSnapshotIds: ids });
         // Recover billing/ownership before deleting the only cloud-side mapping to snapshots.
         await this.tagImportedImageAndSnapshots(context, job, job.platformImageAssetId ?? '');
-        const reservation = await this.adminRepository.guardCloudImageRemoval({ cloudWorkspaceId: job.cloudWorkspaceId, provider: context.provider,
+        const reservation = await this.adminTx.guardCloudImageRemoval({ cloudWorkspaceId: job.cloudWorkspaceId, provider: context.provider,
           accountUid: context.accountUid, regionId: context.regionId, imageId: job.imageId! }, true);
         if (!reservation) throw new ConflictException('云镜像删除尚未确认。');
         try {
           await this.performAliyunEcsRequest({ ...context, action: 'DeleteImage', parameters: { ImageId: job.imageId!, Force: 'false' } });
         } catch (error) {
-          if (isImageDeletionRejection(error)) await this.adminRepository.restoreRejectedCloudImageRemoval(reservation);
+          if (isImageDeletionRejection(error)) await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
           throw error;
         }
       }
@@ -1510,7 +1524,7 @@ export class ImageImportsService {
       job = await this.updateJob(job, { cloudImageDeletedAt: new Date() });
     }
     await this.releaseImportLedger(context, job, job.imageId!, 'image');
-    await this.adminRepository.upsertImageSnapshots({ provider: context.provider, accountUid: context.accountUid, regionId: context.regionId, scope: 'custom', snapshots: [{ imageId: job.imageId!, sourceImageName: job.displayName, status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() }] });
+    await this.adminTx.upsertImageSnapshots({ provider: context.provider, accountUid: context.accountUid, regionId: context.regionId, scope: 'custom', snapshots: [{ imageId: job.imageId!, sourceImageName: job.displayName, status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() }] });
     for (const sid of job.backingSnapshotIds) {
       if (!job.deletedSnapshotIds.includes(sid)) {
         const snapshot = await this.describeSnapshot(context, sid);
@@ -1527,8 +1541,8 @@ export class ImageImportsService {
       }
       await this.releaseImportLedger(context, job, sid, 'snapshot');
     }
-    if (job.sourceSnapshotId) await this.adminRepository.deletePlatformImageAssetsBySnapshotId(job.sourceSnapshotId);
-    else if (job.platformImageAssetId) await this.adminRepository.deletePlatformImageAsset(job.platformImageAssetId);
+    if (job.sourceSnapshotId) await this.prisma.platformImageAsset.deleteMany({ where: { sourceSnapshotId: job.sourceSnapshotId } });
+    else if (job.platformImageAssetId) await this.prisma.platformImageAsset.delete({ where: { id: job.platformImageAssetId } });
     return this.updateJob(job, { snapshotCleanupCompletedAt: new Date(), errorMessage: this.withoutTerminalCleanupErrors(job.errorMessage) });
   }
 
@@ -1541,10 +1555,10 @@ export class ImageImportsService {
 
   private async releaseImportLedger(context: ImportContext, job: ImageImportJobRow, id: string, type: 'image' | 'snapshot') {
     await this.assertClaim(context);
-    const rows = await this.adminRepository.listBillingLedgerResources();
+    const rows = await this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } });
     for (const item of rows.filter(row => row.cloudProvider === context.provider && row.cloudAccountUid === context.accountUid && row.regionId === context.regionId
       && row.cloudResourceType === type && row.cloudResourceId === id && !row.releasedAt
-      && row.tagsSnapshot.PlatformImageImportJobId === job.id)) await this.adminRepository.updateBillingLedgerResource(item.id, { releasedAt: new Date() });
+      && (row.tagsSnapshot as Record<string, string> | null)?.PlatformImageImportJobId === job.id)) await updateBillingLedgerResourceQuery(this.prisma, item.id, { releasedAt: new Date() });
   }
 
   private async cleanupTemporaryObject(context: ImportContext, job: ImageImportJobRow) {
@@ -1760,7 +1774,7 @@ export class ImageImportsService {
         errorMessage: 'OpenStack Glance 镜像已被删除或不存在。',
       });
       await this.releaseImportLedger(context, failed, imageId, 'image');
-      await this.adminRepository.upsertImageSnapshots({
+      await this.adminTx.upsertImageSnapshots({
         provider: 'openstack',
         accountUid: context.accountUid,
         regionId: context.regionId,
@@ -1776,9 +1790,9 @@ export class ImageImportsService {
         ],
       });
       if (failed.sourceSnapshotId) {
-        await this.adminRepository.deletePlatformImageAssetsBySnapshotId(failed.sourceSnapshotId);
+        await this.prisma.platformImageAsset.deleteMany({ where: { sourceSnapshotId: failed.sourceSnapshotId } });
       } else if (failed.platformImageAssetId) {
-        await this.adminRepository.deletePlatformImageAsset(failed.platformImageAssetId);
+        await this.prisma.platformImageAsset.delete({ where: { id: failed.platformImageAssetId } });
       }
       return failed;
     }
@@ -1802,7 +1816,7 @@ export class ImageImportsService {
     }
 
     if (failed) {
-      await this.adminRepository.upsertImageSnapshots({
+      await this.adminTx.upsertImageSnapshots({
         provider: 'openstack',
         accountUid: context.accountUid,
         regionId: context.regionId,
@@ -1819,7 +1833,7 @@ export class ImageImportsService {
 
     const syncedAt = new Date();
     const snapshotInput = this.buildOpenStackImportSnapshotInput(job, glanceImage, syncedAt);
-    await this.adminRepository.upsertImageSnapshots({
+    await this.adminTx.upsertImageSnapshots({
       provider: 'openstack',
       accountUid: context.accountUid,
       regionId: context.regionId,
@@ -1830,11 +1844,11 @@ export class ImageImportsService {
 
     let platformImageAssetId = job.platformImageAssetId;
     const existingAsset = platformImageAssetId
-      ? await this.adminRepository.getPlatformImageAssetById(platformImageAssetId)
+      ? await getPlatformImageAssetByIdQuery(this.prisma, platformImageAssetId)
       : null;
 
     if (!existingAsset || existingAsset.imageId !== imageId || existingAsset.sourceSnapshotId !== snapshot.id) {
-      const asset = await this.adminRepository.collectPlatformImageAsset({
+      const asset = await collectPlatformImageAssetQuery(this.prisma, {
         snapshotId: snapshot.id,
         displayName: job.displayName,
         defaultHostName: job.defaultHostName,
@@ -1847,7 +1861,7 @@ export class ImageImportsService {
       platformImageAssetId = asset.id;
     }
 
-    await this.adminRepository.setPlatformImageAssetEnabled(platformImageAssetId!, active);
+    await this.prisma.platformImageAsset.update({ where: { id: platformImageAssetId! }, data: { enabled: active } });
     job = await this.updateJob(job, {
       sourceSnapshotId: snapshot.id,
       platformImageAssetId: platformImageAssetId!,
@@ -1924,7 +1938,7 @@ export class ImageImportsService {
     }
     if (job.imageId) {
       await this.releaseImportLedger(context, job, job.imageId, 'image');
-      await this.adminRepository.upsertImageSnapshots({
+      await this.adminTx.upsertImageSnapshots({
         provider: 'openstack',
         accountUid: context.accountUid,
         regionId: context.regionId,
@@ -1941,9 +1955,9 @@ export class ImageImportsService {
       });
     }
     if (job.sourceSnapshotId) {
-      await this.adminRepository.deletePlatformImageAssetsBySnapshotId(job.sourceSnapshotId);
+      await this.prisma.platformImageAsset.deleteMany({ where: { sourceSnapshotId: job.sourceSnapshotId } });
     } else if (job.platformImageAssetId) {
-      await this.adminRepository.deletePlatformImageAsset(job.platformImageAssetId);
+      await this.prisma.platformImageAsset.delete({ where: { id: job.platformImageAssetId } });
     }
     return this.updateJob(job, {
       snapshotCleanupCompletedAt: new Date(),

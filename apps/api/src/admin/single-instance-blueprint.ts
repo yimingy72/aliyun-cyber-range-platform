@@ -4,7 +4,7 @@ import {
 } from '../../../../packages/scenario-runtime/src';
 import type { ScenarioTemplateSpec } from '../../../../packages/scenario-runtime/src';
 
-import type { PlatformImageAssetRecord } from './admin.repository';
+import type { PlatformImageAssetRecord } from './admin-record.types';
 
 type BuildSingleInstanceBlueprintInput = {
   resolvedInstanceType?: string;

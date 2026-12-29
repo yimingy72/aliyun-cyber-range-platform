@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { resolveOpenStackNoVncPublicBaseUrlFromEnv } from '../config/platform-public-url';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 import { OpenStackClient } from './openstack-client';
 import {
   buildOpenStackAccountUid,

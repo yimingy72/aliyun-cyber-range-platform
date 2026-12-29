@@ -2,7 +2,7 @@ import { deployedTeachingNodes } from './teaching-topology-draft';
 import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { randomUUID } from 'node:crypto';
-import type { RangeInstanceRecord } from '../admin/admin.repository';
+import type { RangeInstanceRecord } from '../admin/admin-record.types';
 import { powerHash } from '../admin/instance-power-types';
 import type { OpenStackTargetAccessMode } from '../admin/openstack-types';
 import { PlatformPortMappingService, type PlatformAccessEntry } from '../admin/platform-port-mapping.service';

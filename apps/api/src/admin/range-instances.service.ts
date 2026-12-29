@@ -17,18 +17,34 @@ import { rangePackedImageArtifactSummaries } from './packed-image-diagnostic';
 import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 
 import { canAccessAllInstanceOwners, hasWorkspaceInstanceReadAll, instanceHistoryJobs, listAllReadableInstanceOwners } from './instance-list-owner';
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import {
   compileTemplateTopology, type ScenarioGraphDraft,
   type TemplateAuthoringMetadata,
 } from '@aliyun-cyber-range/scenario-runtime/compiled';
+import {
+  createOperationConfirmationQuery,
+  getIdempotentOperationQuery,
+  getOperationConfirmationByIdQuery,
+  getPlatformImageAssetByIdQuery,
+  getRangeTemplateByIdQuery,
+  listRangeDirectoryQuery,
+} from '../database/admin-queries';
+import {
+  AdminTransactionsService,
+  findVisiblePlatformUserById,
+  listRangeLaunchReceiptsQuery,
+} from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
 
 import {
-  ADMIN_REPOSITORY,
-  AdminRepository,
+  CloudImageSnapshotRecord,
+  ProvisionJobRecord,
+  ProvisionJobStepLogRecord,
   ProvisionJobTopologySnapshot,
   RangeInstanceRecord,
   RangeInstanceDraftRevisionConflictError,
+  RangeTemplateRecord,
   TemplateRevisionConflictError,
   CreateRangeInstanceInput,
   type CreateIdempotentOperationInput,
@@ -36,7 +52,7 @@ import {
   RangeTemplateTopologySpec,
   RangeTemplateVersionRecord,
   RangeRuntimeCredentials,
-} from './admin.repository';
+} from './admin-record.types';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { attachCreatedByUsernames, matchesCreatorFilter } from './creator-display';
 import { SaveRangeInstanceDraftDto } from './dto/range-instance-draft.dto';
@@ -63,15 +79,17 @@ const ALICLOUD_ECS_API_VERSION = '2014-05-26';
 const ALICLOUD_SIGNATURE_METHOD = 'HMAC-SHA1';
 const ALICLOUD_SIGNATURE_VERSION = '1.0';
 type AuthenticatedUser = Pick<SessionUserProfile, 'id' | 'role' | 'rbacMode' | 'isPlatformManager' | 'permissions' | 'cloudWorkspaceId'>;
-type RangeTemplate = NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>;
+type RangeTemplate = RangeTemplateRecord;
 type LaunchTemplate = Pick<RangeTemplate, 'id' | 'name' | 'slug' | 'cloudProvider'>
   & Partial<Pick<RangeTemplate, 'topologyGraph' | 'topologySpec' | 'scenarioTemplateSpec' | 'compiledProvisionSpec' | 'compiledSpec'>>;
 type TeachingRangeLaunch = { learnerId?: string; attemptId: string; paperItemId: string; requestId: string };
 
 @Injectable()
 export class RangeInstancesService {
+  private readonly adminTx: AdminTransactionsService;
+
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly rangeTemplatesService: RangeTemplatesService,
     private readonly systemConfigService: SystemConfigService,
     private readonly cidrPoolService: CidrPoolService,
@@ -80,14 +98,17 @@ export class RangeInstancesService {
     @Optional() private readonly teachingClosures?: TeachingEnvironmentClosureService,
     @Optional() private readonly teachingAccess?: TeachingMaintenanceAccess,
     @Optional() private readonly portMappings?: PlatformPortMappingService,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async list(currentUser?: AuthenticatedUser, view: 'active' | 'history' = 'active', owner?: string, filterInput: InstanceListFilterInput = {}) {
     const filter = instanceListFilter(filterInput, currentUser?.id);
     const requestedAllOwners = listAllReadableInstanceOwners(currentUser, 'range', owner);
     const isManager = canAccessAllInstanceOwners(currentUser);
     const allOwners = requestedAllOwners || Boolean(filter.creatorUserId && isManager);
-    const accessibleInstances = await this.adminRepository.listRangeDirectory(allOwners ? undefined : currentUser?.id);
+    const accessibleInstances = await listRangeDirectoryQuery(this.prisma, allOwners ? undefined : currentUser?.id);
     const matchingInstances = accessibleInstances.filter(instance =>
       matchesCreatorFilter(instance, filter.creatorUserId) && (!filter.id || instance.id === filter.id)
       && (filter.source === 'all' || instanceListSource(instance) === filter.source)
@@ -96,10 +117,10 @@ export class RangeInstancesService {
     const openStackRangeIds = matchingInstances.filter((row) => row.cloudProvider === 'openstack').map((row) => row.id);
     const currentWorkspaceId = getCurrentCloudWorkspaceId() ?? null;
     const [templates, receipts, contexts, jobs, openStackPortState] = await Promise.all([
-      missingNames.length ? this.adminRepository.listRangeTemplateNames(missingNames) : [],
-      this.adminRepository.listRangeLaunchReceipts(accessibleInstances.map(row => row.id)),
-      instanceTeachingContexts(this.adminRepository, matchingInstances, isManager || hasWorkspaceInstanceReadAll(currentUser, 'range')),
-      instanceHistoryJobs(this.adminRepository, 'range', currentUser, matchingInstances, view === 'history' && filterInput.historyJobs === true),
+      missingNames.length ? this.prisma.rangeTemplate.findMany({ where: { id: { in: missingNames } }, select: { id: true, name: true, slug: true } }) : [],
+      listRangeLaunchReceiptsQuery(this.prisma, accessibleInstances.map(row => row.id)),
+      instanceTeachingContexts(this.prisma, matchingInstances, isManager || hasWorkspaceInstanceReadAll(currentUser, 'range')),
+      instanceHistoryJobs(this.prisma, 'range', currentUser, matchingInstances, view === 'history' && filterInput.historyJobs === true),
       openStackRangeIds.length > 0 && currentWorkspaceId && this.portMappings
         ? Promise.all([
             this.portMappings.resolveWorkspaceAccessConfig(currentWorkspaceId),
@@ -118,7 +139,7 @@ export class RangeInstancesService {
     }
     const filteredContext = Boolean(filter.creatorUserId || filter.id || filter.source !== 'all');
     return attachCreatedByUsernames(
-      this.adminRepository,
+      this.prisma,
       matchingInstances.map(instance => {
         const batch = batches.get(instance.id);
         // A filtered row must not retain a batch action that could affect hidden members.
@@ -148,7 +169,7 @@ export class RangeInstancesService {
   }
 
   async getById(id: string, currentUser?: AuthenticatedUser, options?: { includeNetworkDiagnostics?: boolean }) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -157,7 +178,7 @@ export class RangeInstancesService {
     const readAllAllowed = hasWorkspaceInstanceReadAll(currentUser, 'range');
     const isManager = canAccessAllInstanceOwners(currentUser);
     if (currentUser && !isManager && (instance.ownerUserId !== currentUser.id || instanceListSource(instance) !== 'private') && instance.instanceMode === 'range' && readAllAllowed) {
-      const contexts = await instanceTeachingContexts(this.adminRepository, [instance], true);
+      const contexts = await instanceTeachingContexts(this.prisma, [instance], true);
       return {
         ...await this.withCreatorUsername(toRangeInstanceListItem(instance, new Map())),
         powerControl: null, dnatPublicIp: null, errorSummary: null,
@@ -185,11 +206,11 @@ export class RangeInstancesService {
       ? { nodeStatuses: Object.fromEntries(networkDiagnostics.instances.map((host) => [host.nodeId, host.status])), nodeBillingTags: null }
       : await this.resolveNodeFacts(hydrated);
     const sourceTemplateRevision = await this.resolveSourceTemplateRevision(hydrated);
-    const packedImageArtifacts = await rangePackedImageArtifactSummaries(instance, this.adminRepository);
+    const packedImageArtifacts = await rangePackedImageArtifactSummaries(instance, this.prisma);
     const packSourceSnapshots: unknown[] = [];
 
     const { teachingAttemptId, teachingPaperItemId, ...detail } = hydrated;
-    const contexts = await instanceTeachingContexts(this.adminRepository, [instance], isManager || readAllAllowed);
+    const contexts = await instanceTeachingContexts(this.prisma, [instance], isManager || readAllAllowed);
     const source = instanceListSource({ teachingAttemptId, teachingPaperItemId });
     const canReadCredentials = source === 'private' && (currentUser?.rbacMode !== 'enforce' || isManager || !!currentUser.permissions?.includes('range.credentials.read'));
     let openStackPortAccess:
@@ -225,13 +246,13 @@ export class RangeInstancesService {
       sourceTemplateRevision,
       packedImageArtifacts, packSourceSnapshots,
       ...(networkDiagnostics ? { networkDiagnostics } : {}),
-      runtimeTopologySpec: (await this.adminRepository.listProvisionJobs(id)).find(job => job.rangeInstanceId === id
+      runtimeTopologySpec: ((await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: id }, orderBy: { createdAt: 'desc' } })) as unknown as ProvisionJobRecord[]).find(job => job.rangeInstanceId === id
         && job.status === 'succeeded' && job.topologySnapshot && ['create','retry','update'].includes(job.jobType))?.topologySnapshot?.topologySpec ?? null,
     };
   }
 
   async getAccessById(id: string, currentUser?: AuthenticatedUser) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -268,7 +289,7 @@ export class RangeInstancesService {
   }
 
   async prepareLaunchConfirmation(input: LaunchRangeInstanceDto, currentUser?: AuthenticatedUser) {
-    const template = await this.adminRepository.getRangeTemplateById(input.templateId);
+    const template = await getRangeTemplateByIdQuery(this.prisma, input.templateId);
 
     if (!template) {
       throw new NotFoundException('Range template not found');
@@ -300,7 +321,7 @@ export class RangeInstancesService {
     destructive = false,
     details: Record<string, unknown> = {},
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -322,7 +343,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range instance requires a template id');
     }
 
-    const template = await this.adminRepository.getRangeTemplateById(input.templateId);
+    const template = await getRangeTemplateByIdQuery(this.prisma, input.templateId);
 
     if (!template) {
       throw new NotFoundException('Range template not found');
@@ -334,7 +355,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range template does not have an active template version');
     }
 
-    const instance = await this.adminRepository.createRangeInstance({
+    const instance = await this.adminTx.createRangeInstance({
       ...input,
       createdBy: currentUser?.id ?? input.createdBy,
       creatorUserId: currentUser?.id ?? null,
@@ -351,7 +372,7 @@ export class RangeInstancesService {
 
   async launch(input: LaunchRangeInstanceDto, currentUser?: AuthenticatedUser) {
     this.assertFutureInstanceExpiration(input.expiresAt);
-    const template = await this.adminRepository.getRangeTemplateById(input.templateId);
+    const template = await getRangeTemplateByIdQuery(this.prisma, input.templateId);
 
     if (!template) {
       throw new NotFoundException('Range template not found');
@@ -369,7 +390,7 @@ export class RangeInstancesService {
     }
 
     const material = await this.rangeLaunchMaterial(input, template, sourceTemplateVersion, null, { allowTemplateFallback, currentUser });
-    const instance = await this.adminRepository.createRangeInstance(material.instance, { ...material.initialJob, expectedTemplateRevision: template.revision }).catch(error => {
+    const instance = await this.adminTx.createRangeInstance(material.instance, { ...material.initialJob, expectedTemplateRevision: template.revision }).catch(error => {
       if (error instanceof TemplateRevisionConflictError) throw new ConflictException('Range template changed before launch; refresh and confirm again');
       throw error;
     });
@@ -387,7 +408,7 @@ export class RangeInstancesService {
     if (!account.accountUidResolved || account.provider !== source.provider || account.accountUid !== source.cloudAccountUid
       || account.cloudAccountContextId !== source.cloudAccountContextId || account.defaultRegion !== source.regionId || account.defaultZoneId !== source.zoneId
       || sourceVersion.id !== source.versionId || sourceVersion.templateId !== source.templateId) throw new ConflictException('原题目编排来源已变化。');
-    const template = await this.adminRepository.getRangeTemplateById(source.templateId);
+    const template = await getRangeTemplateByIdQuery(this.prisma, source.templateId);
     if (!template) throw new ConflictException('原题目编排来源已变化。');
     return this.rangeLaunchMaterial(input, { id: source.templateId, name: source.name, slug: template.slug, cloudProvider: source.provider },
       sourceVersion, account, { allowTemplateFallback: false, actorId, teaching });
@@ -498,7 +519,7 @@ export class RangeInstancesService {
     const { source, scope } = await this.teachingAccess.check(actor.id, workspaceId, id, 'range', 'teaching.instance.topology_write');
     return runInCloudWorkspace({ cloudWorkspaceId: scope.workspaceId, provider: source.provider, accountUid: source.cloudAccountUid,
       cloudAccountContextId: source.cloudAccountContextId, actorUserId: actor.id }, async () => {
-      const instance = await this.adminRepository.getRangeInstanceById(id);
+      const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
       if (!instance?.runtimeTopologyGraph || instance.status !== 'running' || instance.ownerUserId !== scope.learnerId || instance.teachingAttemptId !== scope.attemptId
         || instance.teachingPaperItemId !== scope.paperItemId) throw new ConflictException('教学编排已变化。');
       const verifyTeaching = this.teachingAccess!.guard(actor.id, id, 'teaching.instance.topology_write', scope);
@@ -513,29 +534,29 @@ export class RangeInstancesService {
       });
       const draft = instance.draftTopologyGraph;
       if (action === 'read') {
-        const template = actor.permissions?.includes('range.template.write') && instance.templateId ? await this.adminRepository.getRangeTemplateById(instance.templateId) : null;
+        const template = actor.permissions?.includes('range.template.write') && instance.templateId ? await getRangeTemplateByIdQuery(this.prisma, instance.templateId) : null;
         return { ...view(draft ?? runtime, revision, Boolean(draft)), templateRevision: template?.ownerUserId === actor.id ? template.revision : null };
       }
       if (body.expectedDraftRevision !== revision) throw new ConflictException('草稿已有新版，请重新读取。');
       const metadata = await this.resolveDraftCompilationMetadata(instance, this.readPublicEntryProtocols(instance.draftTopologySpec ?? instance.runtimeCompiledProvisionSpec?.topology as Record<string, unknown>));
       if (draft) {
         const allowed = teachingGraphDraft(runtime, teachingGraphFields(draft, runtime), allowedSources);
-        const hints = await resolveTemplateImageOsHints(this.adminRepository, allowed, runtime);
+        const hints = await resolveTemplateImageOsHints(this.prisma, allowed, runtime);
         const compiled = compileTemplateTopology(allowed as ScenarioGraphDraft, metadata, hints);
         if (rangeChangeDigest(this.normalizeJsonRecord(compiled.topologyGraph)) !== rangeChangeDigest(draft))
           throw new ConflictException('此草稿含有其他运维变更，请在靶场管理核对。');
       }
       if (action === 'discard') {
-        if (!await this.adminRepository.discardRangeInstanceDraft(id, revision, verifyTeaching)) throw new ConflictException('草稿已有新版。');
+        if (!await this.adminTx.discardRangeInstanceDraft(id, revision, verifyTeaching)) throw new ConflictException('草稿已有新版。');
         return { discarded: true };
       }
       if (action === 'save') {
         if (!body.graph) throw new BadRequestException('缺少拓扑草稿。');
         const graph = teachingGraphDraft(runtime, body.graph, allowedSources);
-        const hints = await resolveTemplateImageOsHints(this.adminRepository, graph, runtime);
+        const hints = await resolveTemplateImageOsHints(this.prisma, graph, runtime);
         const compiled = compileTemplateTopology(graph as ScenarioGraphDraft, metadata, hints);
         await this.assertNewDraftHostImages(instance, this.normalizeJsonRecord(compiled.topologyGraph), actor);
-        const saved = await this.adminRepository.saveRangeInstanceDraft(id, revision, { verifyTeaching, draftTopologyGraph: this.normalizeJsonRecord(compiled.topologyGraph),
+        const saved = await this.adminTx.saveRangeInstanceDraft(id, revision, { verifyTeaching, draftTopologyGraph: this.normalizeJsonRecord(compiled.topologyGraph),
           draftTopologySpec: this.normalizeJsonRecord(compiled.topologySpec), draftScenarioTemplateSpec: this.normalizeJsonRecord(compiled.scenarioTemplateSpec),
           draftCompiledProvisionSpec: this.normalizeJsonRecord(compiled.compiledProvisionSpec), draftUpdatedBy: actor.id, draftUpdatedAt: new Date() });
         if (!saved?.draftTopologyGraph) throw new ConflictException('草稿已有新版。');
@@ -543,7 +564,7 @@ export class RangeInstancesService {
       }
       if (!draft) throw new ConflictException('请先保存草稿。');
       if (action === 'copy' || action === 'sync') {
-        const template = instance.templateId && await this.adminRepository.getRangeTemplateById(instance.templateId);
+        const template = instance.templateId && await getRangeTemplateByIdQuery(this.prisma, instance.templateId);
         if (!template || template.ownerUserId !== actor.id || template.revision !== body.expectedTemplateRevision) throw new ConflictException('原稿归属或版本已变化。');
         const verifyAuthor = (tx: Prisma.TransactionClient) => this.teachingAccess!.templateAuthor(tx, actor.id, scope.workspaceId, id, template.id, template.revision);
         if (action === 'copy') {
@@ -552,7 +573,7 @@ export class RangeInstancesService {
           const graph = portableRangeTemplateGraph(draft);
           for (const node of graph.nodes) if (node.kind === 'ecs') node.initScript = '';
           const copy = await this.rangeTemplatesService.preparePrivateTemplateFromInstance({ name: body.name.trim(), topologyGraph: graph }, metadata, actor);
-          const saved = await this.adminRepository.createRangeTemplateFromInstance({ rangeInstanceId: id, actorUserId: actor.id, isAdmin: false,
+          const saved = await this.adminTx.createRangeTemplateFromInstance({ rangeInstanceId: id, actorUserId: actor.id, isAdmin: false,
             expectedDraftRevision: revision, template: copy, operationId: randomUUID(), argumentsHash: rangeChangeDigest([id, revision, template.revision, body.name]),
             idempotencyKey: body.requestId, teaching: { learnerId: scope.learnerId, verifyAuthor } });
           if (!saved) throw new ConflictException('草稿已变化。');
@@ -564,13 +585,13 @@ export class RangeInstancesService {
         const version = template.currentDraftVersion!;
         const originalMetadata = version.scenarioTemplateSpec?.metadata as Record<string, unknown> | undefined;
         const topologySpec = version.topologySpec as RangeTemplateTopologySpec;
-        const templateHints = await resolveTemplateImageOsHints(this.adminRepository, graph, original);
+        const templateHints = await resolveTemplateImageOsHints(this.prisma, graph, original);
         const material = compileTemplateTopology(graph as ScenarioGraphDraft, { ...metadata, name: template.name, slug: template.slug, version: template.version,
           description: typeof originalMetadata?.description === 'string' ? originalMetadata.description : '', primaryVpcCidr: topologySpec.vpcCidr,
           publicEntryProtocols: topologySpec.publicEntry.protocols }, templateHints);
         const topology = await this.rangeTemplatesService.prepareTopologySave(template.id, { ...material, expectedRevision: template.revision,
           topologySpec: material.topologySpec as RangeTemplateTopologySpec }, actor);
-        const saved = await this.adminRepository.syncRangeInstanceDraftToTemplate({ rangeInstanceId: id, expectedDraftRevision: revision,
+        const saved = await this.adminTx.syncRangeInstanceDraftToTemplate({ rangeInstanceId: id, expectedDraftRevision: revision,
           expectedTemplateRevision: template.revision, topology: { ...topology, expectedRevision: template.revision }, verifyTeachingAuthor: verifyAuthor });
         if (!saved) throw new ConflictException('原稿或运行草稿已有新版。');
         return { templateId: saved.id, name: saved.name };
@@ -587,7 +608,7 @@ export class RangeInstancesService {
   }
 
   async saveDraft(id: string, input: SaveRangeInstanceDraftDto, currentUser?: AuthenticatedUser) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -605,7 +626,7 @@ export class RangeInstancesService {
     const compiled = await this.validateDraftPayloadWithImageOs(input, metadata, instance.draftTopologyGraph ?? instance.runtimeTopologyGraph);
     await this.assertNewDraftHostImages(instance, compiled.topologyGraph, currentUser);
     const viewport = this.readDraftViewport(input.draftTopologyGraph);
-    const updated = await this.adminRepository.saveRangeInstanceDraft(id, input.expectedDraftRevision, {
+    const updated = await this.adminTx.saveRangeInstanceDraft(id, input.expectedDraftRevision, {
       draftTopologyGraph: this.normalizeJsonRecord({
         ...compiled.topologyGraph,
         ...(viewport ? { viewport } : {}),
@@ -627,7 +648,7 @@ export class RangeInstancesService {
   }
 
   async discardDraft(id: string, currentUser?: AuthenticatedUser, expectedDraftRevision?: number) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -645,7 +666,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range instance draft has changed; refresh before discarding it');
     }
 
-    const updated = await this.adminRepository.discardRangeInstanceDraft(id, expectedDraftRevision ?? instance.draftRevision ?? 0);
+    const updated = await this.adminTx.discardRangeInstanceDraft(id, expectedDraftRevision ?? instance.draftRevision ?? 0);
 
     if (!updated) {
       throw new ConflictException('Range instance draft has changed; refresh before discarding it');
@@ -657,13 +678,13 @@ export class RangeInstancesService {
   }
 
   async previewDraft(id: string, input: PreviewRangeInstanceDraftDto, currentUser: AuthenticatedUser, teaching?: TeachingMaintenanceTarget) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
     if (!instance) throw new NotFoundException('Range instance not found');
     if (!teaching) this.assertInstanceOwnerOrAdmin(instance, currentUser);
     if (instance.instanceMode !== 'range' || instance.status !== 'running' || instance.draftRevision !== input.expectedDraftRevision
       || !instance.draftTopologyGraph || !instance.draftTopologySpec || !instance.draftScenarioTemplateSpec || !instance.draftCompiledProvisionSpec)
       throw new ConflictException('请先保存当前变更；实例状态或草稿版本已变化。');
-    const pending = (await this.adminRepository.listProvisionJobs(instance.id)).some(job => ['pending', 'running'].includes(job.status));
+    const pending = (await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })).some(job => ['pending', 'running'].includes(job.status));
     if (pending) throw new ConflictException('实例存在未完成任务，请等待完成后重新预览。');
     const metadata = await this.resolveDraftCompilationMetadata(instance, this.readPublicEntryProtocols(instance.draftTopologySpec));
     const compiled = await this.validateDraftPayloadWithImageOs({ draftTopologyGraph: this.normalizeJsonRecord(instance.draftTopologyGraph),
@@ -678,7 +699,7 @@ export class RangeInstancesService {
     const workspaceId = getCurrentCloudWorkspaceId() ?? instance.cloudWorkspaceId ?? 'legacy-unbound';
     const sourceDigest = rangeDraftSourceDigest(instance, currentUser.id, workspaceId);
     const expiresAt = new Date(Date.now() + 5 * 60_000);
-    const preview = await this.adminRepository.createOperationConfirmation({ cloudWorkspaceId: workspaceId, actorUserId: currentUser.id,
+    const preview = await createOperationConfirmationQuery(this.prisma, { cloudWorkspaceId: workspaceId, actorUserId: currentUser.id,
       oauthClientId: 'range-preview', toolName: 'range_instance_topology_preview', argumentsHash: sourceDigest,
       targetSnapshot: { rangeInstanceId: instance.id, sourceDigest, changeApproval: approval }, idempotencyKey: randomUUID(), expiresAt });
     return { ...expectedRangeChangeSummary(instance, snapshot, approval), previewToken: preview.id, expiresAt: expiresAt.toISOString(), sourceDigest };
@@ -701,7 +722,7 @@ export class RangeInstancesService {
     currentUserOrTriggeredBy?: AuthenticatedUser | string,
     teaching?: TeachingMaintenanceTarget,
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -754,7 +775,7 @@ export class RangeInstancesService {
       metadata,
     );
     const imageUser = typeof currentUserOrTriggeredBy === 'object' ? currentUserOrTriggeredBy
-      : instance.ownerUserId ? await this.adminRepository.getPlatformUserById(instance.ownerUserId) : undefined;
+      : instance.ownerUserId ? await findVisiblePlatformUserById(this.prisma, instance.ownerUserId) : undefined;
     await this.assertNewDraftHostImages(instance, compiled.topologyGraph, imageUser ?? undefined);
     const runtimeCredentials = await this.resolveRuntimeCredentials(compiled.scenarioTemplateSpec, instance.runtimeCredentials);
     const viewport = this.readDraftViewport(draftTopologyGraph);
@@ -781,14 +802,14 @@ export class RangeInstancesService {
     topologySnapshot.changeApproval = changeApproval;
     const workspaceId = getCurrentCloudWorkspaceId() ?? instance.cloudWorkspaceId ?? 'legacy-unbound';
     const expectedSourceDigest = rangeDraftSourceDigest(instance, actorId, workspaceId);
-    const preview = input.previewToken ? await this.adminRepository.getOperationConfirmationById(input.previewToken) : null;
+    const preview = input.previewToken ? await getOperationConfirmationByIdQuery(this.prisma, input.previewToken) : null;
     if (!preview || preview.cloudWorkspaceId !== workspaceId || preview.actorUserId !== actorId || preview.toolName !== 'range_instance_topology_preview'
       || preview.argumentsHash !== expectedSourceDigest || preview.consumedAt || preview.expiresAt.getTime() <= Date.now())
       throw new ConflictException('预览已失效或配置已变化，请重新预览后确认应用。');
     let job;
 
     try {
-      job = await this.adminRepository.applyRangeInstanceDraft({
+      job = await this.adminTx.applyRangeInstanceDraft({
         rangeInstanceId: id,
         expectedDraftRevision: input.expectedDraftRevision,
         previewToken: input.previewToken, expectedSourceDigest,
@@ -819,13 +840,13 @@ export class RangeInstancesService {
     if (!idempotencyKey?.trim() || idempotencyKey.length > 128) throw new BadRequestException('A stable idempotency key of at most 128 characters is required');
     const argumentsHash = createHash('sha256').update(JSON.stringify({ workspaceId, rangeInstanceId: id, name: input.name,
       description: input.description ?? null, expectedDraftRevision: input.expectedDraftRevision })).digest('base64url');
-    const replay = await this.adminRepository.getIdempotentOperation(currentUser.id, 'range_instance_save_as_template', idempotencyKey);
+    const replay = await getIdempotentOperationQuery(this.prisma, currentUser.id, 'range_instance_save_as_template', idempotencyKey);
     if (replay) {
       if (replay.cloudWorkspaceId !== workspaceId || replay.argumentsHash !== argumentsHash || replay.status !== 'succeeded' || !replay.result)
         throw new ConflictException('Template copy idempotency key is bound to another request');
       return replay.result;
     }
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
     if (!instance) throw new NotFoundException('Range instance not found');
     this.assertInstanceOwnerOrAdmin(instance, currentUser);
     assertPrivateInstanceUse(instance, '另存为模板');
@@ -851,7 +872,7 @@ export class RangeInstancesService {
     const template = await this.rangeTemplatesService.preparePrivateTemplateFromInstance({ name: input.name, description: input.description,
       topologyGraph: { ...compiled.topologyGraph, ...(this.readDraftViewport(instance.draftTopologyGraph) ? { viewport: this.readDraftViewport(instance.draftTopologyGraph) } : {}) } }, { ...frozen, ...(context ? { defaultRegion: context.regionId, defaultZoneId: context.zoneId } : {}) }, currentUser);
     try {
-      const created = await this.adminRepository.createRangeTemplateFromInstance({ rangeInstanceId: id, expectedDraftRevision: input.expectedDraftRevision,
+      const created = await this.adminTx.createRangeTemplateFromInstance({ rangeInstanceId: id, expectedDraftRevision: input.expectedDraftRevision,
         actorUserId: currentUser.id, isAdmin: canAccessAllInstanceOwners(currentUser), idempotencyKey, argumentsHash, operationId: randomUUID(), template });
       if (!created) throw new ConflictException('Instance draft or ownership changed; refresh before copying');
       return created;
@@ -866,7 +887,7 @@ export class RangeInstancesService {
     input: SyncRangeInstanceTemplateDto,
     currentUser?: AuthenticatedUser,
   ) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -880,7 +901,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range instance does not reference an active template');
     }
 
-    const template = await this.adminRepository.getRangeTemplateById(instance.templateId);
+    const template = await getRangeTemplateByIdQuery(this.prisma, instance.templateId);
 
     if (!template) {
       throw new NotFoundException('Range template not found');
@@ -934,7 +955,7 @@ export class RangeInstancesService {
     );
 
     try {
-      const synced = await this.adminRepository.syncRangeInstanceDraftToTemplate({
+      const synced = await this.adminTx.syncRangeInstanceDraftToTemplate({
         rangeInstanceId: id,
         expectedDraftRevision: input.expectedDraftRevision,
         expectedTemplateRevision: input.expectedTemplateRevision,
@@ -967,7 +988,7 @@ export class RangeInstancesService {
         ? currentUserOrTriggeredBy
         : currentUserOrTriggeredBy?.id ?? 'admin';
     const job = await this.cidrPoolService.serialize(async () => {
-      const instance = await this.adminRepository.getRangeInstanceById(id);
+      const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
       if (!instance) {
         throw new NotFoundException('Range instance not found');
@@ -984,14 +1005,14 @@ export class RangeInstancesService {
         throw new ConflictException('Range instance no longer references an active template');
       }
 
-      const template = await this.adminRepository.getRangeTemplateById(instance.templateId);
+      const template = await getRangeTemplateByIdQuery(this.prisma, instance.templateId);
 
       if (!template) {
         throw new NotFoundException('Range template not found');
       }
 
       const sourceTemplateVersion = instance.sourceTemplateVersionId
-        ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
+        ? (await this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as RangeTemplateVersionRecord | null)
         : template.currentDraftVersion ?? template.currentPublishedVersion;
 
       if (instance.sourceTemplateVersionId && !sourceTemplateVersion) {
@@ -1009,7 +1030,7 @@ export class RangeInstancesService {
         typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy
           ? currentUserOrTriggeredBy
           : instance.ownerUserId
-            ? await this.adminRepository.getPlatformUserById(instance.ownerUserId)
+            ? await findVisiblePlatformUserById(this.prisma, instance.ownerUserId)
             : undefined;
       await this.rangeTemplatesService.assertTemplateEcsImageSelections(
         {
@@ -1022,7 +1043,7 @@ export class RangeInstancesService {
 
       let allocatedCidr = instance.allocatedCidr ?? fixedVpcCidr;
       if (!allocatedCidr && cidrPool.length > 0) {
-        const occupiedCidrs = (await this.adminRepository.listRangeInstances())
+        const occupiedCidrs = (await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }))
           .filter((item) => item.id !== instance.id)
           .filter((item) => item.status !== 'destroyed')
           .map((item) => item.allocatedCidr)
@@ -1030,7 +1051,7 @@ export class RangeInstancesService {
         allocatedCidr = this.cidrPoolService.allocate(cidrPool, occupiedCidrs);
       }
 
-      const nextJob = await this.adminRepository.queueRangeInstanceJob({
+      const nextJob = await this.adminTx.queueRangeInstanceJob({
         rangeInstanceId: instance.id, jobType: 'create', triggeredBy: actorId, topologySnapshot,
         retryCount: instance.status === 'draft' ? 0 : 1,
         expectedStatus: instance.status, expectedOwnerUserId: instance.ownerUserId,
@@ -1047,7 +1068,7 @@ export class RangeInstancesService {
   }
 
   async triggerDestroy(id: string, currentUserOrTriggeredBy?: AuthenticatedUser | string, intakeOperation?: CreateIdempotentOperationInput) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -1066,7 +1087,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range instance cannot start a destroy job from the current status');
     }
 
-    const job = await this.adminRepository.queueRangeInstanceJob({
+    const job = await this.adminTx.queueRangeInstanceJob({
       rangeInstanceId: instance.id, jobType: 'destroy', triggeredBy: actorId,
       expectedStatus: instance.status, expectedOwnerUserId: instance.ownerUserId, nextStatus: 'pending_destroy',
       intakeOperation,
@@ -1093,7 +1114,7 @@ export class RangeInstancesService {
   }
 
   async triggerRetry(id: string, currentUserOrTriggeredBy?: AuthenticatedUser | string, intakeOperation?: CreateIdempotentOperationInput) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
 
     if (!instance) {
       throw new NotFoundException('Range instance not found');
@@ -1126,20 +1147,20 @@ export class RangeInstancesService {
           throw new ConflictException('原作答环境的创建失败记录无法核验。');
         topologySnapshot = await this.teachingClosures.prepareRangeCreateRetry(instance.id, instance.cloudWorkspaceId, instance.lastJobId, actorId);
       } else {
-        const template = await this.adminRepository.getRangeTemplateById(instance.templateId!);
+        const template = await getRangeTemplateByIdQuery(this.prisma, instance.templateId!);
 
         if (!template) {
           throw new NotFoundException('Range template not found');
         }
 
         const sourceTemplateVersion = instance.sourceTemplateVersionId
-          ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
+          ? (await this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as RangeTemplateVersionRecord | null)
           : template.currentDraftVersion ?? template.currentPublishedVersion;
         const imageValidationUser =
           typeof currentUserOrTriggeredBy === 'object' && currentUserOrTriggeredBy
             ? currentUserOrTriggeredBy
             : instance.ownerUserId
-              ? await this.adminRepository.getPlatformUserById(instance.ownerUserId)
+              ? await findVisiblePlatformUserById(this.prisma, instance.ownerUserId)
               : undefined;
         topologySnapshot = await this.resolveCreateSnapshot(instance, template, sourceTemplateVersion);
         await this.rangeTemplatesService.assertTemplateEcsImageSelections({
@@ -1149,7 +1170,7 @@ export class RangeInstancesService {
     }
 
     const previousJob = instance.lastJobId
-      ? await this.adminRepository.getProvisionJobById(instance.lastJobId)
+      ? await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null
       : null;
 
     const retryCount = (previousJob?.retryCount ?? 0) + 1;
@@ -1157,7 +1178,7 @@ export class RangeInstancesService {
     if (pendingStatus === 'pending_destroy') topologySnapshot = { operation: 'destroy', draftRevision: 0, topologyGraph: {}, topologySpec: {},
       scenarioTemplateSpec: {}, compiledProvisionSpec: {}, compiledSpec: {}, templateModulePath: instance.templateModulePathSnapshot ?? '' };
 
-    const job = await this.adminRepository.queueRangeInstanceJob({
+    const job = await this.adminTx.queueRangeInstanceJob({
       rangeInstanceId: instance.id, jobType: 'retry', triggeredBy: actorId, retryCount, topologySnapshot,
       expectedStatus: instance.status, expectedOwnerUserId: instance.ownerUserId, nextStatus: pendingStatus,
       ...(topologySnapshot?.teachingRangeRetryOfJobId ? { expectedUpdatedAt: instance.updatedAt } : {}),
@@ -1171,20 +1192,20 @@ export class RangeInstancesService {
   }
 
   async getRecordedRecoveryJob(id: string, jobId: string, currentUser: AuthenticatedUser) {
-    const instance = await this.adminRepository.getRangeInstanceById(id);
+    const instance = (await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null);
     if (!instance) throw new NotFoundException('Range instance not found');
     this.assertInstanceOwnerOrAdmin(instance, currentUser);
-    const job = await this.adminRepository.getProvisionJobById(jobId);
+    const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
     if (!job || job.rangeInstanceId !== id) throw new ConflictException('恢复作业记录无法核验，请继续查询原请求。');
     return job;
   }
 
   private async resolveCreateSnapshot(
     instance: RangeInstanceRecord,
-    template: NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>,
-    version: Awaited<ReturnType<AdminRepository['getRangeTemplateVersionById']>> | undefined,
+    template: RangeTemplateRecord,
+    version: RangeTemplateVersionRecord | null | undefined,
   ): Promise<ProvisionJobTopologySnapshot> {
-    const previous = (await this.adminRepository.listProvisionJobs(instance.id)).find(job => job.rangeInstanceId === instance.id
+    const previous = ((await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } })) as unknown as ProvisionJobRecord[]).find(job => job.rangeInstanceId === instance.id
       && job.topologySnapshot && (job.topologySnapshot.operation === 'create' || job.jobType === 'create'
         || job.jobType === 'update' && job.status === 'succeeded'))?.topologySnapshot;
     if (previous) return { ...previous, operation: 'create', draftRevision: 0 };
@@ -1202,7 +1223,7 @@ export class RangeInstancesService {
   }
 
   private assertInstanceOwnerOrAdmin(
-    instance: NonNullable<Awaited<ReturnType<AdminRepository['getRangeInstanceById']>>>,
+    instance: RangeInstanceRecord,
     currentUser: AuthenticatedUser,
   ) {
     if (canAccessAllInstanceOwners(currentUser)) {
@@ -1217,7 +1238,7 @@ export class RangeInstancesService {
   }
 
   private isPlatformTemplateConsumer(
-    template: NonNullable<Awaited<ReturnType<AdminRepository['getRangeTemplateById']>>>,
+    template: RangeTemplateRecord,
     currentUser?: AuthenticatedUser,
   ) {
     return Boolean(currentUser && template.ownerUserId !== currentUser.id);
@@ -1227,13 +1248,14 @@ export class RangeInstancesService {
     const jobId = instance.lastJobId;
     if (!instance.status.includes('failed')) return { ...instance, recoverySummary: null };
     const [job, steps] = jobId ? await Promise.all([
-      this.adminRepository.getProvisionJobById(jobId), this.adminRepository.listProvisionJobStepLogs(jobId),
+      this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as Promise<ProvisionJobRecord | null>,
+      this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
     ]) : [null, []];
     return { ...instance, recoverySummary: buildRangeRecoverySummary({ instance, job, steps }) };
   }
 
   private async withCreatorUsername<T extends { creatorUserId?: string | null }>(instance: T) {
-    const [normalizedInstance] = await attachCreatedByUsernames(this.adminRepository, [instance]);
+    const [normalizedInstance] = await attachCreatedByUsernames(this.prisma, [instance]);
     return normalizedInstance;
   }
 
@@ -1249,10 +1271,10 @@ export class RangeInstancesService {
       return null;
     }
 
-    return (await this.adminRepository.getRangeTemplateById(instance.templateId))?.revision ?? null;
+    return (await getRangeTemplateByIdQuery(this.prisma, instance.templateId))?.revision ?? null;
   }
 
-  private async resolveNodeFacts(instance: Awaited<ReturnType<AdminRepository['getRangeInstanceById']>>) {
+  private async resolveNodeFacts(instance: RangeInstanceRecord | null) {
     const hostIds = instance?.resourceSummary?.hostIds ?? null;
 
     if (!hostIds || Object.keys(hostIds).length === 0) {
@@ -1404,7 +1426,7 @@ export class RangeInstancesService {
       await Promise.all(
         uniqueAssetIds.map(async (assetId) => [
           assetId,
-          await this.adminRepository.getPlatformImageAssetById(assetId),
+          await getPlatformImageAssetByIdQuery(this.prisma, assetId),
         ] as const),
       ),
     );
@@ -1419,7 +1441,7 @@ export class RangeInstancesService {
       await Promise.all(
         uniqueSnapshotIds.map(async (snapshotId) => [
           snapshotId,
-          await this.adminRepository.getImageSnapshotById(snapshotId),
+          await this.prisma.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as CloudImageSnapshotRecord | null,
         ] as const),
       ),
     );
@@ -1484,7 +1506,7 @@ export class RangeInstancesService {
     metadata: Parameters<typeof validateRangeInstanceDraftPayload>[1],
     sourceGraph?: Record<string, unknown> | null,
   ) {
-    const imageOsHints = await resolveTemplateImageOsHints(this.adminRepository, input.draftTopologyGraph, sourceGraph);
+    const imageOsHints = await resolveTemplateImageOsHints(this.prisma, input.draftTopologyGraph, sourceGraph);
     return validateRangeInstanceDraftPayload(input, metadata, sourceGraph, imageOsHints);
   }
 
@@ -1496,10 +1518,10 @@ export class RangeInstancesService {
       this.readRecord(instance.runtimeCompiledProvisionSpec)?.topology,
     );
     const sourceTemplateVersion = instance.sourceTemplateVersionId
-      ? await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId)
+      ? (await this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as RangeTemplateVersionRecord | null)
       : null;
     const sourceTemplate = instance.templateId
-      ? await this.adminRepository.getRangeTemplateById(instance.templateId)
+      ? await getRangeTemplateByIdQuery(this.prisma, instance.templateId)
       : null;
     const name = this.readNonEmptyString(metadata?.name) ?? this.readNonEmptyString(instance.name);
     const slug =
@@ -1567,7 +1589,7 @@ export class RangeInstancesService {
       throw new ConflictException('Range instance source template module path is unavailable');
     }
 
-    const sourceTemplateVersion = await this.adminRepository.getRangeTemplateVersionById(instance.sourceTemplateVersionId);
+    const sourceTemplateVersion = (await this.prisma.rangeTemplateVersion.findUnique({ where: { id: instance.sourceTemplateVersionId } }) as unknown as RangeTemplateVersionRecord | null);
     const sourceModulePath = this.readNonEmptyString(sourceTemplateVersion?.modulePathOrRef);
 
     if (!sourceModulePath) {
@@ -1615,7 +1637,7 @@ export class RangeInstancesService {
   }
 
   private resolveFrozenSourceTopologySpec(
-    sourceTemplateVersion: Awaited<ReturnType<AdminRepository['getRangeTemplateVersionById']>> | undefined,
+    sourceTemplateVersion: RangeTemplateVersionRecord | null | undefined,
   ): RangeTemplateTopologySpec | null {
     if (!sourceTemplateVersion) {
       return null;

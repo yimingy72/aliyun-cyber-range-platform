@@ -1,4 +1,4 @@
-import type { BillingLedgerResourceRecord, BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingSourceJob, ProvisionJobStepLogRecord, BillingSourceInstance } from './admin-record.types';
 import { isOpenStackIdentifier } from './openstack-types';
 import { readSingleInstanceCreationRejection } from './single-instance-creation-rejection';
 

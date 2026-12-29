@@ -1,5 +1,6 @@
 import { BadGatewayException, ConflictException } from '@nestjs/common';
-import type { AdminRepository, BillingLedgerResourceType, RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
+import type { BillingLedgerResourceRecord, BillingLedgerResourceType, RangeInstanceRecord, RangeResourceSummary } from './admin-record.types';
+import type { PrismaDb } from '../database/admin-transactions.service';
 import { isOpenStackIdentifier } from './openstack-types';
 import { createOpenStackClientForProvisioning } from '../provisioning/openstack-flavor-scheduler';
 import type { SystemCloudAccountContext } from './system-config.service';
@@ -18,7 +19,7 @@ function sameWorkspace(a: { cloudWorkspaceId?: string }, b: { cloudWorkspaceId?:
 export async function readOpenStackSingleRecordedResourceStatus(
   instance: RangeInstanceRecord,
   account: SystemCloudAccountContext,
-  repository: AdminRepository,
+  prisma: PrismaDb,
 ) {
   const config = instance.singleInstanceConfig;
   if (
@@ -45,7 +46,7 @@ export async function readOpenStackSingleRecordedResourceStatus(
       context.regionId === config.regionId
     );
   };
-  const rows = await repository.listBillingLedgerResources({ rangeInstanceId: instance.id });
+  const rows = await prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
   for (const row of rows) {
     if (
       !sameWorkspace(row, instance) ||

@@ -1,8 +1,11 @@
-import { Inject, Injectable, ConflictException, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, ConflictException, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { getCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { listExecutionCloudWorkspaces, runInExecutionCloudWorkspace } from '../auth/background-cloud-workspace';
 import { SystemConfigService } from './system-config.service';
-import { ADMIN_REPOSITORY, type AdminRepository, type PackedImageArtifactRecord, type UpdatePackedImageArtifactInput } from './admin.repository';
+import type { BillingLedgerResourceRecord, CloudImageSnapshotRecord, PackedImageArtifactRecord, PlatformImageAssetRecord, ProvisionJobRecord, RangeInstanceRecord, UpdatePackedImageArtifactInput } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService, listPlatformImageAssetsQuery, PLATFORM_IMAGE_ASSET_TAG_INCLUDE, toPlatformImageAssetRecord } from '../database/admin-transactions.service';
+import { collectPlatformImageAssetQuery, createBillingLedgerResourceQuery, findBillingLedgerResourceQuery, getPlatformImageAssetByIdQuery, updateBillingLedgerResourceQuery } from '../database/admin-queries';
 import { CloudAccountContextsService, type CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import { buildAliyunTagParameters, buildBillingTags } from './billing-tagging';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
@@ -35,11 +38,15 @@ type TaskReader = Pick<SessionUserProfile, 'id' | 'role'>;
 @Injectable()
 export class PackedImagesService {
   private readonly rejectionChecks = new Map<string, number>();
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository, private readonly contexts: CloudAccountContextsService,
-    @Optional() private readonly systemConfigService?: SystemConfigService) {}
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService, private readonly contexts: CloudAccountContextsService,
+    @Optional() private readonly systemConfigService?: SystemConfigService, @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async listTasks(user: TaskReader, sourceId?: string) {
-    const rows = (await this.repository.listPackedImageArtifacts()).filter(row => this.canReadTask(row, user)
+    const all = await this.prisma.packedImageArtifact.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as PackedImageArtifactRecord[];
+    const rows = all.filter(row => this.canReadTask(row, user)
       && (!sourceId || row.sourceRangeInstanceId === sourceId)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     return Promise.all(rows.map(row => this.taskView(row)));
   }
@@ -70,9 +77,9 @@ export class PackedImagesService {
 
   private async taskView(row: PackedImageArtifactRecord) {
     const [asset, source, snapshot] = await Promise.all([
-      row.platformImageAssetId ? this.repository.getPlatformImageAssetById(row.platformImageAssetId) : null,
-      this.repository.getRangeInstanceById(row.sourceRangeInstanceId),
-      row.sourceSnapshotId ? this.repository.getImageSnapshotById(row.sourceSnapshotId) : null,
+      row.platformImageAssetId ? getPlatformImageAssetByIdQuery(this.prisma, row.platformImageAssetId) : null,
+      this.prisma.rangeInstance.findUnique({ where: { id: row.sourceRangeInstanceId } }) as unknown as Promise<RangeInstanceRecord | null>,
+      row.sourceSnapshotId ? this.prisma.cloudImageSnapshot.findUnique({ where: { id: row.sourceSnapshotId } }) as unknown as Promise<CloudImageSnapshotRecord | null> : null,
     ]);
     return packedImageTaskView(row, asset, source, snapshot);
   }
@@ -89,14 +96,14 @@ export class PackedImagesService {
       throw new ConflictException('无法确认源实例的完整磁盘清单，未提交镜像打包。');
     }
     const submissionToken = randomUUID();
-    const artifact = await this.repository.withSingleInstanceControlLock(async () => {
-      const existing = (await this.repository.listPackedImageArtifacts({ cloudAccountUid: input.cloudAccountUid, regionId: input.regionId,
-        sourceInstanceId: input.sourceInstanceId })).find(item => (item.cloudProvider ?? 'alibaba_cloud') === context.provider && ACTIVE.includes(item.status));
+    const artifact = await this.adminTx.withSingleInstanceControlLock(async () => {
+      const existing = (await this.prisma.packedImageArtifact.findMany({ where: { cloudAccountUid: input.cloudAccountUid, regionId: input.regionId,
+        sourceInstanceId: input.sourceInstanceId }, orderBy: { createdAt: 'desc' } }) as unknown as PackedImageArtifactRecord[]).find(item => (item.cloudProvider ?? 'alibaba_cloud') === context.provider && ACTIVE.includes(item.status));
       if (existing) throw new ConflictException({ message: '该实例已有尚未确认或清理中的打包任务，请先核验原任务，避免重复生成计费快照。', packedImageArtifactId: existing.id });
-      const source = await this.repository.getRangeInstanceById(input.sourceRangeInstanceId);
+      const source = await this.prisma.rangeInstance.findUnique({ where: { id: input.sourceRangeInstanceId } }) as unknown as RangeInstanceRecord | null;
       if (source) {
         assertPowerAllowsMutation(source);
-        const job = source.lastJobId && await this.repository.getProvisionJobById(source.lastJobId);
+        const job = source.lastJobId && await this.prisma.provisionJob.findUnique({ where: { id: source.lastJobId } });
         if (job && job.rangeInstanceId === source.id && job.jobType === 'change_expiry' && ['pending', 'running'].includes(job.status))
           throw new ConflictException('实例正在修改回收时间，请等待完成后打包镜像。');
       }
@@ -105,52 +112,54 @@ export class PackedImagesService {
       const sourceSnapshotBaseline = await collectAliyunPackSnapshotBaseline({ ...context, cloudAccountContextId: context.id }, identity);
       // Missing audit permissions or inventory cannot block a pack or trigger another create.
       // Keep the artifact; source-ECS billing remains pending without this historical baseline.
-      return this.repository.createPackedImageArtifact({ ...identity,
-        ...(sourceSnapshotBaseline ? { sourceSnapshotBaseline } : {}), ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
-        leaseToken: submissionToken, leaseExpiresAt: new Date(Date.now() + 300_000) });
+      return this.prisma.packedImageArtifact.create({ data: { ...identity,
+        ...(sourceSnapshotBaseline ? { sourceSnapshotBaseline: sourceSnapshotBaseline as any } : {}), ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
+        leaseToken: submissionToken, leaseExpiresAt: new Date(Date.now() + 300_000) } }) as unknown as Promise<PackedImageArtifactRecord>;
     });
     return { ...artifact, submissionToken };
   }
 
-  endSubmission(id: string, token: string) { return this.repository.releasePackedImageArtifactClaim(id, token); }
+  endSubmission(id: string, token: string) { return this.adminTx.releasePackedImageArtifactClaim(id, token); }
   updateClaimed(id: string, token: string, input: UpdatePackedImageArtifactInput) {
-    return this.repository.withPackedImageArtifactClaim(id, token, repo => repo.updatePackedImageArtifact(id, input));
+    return this.adminTx.withPackedImageArtifactClaim(id, token, tx => tx.packedImageArtifact.update({ where: { id }, data: input }) as unknown as Promise<PackedImageArtifactRecord>);
   }
 
-  async persistAsset(artifact: PackedImageArtifactRecord, snapshotId: string, repo: AdminRepository, available: boolean) {
-    const source = await repo.getImageSnapshotById(snapshotId);
+  async persistAsset(artifact: PackedImageArtifactRecord, snapshotId: string, db: PrismaService, available: boolean) {
+    const source = await db.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as unknown as CloudImageSnapshotRecord | null;
     if (!source || source.provider !== (artifact.cloudProvider ?? 'alibaba_cloud') || source.accountUid !== artifact.cloudAccountUid
       || source.regionId !== artifact.regionId || (source.cloudWorkspaceId ?? 'legacy-unbound') !== (artifact.cloudWorkspaceId ?? 'legacy-unbound')
       || source.scope !== 'custom' || source.imageId !== artifact.imageId || available && !source.isAvailable) throw new ConflictException('打包资产的镜像来源或冻结上下文不匹配。');
     const config = readPackedImageAssetConfig(artifact, artifact.assetConfigCiphertext);
-    const existing = (await repo.listPlatformImageAssets({ provider: source.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId }))
+    const existing = (await listPlatformImageAssetsQuery(db, { provider: source.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId }))
       .find(asset => asset.imageId === source.imageId);
     if (existing && (existing.ownerUserId !== artifact.ownerUserId
       || (existing.cloudWorkspaceId ?? 'legacy-unbound') !== (artifact.cloudWorkspaceId ?? 'legacy-unbound')
       || existing.sourceSnapshotId && existing.sourceSnapshotId !== source.id)) throw new ConflictException('打包镜像资产的 owner、工作空间或来源不匹配，拒绝接管。');
     if (artifact.platformImageAssetId && existing?.id !== artifact.platformImageAssetId) throw new ConflictException('打包资产关联不匹配，拒绝替换原归属。');
     const legacyIncomplete = !config && !existing?.defaultHostName && !existing?.defaultPassword;
-    const asset = await repo.collectPlatformImageAsset({ preserveExisting: true, snapshotId: source.id,
+    const asset = await collectPlatformImageAssetQuery(db, { preserveExisting: true, snapshotId: source.id,
       ...(config ?? { displayName: source.sourceImageName || source.imageId }), ownerUserId: artifact.ownerUserId, creatorUserId: artifact.creatorUserId ?? null, visibility: 'private' });
     // Legacy missing defaults remain NULL and disabled until an owner explicitly reviews them.
-    const platformImageAsset = await repo.setPlatformImageAssetEnabled(asset.id, available && (!legacyIncomplete || Boolean(existing?.enabled)));
+    const rawEnabled = await db.platformImageAsset.update({ where: { id: asset.id }, data: { enabled: available && (!legacyIncomplete || Boolean(existing?.enabled)) }, include: PLATFORM_IMAGE_ASSET_TAG_INCLUDE });
+    const platformImageAsset = toPlatformImageAssetRecord(rawEnabled as any);
     return { platformImageAsset, legacyIncomplete };
   }
 
   async restoreAsset(id: string, snapshotId: string, displayName: string) {
-    return this.withClaim(id, true, token => this.repository.withPackedImageArtifactClaim(id, token, async repo => {
-      const artifact = (await repo.getPackedImageArtifact(id))!;
-      const source = await repo.getImageSnapshotById(snapshotId);
+    return this.withClaim(id, true, token => this.adminTx.withPackedImageArtifactClaim(id, token, async tx => {
+      const artifact = (await tx.packedImageArtifact.findUnique({ where: { id } }) as unknown as PackedImageArtifactRecord)!;
+      const source = await tx.cloudImageSnapshot.findUnique({ where: { id: snapshotId } }) as unknown as CloudImageSnapshotRecord | null;
       if (artifact.status !== 'available' || !source?.isAvailable || source.imageId !== artifact.imageId) throw new ConflictException('打包镜像尚不可用或已进入清理，不能重新收录。');
-      const asset = await repo.collectPlatformImageAsset({ preserveExisting: true, snapshotId, displayName, ownerUserId: artifact.ownerUserId, creatorUserId: artifact.creatorUserId ?? null, visibility: 'private' });
-      await repo.updatePackedImageArtifact(id, { platformImageAssetId: asset.id });
+      const asset = await collectPlatformImageAssetQuery(tx, { preserveExisting: true, snapshotId, displayName, ownerUserId: artifact.ownerUserId, creatorUserId: artifact.creatorUserId ?? null, visibility: 'private' });
+      await tx.packedImageArtifact.update({ where: { id }, data: { platformImageAssetId: asset.id } });
       // Recollecting a catalog asset does not restart billing or change the resource's creator.
-      for (const ledger of await repo.listBillingLedgerResources()) {
+      const ledgers = await tx.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+      for (const ledger of ledgers) {
         if (ledger.cloudAccountUid === artifact.cloudAccountUid && ledger.regionId === artifact.regionId
           && ledger.ownerUserId === artifact.ownerUserId && ledger.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id
           && (ledger.cloudResourceType === 'image' && ledger.cloudResourceId === artifact.imageId
             || ledger.cloudResourceType === 'snapshot' && artifact.backingSnapshotIds.includes(ledger.cloudResourceId))) {
-          await repo.updateBillingLedgerResource(ledger.id, { platformImageAssetId: asset.id });
+          await updateBillingLedgerResourceQuery(tx, ledger.id, { platformImageAssetId: asset.id });
         }
       }
       return asset;
@@ -158,14 +167,14 @@ export class PackedImagesService {
   }
 
   async hasPending(input: { regionId?: string; imageId?: string | null; sourceSnapshotId?: string | null; platformImageAssetId?: string | null }) {
-    const all = await this.repository.listPackedImageArtifacts(input.regionId ? { regionId: input.regionId } : {});
+    const all = await this.prisma.packedImageArtifact.findMany({ where: input.regionId ? { regionId: input.regionId } : {}, orderBy: { createdAt: 'desc' } }) as unknown as PackedImageArtifactRecord[];
     return all.some(item => ACTIVE.includes(item.status) && ((input.imageId && item.imageId === input.imageId) || (input.sourceSnapshotId && item.sourceSnapshotId === input.sourceSnapshotId) || (input.platformImageAssetId && item.platformImageAssetId === input.platformImageAssetId)));
   }
 
   async refreshPending() {
     const spaces = await runInSystemCloudWorkspaceScope(() => listExecutionCloudWorkspaces(this.systemConfigService));
     const allowed = spaces ? new Set(spaces.map(space => space.id)) : null;
-    const rows = (await runInSystemCloudWorkspaceScope(() => this.repository.listPackedImageArtifacts()))
+    const rows = ((await runInSystemCloudWorkspaceScope(() => this.prisma.packedImageArtifact.findMany({ orderBy: { createdAt: 'desc' } }))) as unknown as PackedImageArtifactRecord[])
       .filter(item => ACTIVE.includes(item.status) && (!allowed || item.cloudWorkspaceId && allowed.has(item.cloudWorkspaceId)))
       .sort((a, b) => (a.lastPolledAt?.getTime() ?? 0) - (b.lastPolledAt?.getTime() ?? 0)).slice(0, 20);
     let failed = false;
@@ -239,15 +248,15 @@ export class PackedImagesService {
       }
       const status = image.Status === 'Available' ? 'available' : /Failed|UnAvailable/i.test(image.Status) ? 'failed' : 'creating';
       phase = 'persist_catalog';
-      return await this.repository.withPackedImageArtifactClaim(id, token, async repo => {
-        await repo.upsertImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', snapshots: [{ imageId: image.ImageId, sourceImageName: image.ImageName || image.ImageId, minimumSystemDiskSize: image.ImageSize, status: image.Progress && image.Status !== 'Available' ? `${image.Status} ${image.Progress}` : image.Status, isAvailable: image.Status === 'Available', lastSyncedAt: new Date() }] });
-        const [source] = await repo.listImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', imageId: image.ImageId });
-        const { platformImageAsset, legacyIncomplete } = await this.persistAsset(artifact, source.id, repo, status === 'available');
-        const updated = await repo.updatePackedImageArtifact(id, { sourceSnapshotId: source.id, platformImageAssetId: platformImageAsset.id, status,
+      return await this.adminTx.withPackedImageArtifactClaim(id, token, async (tx, txAdmin) => {
+        await txAdmin.upsertImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', snapshots: [{ imageId: image.ImageId, sourceImageName: image.ImageName || image.ImageId, minimumSystemDiskSize: image.ImageSize, status: image.Progress && image.Status !== 'Available' ? `${image.Status} ${image.Progress}` : image.Status, isAvailable: image.Status === 'Available', lastSyncedAt: new Date() }] });
+        const [source] = await tx.cloudImageSnapshot.findMany({ where: { provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', imageId: image.ImageId }, orderBy: { createdAt: 'desc' } });
+        const { platformImageAsset, legacyIncomplete } = await this.persistAsset(artifact, source.id, tx, status === 'available');
+        const updated = await tx.packedImageArtifact.update({ where: { id }, data: { sourceSnapshotId: source.id, platformImageAssetId: platformImageAsset.id, status,
           ...(['available', 'failed'].includes(status) ? { completedAt: new Date() } : {}),
-          errorMessage: status === 'failed' ? encodePackedImageDiagnostic({ phase: 'create_image', cloudErrorCode: image.Status }) : legacyIncomplete ? encodePackedImageDiagnostic({ phase: 'persist_asset', cloudErrorCode: 'OriginalDefaultsMissing' }) : null });
-        await this.upsertLedger(updated, image.ImageId, 'image', undefined, repo);
-        for (const sid of updated.backingSnapshotIds) await this.upsertLedger(updated, sid, 'snapshot', undefined, repo);
+          errorMessage: status === 'failed' ? encodePackedImageDiagnostic({ phase: 'create_image', cloudErrorCode: image.Status }) : legacyIncomplete ? encodePackedImageDiagnostic({ phase: 'persist_asset', cloudErrorCode: 'OriginalDefaultsMissing' }) : null } }) as unknown as PackedImageArtifactRecord;
+        await this.upsertLedger(updated, image.ImageId, 'image', undefined, tx);
+        for (const sid of updated.backingSnapshotIds) await this.upsertLedger(updated, sid, 'snapshot', undefined, tx);
         return updated;
       });
     } catch (error) {
@@ -259,7 +268,7 @@ export class PackedImagesService {
   }
 
   async cleanup(snapshotId: string, currentUser: SessionUserProfile) {
-    const [artifact] = await this.repository.listPackedImageArtifacts({ sourceSnapshotId: snapshotId });
+    const [artifact] = await this.prisma.packedImageArtifact.findMany({ where: { sourceSnapshotId: snapshotId }, orderBy: { createdAt: 'desc' } }) as unknown as PackedImageArtifactRecord[];
     if (!artifact) throw new ConflictException('仅支持有完整来源记录的新平台打包镜像；旧镜像或外部快照不能自动回收。');
     if (currentUser.role !== 'admin' && artifact.ownerUserId !== currentUser.id) throw new ForbiddenException('镜像不属于当前用户。');
     if (artifact.status === 'deleted') return this.cleanupView(artifact);
@@ -309,23 +318,23 @@ export class PackedImagesService {
       if (image || artifact.status !== 'deleting') {
         for (const sid of artifact.backingSnapshotIds) await this.assertExclusiveSnapshot(artifact, context, sid);
       }
-      const reservation = await this.repository.guardCloudImageRemoval(source, true);
+      const reservation = await this.adminTx.guardCloudImageRemoval(source, true);
       if (image && !reservation) throw new ConflictException('云镜像删除尚未确认。');
       try {
         if (artifact.status !== 'deleting') artifact = await this.updateClaimed(artifact.id, token, { status: 'deleting', errorMessage: null });
       } catch (error) {
-        if (reservation) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+        if (reservation) await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
         throw error;
       }
       if (image && reservation) {
         try {
           await this.rpc(context, 'DeleteImage', { ImageId: source.imageId, Force: 'false' });
         } catch (error) {
-          if (isImageDeletionRejection(error)) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+          if (isImageDeletionRejection(error)) await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
           throw error;
         }
       }
-      await this.repository.disableCloudImageAssets(source);
+      await this.adminTx.disableCloudImageAssets(source);
       if (image && (await this.describeImages(context, { ImageId: source.imageId })).length) throw new ConflictException('云镜像删除尚未确认。');
       artifact = await this.updateClaimed(artifact.id, token, { cloudImageDeletedAt: new Date(), errorMessage: null });
     }
@@ -343,12 +352,12 @@ export class PackedImagesService {
       artifact = await this.updateClaimed(artifact.id, token, { deletedSnapshotIds: [...artifact.deletedSnapshotIds, sid] });
       await this.releaseLedger(artifact, sid, 'snapshot', token);
     }
-    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async repo => {
+    return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
       if (artifact.sourceSnapshotId) {
-        await repo.deletePlatformImageAssetsBySnapshotId(artifact.sourceSnapshotId);
-        await repo.upsertImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', snapshots: [{ imageId: artifact.imageId!, sourceImageName: artifact.imageId!, status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() }] });
+        await tx.platformImageAsset.deleteMany({ where: { sourceSnapshotId: artifact.sourceSnapshotId } });
+        await txAdmin.upsertImageSnapshots({ provider: context.provider, accountUid: artifact.cloudAccountUid, regionId: artifact.regionId, scope: 'custom', snapshots: [{ imageId: artifact.imageId!, sourceImageName: artifact.imageId!, status: 'Deleted', isAvailable: false, lastSyncedAt: new Date() }] });
       }
-      return repo.updatePackedImageArtifact(artifact.id, { status: 'deleted', completedAt: new Date(), errorMessage: null });
+      return tx.packedImageArtifact.update({ where: { id: artifact.id }, data: { status: 'deleted', completedAt: new Date(), errorMessage: null } }) as unknown as Promise<PackedImageArtifactRecord>;
     });
   }
 
@@ -393,7 +402,8 @@ export class PackedImagesService {
   private async assertSnapshotProof(artifact: PackedImageArtifactRecord, snapshot: Snapshot) {
     const tags = cloudTags(snapshot.Tags);
     if (!this.isFreshSourceSnapshot(artifact, snapshot) || tags.PlatformPackedImageArtifactId !== artifact.id || tags.PlatformUserId !== artifact.ownerUserId || tags.CreatedBy !== 'cyber-range-platform') throw new ConflictException('快照来源或 owner 证明不匹配。');
-    const ledger = (await this.repository.listBillingLedgerResources()).find(item => item.cloudProvider === (artifact.cloudProvider ?? 'alibaba_cloud') && item.cloudAccountUid === artifact.cloudAccountUid && item.regionId === artifact.regionId && item.cloudResourceType === 'snapshot' && item.cloudResourceId === snapshot.SnapshotId && item.ownerUserId === artifact.ownerUserId && item.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id);
+    const ledgers = await this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+    const ledger = ledgers.find(item => item.cloudProvider === (artifact.cloudProvider ?? 'alibaba_cloud') && item.cloudAccountUid === artifact.cloudAccountUid && item.regionId === artifact.regionId && item.cloudResourceType === 'snapshot' && item.cloudResourceId === snapshot.SnapshotId && item.ownerUserId === artifact.ownerUserId && item.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id);
     if (!ledger) throw new ConflictException('快照缺少匹配的打包台账证明。');
   }
 
@@ -405,28 +415,29 @@ export class PackedImagesService {
     if (snapshot.Usage === 'disk' || snapshot.Usage === 'image_disk') throw new ConflictException('快照被磁盘使用，拒绝回收。');
   }
 
-  async upsertLedger(artifact: PackedImageArtifactRecord, cloudResourceId: string, cloudResourceType: 'image' | 'snapshot', token?: string, repo = this.repository): Promise<void> {
-    if (token) return this.repository.withPackedImageArtifactClaim(artifact.id, token, claimed => this.upsertLedger(artifact, cloudResourceId, cloudResourceType, undefined, claimed));
+  async upsertLedger(artifact: PackedImageArtifactRecord, cloudResourceId: string, cloudResourceType: 'image' | 'snapshot', token?: string, db: PrismaService = this.prisma): Promise<void> {
+    if (token) return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, claimed => this.upsertLedger(artifact, cloudResourceId, cloudResourceType, undefined, claimed));
     const provider = artifact.cloudProvider ?? 'alibaba_cloud';
-    const existing = await repo.findBillingLedgerResource({ cloudProvider: provider, regionId: artifact.regionId, cloudResourceId, cloudResourceType });
+    const existing = await findBillingLedgerResourceQuery(db, { cloudProvider: provider, regionId: artifact.regionId, cloudResourceId, cloudResourceType });
     if (existing && (existing.cloudAccountUid !== artifact.cloudAccountUid || existing.ownerUserId !== artifact.ownerUserId || (existing.tagsSnapshot.PlatformPackedImageArtifactId && existing.tagsSnapshot.PlatformPackedImageArtifactId !== artifact.id))) throw new ConflictException('资源台账 owner、来源或云账号不匹配。');
-    const sourceInstance = await repo.getRangeInstanceById(artifact.sourceRangeInstanceId);
-    const sourceEcs = await repo.findBillingLedgerResource({ cloudProvider: provider, regionId: artifact.regionId, cloudResourceId: artifact.sourceInstanceId, cloudResourceType: 'ecs' });
+    const sourceInstance = await db.rangeInstance.findUnique({ where: { id: artifact.sourceRangeInstanceId } }) as unknown as RangeInstanceRecord | null;
+    const sourceEcs = await findBillingLedgerResourceQuery(db, { cloudProvider: provider, regionId: artifact.regionId, cloudResourceId: artifact.sourceInstanceId, cloudResourceType: 'ecs' });
     const provenSourceEcs = sourceEcs?.cloudAccountUid === artifact.cloudAccountUid && sourceEcs.ownerUserId === artifact.ownerUserId && sourceEcs.rangeInstanceId === artifact.sourceRangeInstanceId ? sourceEcs : null;
-    const sourceJob = (await repo.listProvisionJobs(artifact.sourceRangeInstanceId)).filter(job => job.rangeInstanceId === artifact.sourceRangeInstanceId && job.jobType === 'create' && job.status === 'succeeded').sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
+    const jobs = await db.provisionJob.findMany({ where: { rangeInstanceId: artifact.sourceRangeInstanceId }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
+    const sourceJob = jobs.filter(job => job.rangeInstanceId === artifact.sourceRangeInstanceId && job.jobType === 'create' && job.status === 'succeeded').sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
     const tagsSnapshot: Record<string, string> = { ...this.tags(artifact), CloudProvider: provider, CloudAccountUid: artifact.cloudAccountUid, CloudAccountContextId: artifact.cloudAccountContextId };
     const singleInstanceBatchId = provenSourceEcs?.singleInstanceBatchId ?? sourceInstance?.singleInstanceBatchId ?? existing?.singleInstanceBatchId ?? null;
     if (singleInstanceBatchId) tagsSnapshot.SingleInstanceBatchId = singleInstanceBatchId;
     const data = { billingScope: 'user' as const, ownerUserId: artifact.ownerUserId, rangeInstanceId: artifact.sourceRangeInstanceId, singleInstanceBatchId, sourceProvisionJobId: provenSourceEcs?.sourceProvisionJobId ?? existing?.sourceProvisionJobId ?? sourceJob?.id ?? null, platformImageAssetId: artifact.platformImageAssetId, releasedAt: null, tagsSnapshot };
-    if (existing) await repo.updateBillingLedgerResource(existing.id, data);
-    else await repo.createBillingLedgerResource({ ...data, cloudProvider: provider, cloudAccountUid: artifact.cloudAccountUid, regionId: artifact.regionId, cloudResourceId, cloudResourceType, billingStartAt: artifact.createdAt });
+    if (existing) await updateBillingLedgerResourceQuery(db, existing.id, data);
+    else await createBillingLedgerResourceQuery(db, { ...data, cloudProvider: provider, cloudAccountUid: artifact.cloudAccountUid, regionId: artifact.regionId, cloudResourceId, cloudResourceType, billingStartAt: artifact.createdAt });
   }
 
   private async releaseLedger(artifact: PackedImageArtifactRecord, id: string, type: 'image' | 'snapshot', token: string) {
-    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async repo => {
-      const rows = await repo.listBillingLedgerResources();
+    return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async tx => {
+      const rows = await tx.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
       for (const item of rows.filter(item => item.cloudProvider === (artifact.cloudProvider ?? 'alibaba_cloud') && item.cloudAccountUid === artifact.cloudAccountUid && item.regionId === artifact.regionId && item.cloudResourceId === id && item.cloudResourceType === type && item.tagsSnapshot.PlatformPackedImageArtifactId === artifact.id && !item.releasedAt)) {
-        await repo.updateBillingLedgerResource(item.id, { releasedAt: new Date() });
+        await updateBillingLedgerResourceQuery(tx, item.id, { releasedAt: new Date() });
       }
     });
   }
@@ -521,13 +532,16 @@ export class PackedImagesService {
     }
 
     const submissionToken = randomUUID();
-    const artifact = await this.repository.withSingleInstanceControlLock(async () => {
+    const artifact = await this.adminTx.withSingleInstanceControlLock(async () => {
       const existing = (
-        await this.repository.listPackedImageArtifacts({
-          cloudAccountUid: input.cloudAccountUid,
-          regionId: input.regionId,
-          sourceInstanceId: input.sourceInstanceId,
-        })
+        await this.prisma.packedImageArtifact.findMany({
+          where: {
+            cloudAccountUid: input.cloudAccountUid,
+            regionId: input.regionId,
+            sourceInstanceId: input.sourceInstanceId,
+          },
+          orderBy: { createdAt: 'desc' },
+        }) as unknown as PackedImageArtifactRecord[]
       ).find((item) => (item.cloudProvider ?? 'alibaba_cloud') === 'openstack' && ACTIVE.includes(item.status));
       if (existing) {
         throw new ConflictException({
@@ -536,7 +550,7 @@ export class PackedImagesService {
         });
       }
 
-      const source = await this.repository.getRangeInstanceById(input.sourceRangeInstanceId);
+      const source = await this.prisma.rangeInstance.findUnique({ where: { id: input.sourceRangeInstanceId } }) as unknown as RangeInstanceRecord | null;
       if (source) {
         if (source.cloudProvider !== 'openstack') {
           throw new ConflictException('源实例云厂商与 OpenStack 打包上下文不匹配。');
@@ -550,7 +564,7 @@ export class PackedImagesService {
           throw new ConflictException('源节点物理实例 ID 与记录不一致，未提交镜像打包。');
         }
         assertPowerAllowsMutation(source);
-        const job = source.lastJobId && (await this.repository.getProvisionJobById(source.lastJobId));
+        const job = source.lastJobId && (await this.prisma.provisionJob.findUnique({ where: { id: source.lastJobId } }));
         if (
           job &&
           job.rangeInstanceId === source.id &&
@@ -589,13 +603,15 @@ export class PackedImagesService {
         fallbackDiskSizeGiB,
         observedAt: new Date().toISOString(),
       };
-      return this.repository.createPackedImageArtifact({
-        ...identity,
-        sourceSnapshotBaseline,
-        ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
-        leaseToken: submissionToken,
-        leaseExpiresAt: new Date(Date.now() + 300_000),
-      });
+      return this.prisma.packedImageArtifact.create({
+        data: {
+          ...identity,
+          sourceSnapshotBaseline: sourceSnapshotBaseline as any,
+          ...(assetConfigCiphertext ? { assetConfigCiphertext } : {}),
+          leaseToken: submissionToken,
+          leaseExpiresAt: new Date(Date.now() + 300_000),
+        },
+      }) as unknown as Promise<PackedImageArtifactRecord>;
     });
 
     try {
@@ -624,12 +640,12 @@ export class PackedImagesService {
         throw new PackedImageCloudError('create_response', 'MissingImageId');
       }
 
-      const updated = await this.repository.withPackedImageArtifactClaim(
+      const updated = await this.adminTx.withPackedImageArtifactClaim(
         artifact.id,
         submissionToken,
-        async (repo) => {
+        async (tx, txAdmin) => {
           const syncedAt = new Date();
-          await repo.upsertImageSnapshots({
+          await txAdmin.upsertImageSnapshots({
             provider: 'openstack',
             accountUid: artifact.cloudAccountUid,
             regionId: artifact.regionId,
@@ -645,30 +661,39 @@ export class PackedImagesService {
               },
             ],
           });
-          const [snapshot] = await repo.listImageSnapshots({
-            provider: 'openstack',
-            accountUid: artifact.cloudAccountUid,
-            regionId: artifact.regionId,
-            scope: 'custom',
-            imageId,
-          });
-          let nextArtifact = await repo.updatePackedImageArtifact(artifact.id, {
-            imageId,
-            status: 'creating',
-            ...(snapshot ? { sourceSnapshotId: snapshot.id } : {}),
-            errorMessage: null,
-          });
-          if (snapshot) {
-            const { platformImageAsset } = await this.persistAsset(nextArtifact, snapshot.id, repo, false);
-            nextArtifact = await repo.updatePackedImageArtifact(artifact.id, {
+          const [snapshot] = await tx.cloudImageSnapshot.findMany({
+            where: {
+              provider: 'openstack',
+              accountUid: artifact.cloudAccountUid,
+              regionId: artifact.regionId,
+              scope: 'custom',
               imageId,
-              sourceSnapshotId: snapshot.id,
-              platformImageAssetId: platformImageAsset.id,
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          let nextArtifact = await tx.packedImageArtifact.update({
+            where: { id: artifact.id },
+            data: {
+              imageId,
               status: 'creating',
+              ...(snapshot ? { sourceSnapshotId: snapshot.id } : {}),
               errorMessage: null,
-            });
+            },
+          }) as unknown as PackedImageArtifactRecord;
+          if (snapshot) {
+            const { platformImageAsset } = await this.persistAsset(nextArtifact, snapshot.id, tx, false);
+            nextArtifact = await tx.packedImageArtifact.update({
+              where: { id: artifact.id },
+              data: {
+                imageId,
+                sourceSnapshotId: snapshot.id,
+                platformImageAssetId: platformImageAsset.id,
+                status: 'creating',
+                errorMessage: null,
+              },
+            }) as unknown as PackedImageArtifactRecord;
           }
-          await this.upsertLedger(nextArtifact, imageId, 'image', undefined, repo);
+          await this.upsertLedger(nextArtifact, imageId, 'image', undefined, tx);
           return nextArtifact;
         },
       );
@@ -693,7 +718,7 @@ export class PackedImagesService {
       }
       throw error;
     } finally {
-      await this.repository.releasePackedImageArtifactClaim(artifact.id, submissionToken).catch(() => undefined);
+      await this.adminTx.releasePackedImageArtifactClaim(artifact.id, submissionToken).catch(() => undefined);
     }
   }
 
@@ -747,9 +772,9 @@ export class PackedImagesService {
     const glanceImage = await client.getImage(artifact.imageId!, artifact.regionId);
 
     if (!glanceImage) {
-      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+      return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
         if (artifact.sourceSnapshotId) {
-          await repo.upsertImageSnapshots({
+          await txAdmin.upsertImageSnapshots({
             provider: 'openstack',
             accountUid: artifact.cloudAccountUid,
             regionId: artifact.regionId,
@@ -766,13 +791,16 @@ export class PackedImagesService {
           });
         }
         if (artifact.platformImageAssetId) {
-          await repo.setPlatformImageAssetEnabled(artifact.platformImageAssetId, false).catch(() => undefined);
+          await tx.platformImageAsset.update({ where: { id: artifact.platformImageAssetId }, data: { enabled: false } }).catch(() => undefined);
         }
-        return repo.updatePackedImageArtifact(artifact.id, {
-          status: 'failed',
-          completedAt: new Date(),
-          errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotFound' }),
-        });
+        return tx.packedImageArtifact.update({
+          where: { id: artifact.id },
+          data: {
+            status: 'failed',
+            completedAt: new Date(),
+            errorMessage: encodePackedImageDiagnostic({ phase: 'describe_image', cloudErrorCode: 'ImageNotFound' }),
+          },
+        }) as unknown as Promise<PackedImageArtifactRecord>;
       });
     }
 
@@ -784,41 +812,47 @@ export class PackedImagesService {
     const fallbackDiskSizeGiB = this.readOpenStackFallbackDiskSize(artifact);
 
     if (creating) {
-      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+      return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
         const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
-        await repo.upsertImageSnapshots({
+        await txAdmin.upsertImageSnapshots({
           provider: 'openstack',
           accountUid: artifact.cloudAccountUid,
           regionId: artifact.regionId,
           scope: 'custom',
           snapshots: [snapshotInput],
         });
-        const [source] = await repo.listImageSnapshots({
-          provider: 'openstack',
-          accountUid: artifact.cloudAccountUid,
-          regionId: artifact.regionId,
-          scope: 'custom',
-          imageId: glanceImage.id,
+        const [source] = await tx.cloudImageSnapshot.findMany({
+          where: {
+            provider: 'openstack',
+            accountUid: artifact.cloudAccountUid,
+            regionId: artifact.regionId,
+            scope: 'custom',
+            imageId: glanceImage.id,
+          },
+          orderBy: { createdAt: 'desc' },
         });
         let platformImageAssetId = artifact.platformImageAssetId;
         if (source && !platformImageAssetId) {
-          const { platformImageAsset } = await this.persistAsset(artifact, source.id, repo, false);
+          const { platformImageAsset } = await this.persistAsset(artifact, source.id, tx, false);
           platformImageAssetId = platformImageAsset.id;
         }
-        return repo.updatePackedImageArtifact(artifact.id, {
-          status: 'creating',
-          ...(source ? { sourceSnapshotId: source.id } : {}),
-          ...(platformImageAssetId ? { platformImageAssetId } : {}),
-          ...(mergedSnapshotIds.length ? { backingSnapshotIds: mergedSnapshotIds } : {}),
-          errorMessage: null,
-        });
+        return tx.packedImageArtifact.update({
+          where: { id: artifact.id },
+          data: {
+            status: 'creating',
+            ...(source ? { sourceSnapshotId: source.id } : {}),
+            ...(platformImageAssetId ? { platformImageAssetId } : {}),
+            ...(mergedSnapshotIds.length ? { backingSnapshotIds: mergedSnapshotIds } : {}),
+            errorMessage: null,
+          },
+        }) as unknown as Promise<PackedImageArtifactRecord>;
       });
     }
 
     if (failed) {
-      return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+      return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
         const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
-        await repo.upsertImageSnapshots({
+        await txAdmin.upsertImageSnapshots({
           provider: 'openstack',
           accountUid: artifact.cloudAccountUid,
           regionId: artifact.regionId,
@@ -826,52 +860,61 @@ export class PackedImagesService {
           snapshots: [{ ...snapshotInput, status: 'Failed', isAvailable: false }],
         });
         if (artifact.platformImageAssetId) {
-          await repo.setPlatformImageAssetEnabled(artifact.platformImageAssetId, false).catch(() => undefined);
+          await tx.platformImageAsset.update({ where: { id: artifact.platformImageAssetId }, data: { enabled: false } }).catch(() => undefined);
         }
-        return repo.updatePackedImageArtifact(artifact.id, {
-          status: 'failed',
-          completedAt: new Date(),
-          backingSnapshotIds: mergedSnapshotIds,
-          errorMessage: encodePackedImageDiagnostic({
-            phase: 'create_image',
-            cloudErrorCode: `ImageStatus_${glanceImage.status.replace(/[^A-Za-z0-9_.]/g, '_')}`,
-          }),
-        });
+        return tx.packedImageArtifact.update({
+          where: { id: artifact.id },
+          data: {
+            status: 'failed',
+            completedAt: new Date(),
+            backingSnapshotIds: mergedSnapshotIds,
+            errorMessage: encodePackedImageDiagnostic({
+              phase: 'create_image',
+              cloudErrorCode: `ImageStatus_${glanceImage.status.replace(/[^A-Za-z0-9_.]/g, '_')}`,
+            }),
+          },
+        }) as unknown as Promise<PackedImageArtifactRecord>;
       });
     }
 
     // Active: Ephemeral root-disk images legitimately have backingSnapshotIds = [];
     // Cinder boot-from-volume images carry snapshot_id(s) in block_device_mapping.
-    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+    return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
       const snapshotInput = mapOpenStackImageToSnapshot(glanceImage, new Date(), fallbackDiskSizeGiB);
-      await repo.upsertImageSnapshots({
+      await txAdmin.upsertImageSnapshots({
         provider: 'openstack',
         accountUid: artifact.cloudAccountUid,
         regionId: artifact.regionId,
         scope: 'custom',
         snapshots: [snapshotInput],
       });
-      const [source] = await repo.listImageSnapshots({
-        provider: 'openstack',
-        accountUid: artifact.cloudAccountUid,
-        regionId: artifact.regionId,
-        scope: 'custom',
-        imageId: glanceImage.id,
+      const [source] = await tx.cloudImageSnapshot.findMany({
+        where: {
+          provider: 'openstack',
+          accountUid: artifact.cloudAccountUid,
+          regionId: artifact.regionId,
+          scope: 'custom',
+          imageId: glanceImage.id,
+        },
+        orderBy: { createdAt: 'desc' },
       });
-      const { platformImageAsset, legacyIncomplete } = await this.persistAsset(artifact, source.id, repo, true);
-      const updated = await repo.updatePackedImageArtifact(artifact.id, {
-        sourceSnapshotId: source.id,
-        platformImageAssetId: platformImageAsset.id,
-        backingSnapshotIds: mergedSnapshotIds,
-        status: 'available',
-        completedAt: new Date(),
-        errorMessage: legacyIncomplete
-          ? encodePackedImageDiagnostic({ phase: 'persist_asset', cloudErrorCode: 'OriginalDefaultsMissing' })
-          : null,
-      });
-      await this.upsertLedger(updated, glanceImage.id, 'image', undefined, repo);
+      const { platformImageAsset, legacyIncomplete } = await this.persistAsset(artifact, source.id, tx, true);
+      const updated = await tx.packedImageArtifact.update({
+        where: { id: artifact.id },
+        data: {
+          sourceSnapshotId: source.id,
+          platformImageAssetId: platformImageAsset.id,
+          backingSnapshotIds: mergedSnapshotIds,
+          status: 'available',
+          completedAt: new Date(),
+          errorMessage: legacyIncomplete
+            ? encodePackedImageDiagnostic({ phase: 'persist_asset', cloudErrorCode: 'OriginalDefaultsMissing' })
+            : null,
+        },
+      }) as unknown as PackedImageArtifactRecord;
+      await this.upsertLedger(updated, glanceImage.id, 'image', undefined, tx);
       for (const sid of updated.backingSnapshotIds) {
-        await this.upsertLedger(updated, sid, 'snapshot', undefined, repo);
+        await this.upsertLedger(updated, sid, 'snapshot', undefined, tx);
       }
       return updated;
     });
@@ -938,14 +981,14 @@ export class PackedImagesService {
           artifact = await this.updateClaimed(artifact.id, token, { backingSnapshotIds: mergedIds });
         }
       }
-      const reservation = await this.repository.guardCloudImageRemoval(source, true);
+      const reservation = await this.adminTx.guardCloudImageRemoval(source, true);
       if (glanceImage && !reservation) throw new ConflictException('云镜像删除尚未确认。');
       try {
         if (artifact.status !== 'deleting') {
           artifact = await this.updateClaimed(artifact.id, token, { status: 'deleting', errorMessage: null });
         }
       } catch (error) {
-        if (reservation) await this.repository.restoreRejectedCloudImageRemoval(reservation);
+        if (reservation) await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
         throw error;
       }
       if (glanceImage && reservation) {
@@ -953,12 +996,12 @@ export class PackedImagesService {
           await client.deleteImage(source.imageId, { regionId: artifact.regionId, ignoreNotFound: true });
         } catch (error) {
           if (isImageDeletionRejection(error)) {
-            await this.repository.restoreRejectedCloudImageRemoval(reservation);
+            await this.adminTx.restoreRejectedCloudImageRemoval(reservation);
           }
           throw error;
         }
       }
-      await this.repository.disableCloudImageAssets(source);
+      await this.adminTx.disableCloudImageAssets(source);
       if (glanceImage) {
         const afterDelete = await client.getImage(source.imageId, artifact.regionId);
         const afterStatus = afterDelete?.status.trim().toLowerCase();
@@ -986,10 +1029,10 @@ export class PackedImagesService {
       await this.releaseLedger(artifact, sid, 'snapshot', token);
     }
 
-    return this.repository.withPackedImageArtifactClaim(artifact.id, token, async (repo) => {
+    return this.adminTx.withPackedImageArtifactClaim(artifact.id, token, async (tx, txAdmin) => {
       if (artifact.sourceSnapshotId) {
-        await repo.deletePlatformImageAssetsBySnapshotId(artifact.sourceSnapshotId);
-        await repo.upsertImageSnapshots({
+        await tx.platformImageAsset.deleteMany({ where: { sourceSnapshotId: artifact.sourceSnapshotId } });
+        await txAdmin.upsertImageSnapshots({
           provider: 'openstack',
           accountUid: artifact.cloudAccountUid,
           regionId: artifact.regionId,
@@ -1005,11 +1048,14 @@ export class PackedImagesService {
           ],
         });
       }
-      return repo.updatePackedImageArtifact(artifact.id, {
-        status: 'deleted',
-        completedAt: new Date(),
-        errorMessage: null,
-      });
+      return tx.packedImageArtifact.update({
+        where: { id: artifact.id },
+        data: {
+          status: 'deleted',
+          completedAt: new Date(),
+          errorMessage: null,
+        },
+      }) as unknown as Promise<PackedImageArtifactRecord>;
     });
   }
   private async boundContext(artifact: PackedImageArtifactRecord, token: string): Promise<LeasedContext> {
@@ -1017,20 +1063,20 @@ export class PackedImagesService {
     this.assertContext(artifact, context); return { ...context, artifactLease: { id: artifact.id, token } };
   }
   private async rpc<T = unknown>(context: LeasedContext, action: string, parameters: Record<string, string>) {
-    if (context.artifactLease && !await this.repository.renewPackedImageArtifactClaim(context.artifactLease.id, context.artifactLease.token, new Date(Date.now() + 300_000))) throw new ConflictException('打包资源操作租约已失效，请重试。');
+    if (context.artifactLease && !await this.adminTx.renewPackedImageArtifactClaim(context.artifactLease.id, context.artifactLease.token, new Date(Date.now() + 300_000))) throw new ConflictException('打包资源操作租约已失效，请重试。');
     return imageRpc<T>(context, action, parameters);
   }
   private async withClaim<T>(id: string, required: true, run: (token: string) => Promise<T>): Promise<T>;
   private async withClaim<T>(id: string, required: false, run: (token: string) => Promise<T>): Promise<T | PackedImageArtifactRecord>;
   private async withClaim<T>(id: string, required: boolean, run: (token: string) => Promise<T>): Promise<T | PackedImageArtifactRecord> {
     const token = randomUUID();
-    if (!await this.repository.claimPackedImageArtifact(id, token, new Date(Date.now() + 300_000))) {
+    if (!await this.adminTx.claimPackedImageArtifact(id, token, new Date(Date.now() + 300_000))) {
       if (required) throw new ConflictException('打包镜像正在验证或清理，请稍后使用同一目标重试。');
       return this.require(id);
     }
-    try { return await run(token); } finally { await this.repository.releasePackedImageArtifactClaim(id, token); }
+    try { return await run(token); } finally { await this.adminTx.releasePackedImageArtifactClaim(id, token); }
   }
-  private async require(id: string) { const row = await this.repository.getPackedImageArtifact(id); if (!row) throw new NotFoundException('Packed image artifact not found'); return row; }
+  private async require(id: string) { const row = await this.prisma.packedImageArtifact.findUnique({ where: { id } }) as unknown as PackedImageArtifactRecord | null; if (!row) throw new NotFoundException('Packed image artifact not found'); return row; }
   private cleanupView(artifact: PackedImageArtifactRecord) {
     return { removed: artifact.status === 'deleted', status: artifact.status, packedImageArtifactId: artifact.id, snapshotId: artifact.sourceSnapshotId, imageId: artifact.imageId, cloudAccountUid: artifact.cloudAccountUid, regionId: artifact.regionId, snapshotIds: artifact.backingSnapshotIds, deletedSnapshotIds: artifact.deletedSnapshotIds };
   }

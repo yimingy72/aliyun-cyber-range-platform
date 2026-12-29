@@ -1,4 +1,4 @@
-import type { AdminRepository, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
+import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, RangeResourceSummary } from './admin-record.types';
 import type { ResourceIdentity } from './resource-alert-types';
 import { buildProvisionJobEvidence } from './provision-job-evidence';
 import { isOpenStackCompositeOrUuid } from './openstack-account-client';
@@ -97,7 +97,7 @@ function contextMatches(context: any, account: {provider:string;accountUid:strin
     && ['cloudAccountContextId', 'regionId', 'zoneId'].every(field => typeof context[field] === 'string' && context[field] && context[field].length <= 192);
 }
 
-export async function readPatrolInventories(repository: Pick<AdminRepository, 'listProvisionJobStepLogs'>, instances: RangeInstanceRecord[], jobs: ProvisionJobRecord[],
+export async function readPatrolInventories(repository: { listProvisionJobStepLogs: (jobId: string) => Promise<ProvisionJobStepLogRecord[]> }, instances: RangeInstanceRecord[], jobs: ProvisionJobRecord[],
   account: { provider: string; accountUid: string; cloudWorkspaceId: string }): Promise<ProvenInventory[]> {
   const result: ProvenInventory[] = [];
   for (const instance of instances) {

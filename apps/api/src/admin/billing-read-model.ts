@@ -1,4 +1,4 @@
-import type { BillingLineItemRecord } from './admin.repository';
+import type { BillingLineItemRecord } from './admin-record.types';
 import { billingAmountFields, BillingDecimal } from './billing-amount';
 import { billingKey } from './billing-reconciliation-types';
 

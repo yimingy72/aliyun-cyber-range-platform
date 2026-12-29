@@ -1,7 +1,9 @@
 import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { toCsv } from '@aliyun-cyber-range/scenario-runtime/compiled';
 
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { PrismaService } from '../database/prisma.service';
+import { findVisiblePlatformUserById, listBillingAnomaliesQuery, listBillingLineItemsQuery } from '../database/admin-transactions.service';
 import { BillingDecimal, billingAmountFields } from './billing-amount';
 import {
   isOpenStackEstimatePayload,
@@ -15,15 +17,15 @@ import { billingExpenseScope } from './billing-expense-scope';
 import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
 import { isProvisionResourceCreationJob } from './provision-job-intent';
 
-import {
-  ADMIN_REPOSITORY,
-  AdminRepository,
-  type BillingAnomalyRecord,
-  type BillingLedgerResourceRecord,
-  type BillingLineItemRecord,
-  type ProvisionJobRecord,
-  type ProvisionJobStatus,
-} from './admin.repository';
+import type {
+  BillingAnomalyRecord,
+  BillingLedgerResourceRecord,
+  BillingLineItemRecord,
+  ProvisionJobRecord,
+  ProvisionJobStatus,
+  ProvisionJobStepLogRecord,
+  RangeInstanceRecord,
+} from './admin-record.types';
 import { billingDayText, resolveBillingWindow } from './billing-window';
 import { currentBillingRows, currentPlatformBillingProof, readPlatformBillingStartedAt } from './billing-current-scope';
 import { systemDiskBillingCoverage } from './billing-system-disk-coverage';
@@ -190,19 +192,19 @@ function paginate<T>(items: T[], input: BillingWindowInput): PaginatedResult<T> 
 export class BillingService {
   private readonly platformBillingStartedAt = readPlatformBillingStartedAt();
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     @Optional() private readonly openStackPricing?: OpenStackPricingService,
   ) {}
 
   async listWorkspaceMembers() {
-    return (await this.adminRepository.listPlatformUsers()).map(({ id, username }) => ({ id, username }));
+    return (await this.prisma.platformUser.findMany({ where: { isPlatformManager: false }, orderBy: { createdAt: 'desc' } })).map(({ id, username }) => ({ id, username }));
   }
 
   private async readPlatformItems(input: BillingWindowInput) {
     const window = resolveBillingWindow(input);
     const [items, proof] = await Promise.all([
-      this.adminRepository.listBillingLineItems({ startAt: window.startAt, endAt: window.endAt }),
-      loadPlatformBillingProof(this.adminRepository),
+      listBillingLineItemsQuery(this.prisma, { startAt: window.startAt, endAt: window.endAt }),
+      loadPlatformBillingProof(this.prisma),
     ]);
     return platformBillingItems(currentBillingRows(items, this.platformBillingStartedAt), this.readableProof(proof));
   }
@@ -214,15 +216,15 @@ export class BillingService {
   private async summaryData(input: BillingWindowInput) {
     const window = resolveBillingWindow(input);
     const [allLineItems, allAnomalies, fullProof] = await Promise.all([
-      this.adminRepository.listBillingLineItems({
+      listBillingLineItemsQuery(this.prisma, {
         startAt: window.startAt,
         endAt: window.endAt,
       }),
-      this.adminRepository.listBillingAnomalies({
+      listBillingAnomaliesQuery(this.prisma, {
         startAt: window.startAt,
         endAt: window.endAt,
       }),
-      loadPlatformBillingProof(this.adminRepository),
+      loadPlatformBillingProof(this.prisma),
     ]);
     const proof = this.readableProof(fullProof);
     const lineItems = currentBillingRows(allLineItems, this.platformBillingStartedAt);
@@ -311,8 +313,11 @@ export class BillingService {
       ids.add(`ledger:${ledger.id}`);
       pendingResources.set(type, ids);
     }
-    const diskCoverage = await systemDiskBillingCoverage(this.adminRepository,
-      resourcesWithoutBill.filter(item => item.cloudResourceType === 'disk'), ledgerResources, trackedLineItems);
+    const diskCoverage = await systemDiskBillingCoverage({
+      listRangeInstances: () => this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+      listProvisionJobs: () => this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, resourcesWithoutBill.filter(item => item.cloudResourceType === 'disk'), ledgerResources, trackedLineItems);
     if (diskCoverage.mappingPending.size) pendingResources.set('disk', new Set([...diskCoverage.mappingPending].map(id => `ledger:${id}`)));
     const reasons = {
       snapshot: '平台镜像或快照仍需补齐资源清单及费用明细；源 ECS 汇总可能包含其它快照，未将整组金额计入平台。',
@@ -410,7 +415,7 @@ export class BillingService {
             : !ledger.sourceProvisionJobId ? 'SOURCE_JOB_MISSING' : 'SOURCE_PROOF_UNVERIFIED';
           if (!storageSource && ledger.sourceProvisionJobId && ledger.cloudAccountUid && ledger.rangeInstanceId) {
             const id = ledger.sourceProvisionJobId;
-            if (!jobs.has(id)) jobs.set(id, this.adminRepository.getProvisionJobById(id));
+            if (!jobs.has(id)) jobs.set(id, this.prisma.provisionJob.findUnique({ where: { id } }) as unknown as Promise<ProvisionJobRecord | null>);
             const job = await jobs.get(id)!;
             if (!job) proofFailureReason = 'SOURCE_JOB_NOT_FOUND';
             else if (!inWorkspace(job)) proofFailureReason = 'SOURCE_JOB_WORKSPACE_MISMATCH';
@@ -436,7 +441,7 @@ export class BillingService {
   private async listUserSummaries(input: BillingWindowInput) {
     const window = resolveBillingWindow(input);
     const [platformUsers, fetchedLineItems] = await Promise.all([
-      this.adminRepository.listPlatformUsers(),
+      this.prisma.platformUser.findMany({ where: { isPlatformManager: false }, orderBy: { createdAt: 'desc' } }),
       this.readPlatformItems(input),
     ]);
     const lineItems = fetchedLineItems.filter(item => item.billingScope === 'user');
@@ -491,7 +496,7 @@ export class BillingService {
   async getUserSummary(userId: string, input: BillingWindowInput) {
     const window = resolveBillingWindow(input);
     const items = (await this.readPlatformItems(input)).filter(item => item.billingScope === 'user' && item.ownerUserId === userId);
-    const user = await this.adminRepository.getPlatformUserById(userId);
+    const user = await findVisiblePlatformUserById(this.prisma, userId);
     const launchCount = new Set((await this.groupBillingLineItems(items)).filter(group => group.kind !== 'unmatched' && group.provisionJobStatus === 'succeeded').map(group => group.sourceProvisionJobId)).size;
 
     return {
@@ -546,8 +551,8 @@ export class BillingService {
     const window = resolveBillingWindow(input);
 
     const [anomalies, proof] = await Promise.all([
-      this.adminRepository.listBillingAnomalies({ startAt: window.startAt, endAt: window.endAt }),
-      loadPlatformBillingProof(this.adminRepository),
+      listBillingAnomaliesQuery(this.prisma, { startAt: window.startAt, endAt: window.endAt }),
+      loadPlatformBillingProof(this.prisma),
     ]);
 
     const readable = this.readableProof(proof);
@@ -592,7 +597,7 @@ export class BillingService {
   }
 
   async exportUsersCsv(input: BillingWindowInput) {
-    const [platformUsers, allItems] = await Promise.all([this.adminRepository.listPlatformUsers(), this.readPlatformItems(input)]);
+    const [platformUsers, allItems] = await Promise.all([this.prisma.platformUser.findMany({ where: { isPlatformManager: false }, orderBy: { createdAt: 'desc' } }), this.readPlatformItems(input)]);
     const items = allItems.filter(item => item.billingScope === 'user');
     const usernames = new Map(platformUsers.map(user => [user.id, user.username]));
     for (const item of items) if (item.ownerUserId && !usernames.has(item.ownerUserId)) usernames.set(item.ownerUserId, item.ownerUserId);
@@ -640,7 +645,7 @@ export class BillingService {
 
   private async attachOwnerUsernames(groups: BillingLaunchGroup[]) {
     const ownerUserIds = [...new Set(groups.flatMap((group) => (group.ownerUserId ? [group.ownerUserId] : [])))];
-    const users = await Promise.all(ownerUserIds.map((userId) => this.adminRepository.getPlatformUserById(userId)));
+    const users = await Promise.all(ownerUserIds.map((userId) => findVisiblePlatformUserById(this.prisma, userId)));
     const usernameById = new Map(
       users.flatMap((user) => (user ? [[user.id, user.username] as const] : [])),
     );
@@ -653,9 +658,9 @@ export class BillingService {
 
   private async groupBillingLineItems(lineItems: BillingLineItemRecord[]): Promise<BillingLaunchGroup[]> {
     const [ledgerResources, instances, jobs] = await Promise.all([
-      this.adminRepository.listBillingLedgerResources(),
-      this.adminRepository.listRangeInstances(),
-      this.adminRepository.listProvisionJobs(),
+      this.prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<BillingLedgerResourceRecord[]>,
+      this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+      this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
     ]);
     const ledgerById = new Map(ledgerResources.map((ledger) => [ledger.id, ledger]));
     const instanceById = new Map(instances.map((instance) => [instance.id, instance]));

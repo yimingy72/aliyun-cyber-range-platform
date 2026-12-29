@@ -1,5 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { ADMIN_REPOSITORY, type AdminRepository, type CloudProvider, type HostCloudReleaseDeadline, type ProvisionJobRecord, type RangeInstanceRecord } from './admin.repository';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import type { CloudProvider, HostCloudReleaseDeadline, ProvisionJobRecord, RangeInstanceRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService, findVisiblePlatformUserById } from '../database/admin-transactions.service';
+import { appendOperationAuditEventQuery } from '../database/admin-queries';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { SystemConfigService } from './system-config.service';
 import { InstancePowerService } from './instance-power.service';
@@ -19,9 +22,22 @@ const snapshot = (expiryPlan: ExpiryPlan) => ({ draftRevision: 0, topologyGraph:
 
 @Injectable()
 export class InstanceExpiryService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService,
     private readonly power: InstancePowerService, private readonly config: SystemConfigService,
-    private readonly cloud: InstancePowerCloudClient) {}
+    private readonly cloud: InstancePowerCloudClient, @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
+
+  private listExpiryJobs(instanceIds: string[], filter: { status?: ProvisionJobRecord['status']; delegatedActorId?: string; take?: number } = {}) {
+    return this.prisma.provisionJob.findMany({
+      where: {
+        rangeInstanceId: { in: instanceIds }, jobType: 'change_expiry', status: filter.status,
+        ...(filter.delegatedActorId !== undefined ? { triggeredBy: filter.delegatedActorId, topologySnapshot: { path: ['expiryPlan', 'workspaceTiming'], equals: 'expiry' } } : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: filter.take,
+    }) as unknown as Promise<ProvisionJobRecord[]>;
+  }
 
   validateTime(value: unknown, checkFuture = true, provider: CloudProvider = 'alibaba_cloud'): string {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
@@ -45,7 +61,7 @@ export class InstanceExpiryService {
   async list(target: PowerTarget, actor: Actor) {
     const rows = await this.power.targets(target, actor, 'expiry');
     const delegated = this.power.timingScope(target, rows[0], actor, 'expiry');
-    const jobs = await this.repository.listInstanceExpiryJobs(rows.map(row => row.id), { take: 100, delegatedActorId: delegated ? actor.id : undefined });
+    const jobs = await this.listExpiryJobs(rows.map(row => row.id), { take: 100, delegatedActorId: delegated ? actor.id : undefined });
     return { instances: rows.map(row => ({ id: row.id, name: row.name, status: row.status, expiresAt: row.expiresAt })),
       jobs: jobs.map(job => ({ id: job.id, instanceId: job.rangeInstanceId, status: job.status,
         previousExpiresAt: job.topologySnapshot?.expiryPlan?.expiresAt, requestedExpiresAt: job.topologySnapshot?.expiryPlan?.requestedExpiresAt,
@@ -68,13 +84,13 @@ export class InstanceExpiryService {
     if (provider === 'openstack') {
       return this.previewOpenStack(target, actor, rows, candidates, at);
     }
-    const jobs = await this.repository.listInstanceExpiryJobs(candidates.map(row => row.id), { status: 'failed' });
+    const jobs = await this.listExpiryJobs(candidates.map(row => row.id), { status: 'failed' });
     for (const row of candidates) {
       if (!this.power.timingScope(target, row, actor, 'expiry')) assertPrivateInstanceUse(row, '修改回收时间');
       if (!row.expiresAt || row.expiresAt.getTime() <= Date.now() + 5 * 60_000) throw new ConflictException('实例已到期或距原回收时间不足 5 分钟，不能再改期。');
       if (row.powerControl?.schedule?.status === 'scheduled') throw new ConflictException('已有启停预约，请先取消预约，修改回收时间后重新预约。');
       for (const job of jobs.filter(job => job.rangeInstanceId === row.id)) {
-        const steps = await this.repository.listProvisionJobStepLogs(job.id);
+        const steps = await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } });
         if (steps.some(step => step.stepName.startsWith('expiry_intent:') && !steps.some(other =>
           ['expiry_verified:', 'expiry_rejected:'].some(prefix => other.stepName === prefix + step.stepName.slice('expiry_intent:'.length)))))
           throw new ConflictException('上次回收时间修改结果待核验，请先核验原任务，不能重复提交。');
@@ -96,31 +112,34 @@ export class InstanceExpiryService {
     const preview = await this.preview(target, actor, expiresAt);
     if (preview.planDigest !== digest) throw new ConflictException('实例或时间已变化，请重新预览并确认。');
     const versions = new Map(preview.sourceVersions.map(version => [version.id, version]));
-    const queue = async (tx: AdminRepository, plan: ExpiryPlan, row: RangeInstanceRecord | null) => {
+    const queue = async (tx: PrismaService, plan: ExpiryPlan, row: RangeInstanceRecord | null) => {
       if (!row || !matchesPowerPreview(row, plan, versions.get(row.id))) throw new ConflictException('实例已变化，本批次未提交。');
       if (row.powerControl?.schedule?.status === 'scheduled') throw new ConflictException('已有启停预约，请先取消预约，修改回收时间后重新预约。');
       await this.power.assertNotPacking(tx, row.id);
+      const txAdmin = this.adminTx.forClient(tx);
       if (plan.provider === 'openstack') {
         const now = new Date();
         const nextExpiresAt = new Date(plan.requestedExpiresAt);
         const acceptedPlan = { ...plan, sourceDigest: powerSourceDigest({ ...row, expiresAt: nextExpiresAt }) };
-        const job = await tx.queueInstanceExpiryJob(row.id, row.updatedAt, {
+        const job = await txAdmin.queueInstanceExpiryJob(row.id, row.updatedAt, {
           rangeInstanceId: row.id,
           jobType: 'change_expiry',
           triggeredBy: actor.id,
           topologySnapshot: snapshot(acceptedPlan),
         }, nextExpiresAt);
         if (!job) throw new ConflictException('实例已有其他操作，本批次未提交。');
-        await tx.updateProvisionJob(job.id, { status: 'succeeded', startedAt: now, finishedAt: now, errorSummary: null });
-        await tx.createProvisionJobStepLog({
-          jobId: job.id,
-          stepName: 'expiry_db_only_updated',
-          status: 'succeeded',
-          message: `OpenStack 私有云实例无云端定时释放器，已直接更新平台回收时间为 ${plan.requestedExpiresAt}，到期由平台定时触发 OpenTofu destroy。`,
-          startedAt: now,
-          finishedAt: now,
+        await tx.provisionJob.update({ where: { id: job.id }, data: { status: 'succeeded', startedAt: now, finishedAt: now, errorSummary: null } });
+        await tx.provisionJobStepLog.create({
+          data: {
+            jobId: job.id,
+            stepName: 'expiry_db_only_updated',
+            status: 'succeeded',
+            message: `OpenStack 私有云实例无云端定时释放器，已直接更新平台回收时间为 ${plan.requestedExpiresAt}，到期由平台定时触发 OpenTofu destroy。`,
+            startedAt: now,
+            finishedAt: now,
+          },
         });
-        await tx.appendOperationAuditEvent({
+        await appendOperationAuditEventQuery(tx, {
           cloudWorkspaceId: plan.cloudWorkspaceId,
           operationId: job.id,
           requestId: job.id,
@@ -141,7 +160,7 @@ export class InstanceExpiryService {
         return { instanceId: row.id, jobId: job.id };
       }
       const acceptedPlan = { ...plan, sourceDigest: powerSourceDigest({ ...row, expiresAt: new Date(plan.effectiveExpiresAt) }) };
-      const job = await tx.queueInstanceExpiryJob(row.id, row.updatedAt, { rangeInstanceId: row.id, jobType: 'change_expiry',
+      const job = await txAdmin.queueInstanceExpiryJob(row.id, row.updatedAt, { rangeInstanceId: row.id, jobType: 'change_expiry',
         triggeredBy: actor.id, topologySnapshot: snapshot(acceptedPlan) }, new Date(plan.effectiveExpiresAt));
       if (!job) throw new ConflictException('实例已有其他操作，本批次未提交。');
       return { instanceId: row.id, jobId: job.id };
@@ -151,10 +170,10 @@ export class InstanceExpiryService {
       const item = await this.power.withTimingPlan(delegated, actor.id, expiresAt, (tx, row) => queue(tx, delegated, row));
       return { status: 'accepted', items: [item] };
     }
-    return this.repository.withSingleInstanceControlTransaction(async tx => {
+    return this.adminTx.withSingleInstanceControlTransaction(async tx => {
       const items = [];
       for (const plan of preview.plans) {
-        items.push(await queue(tx, plan, await tx.getRangeInstanceById(plan.instanceId)));
+        items.push(await queue(tx, plan, await tx.rangeInstance.findUnique({ where: { id: plan.instanceId } }) as unknown as RangeInstanceRecord | null));
       }
       return { status: 'accepted', items };
     });
@@ -163,24 +182,24 @@ export class InstanceExpiryService {
   async verify(target: PowerTarget, actor: Actor, jobId: string) {
     const checked = await this.power.targets(target, actor, 'expiry');
     if (this.power.timingScope(target, checked[0], actor, 'expiry')) {
-      const job = await this.repository.getProvisionJobById(jobId), plan = job?.topologySnapshot?.expiryPlan;
+      const job = await this.prisma.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null, plan = job?.topologySnapshot?.expiryPlan;
       if (!job || job.rangeInstanceId !== target.id || job.jobType !== 'change_expiry' || job.triggeredBy !== actor.id
         || plan?.workspaceTiming !== 'expiry' || Boolean(target.classTiming) !== Boolean(plan.target.classTiming)) throw new NotFoundException('原回收时间任务不存在。');
       if (active(job) || job.status === 'succeeded') return { status: job.status, jobId };
       return this.power.withTimingPlan(plan, actor.id, plan.requestedExpiresAt, async (tx, row) => {
-        if (row.lastJobId !== job.id || !await tx.requeueInstanceExpiryJob(job.id, row.updatedAt, job.updatedAt))
+        if (row.lastJobId !== job.id || !await this.adminTx.forClient(tx).requeueInstanceExpiryJob(job.id, row.updatedAt, job.updatedAt))
           throw new ConflictException('原任务或实例已变化，请刷新。');
         return { status: 'accepted', jobId, observeOnly: true };
       });
     }
-    return this.repository.withSingleInstanceControlTransaction(async tx => {
-      const rows = await this.power.targets(target, actor, undefined, tx), job = await tx.getProvisionJobById(jobId);
+    return this.adminTx.withSingleInstanceControlTransaction(async (tx, txAdmin) => {
+      const rows = await this.power.targets(target, actor, undefined, tx), job = await tx.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
       const row = rows.find(row => row.id === job?.rangeInstanceId);
       if (!row || !job || job.jobType !== 'change_expiry' || !job.topologySnapshot?.expiryPlan) throw new NotFoundException('原回收时间任务不存在。');
       if (active(job) || job.status === 'succeeded') return { status: job.status, jobId };
       if (row.lastJobId !== job.id || row.status !== 'running' || powerSourceDigest(row) !== job.topologySnapshot.expiryPlan.sourceDigest)
         throw new ConflictException('实例已进入其他操作，不能核验旧任务。');
-      if (!await tx.requeueInstanceExpiryJob(job.id, row.updatedAt, job.updatedAt)) throw new ConflictException('原任务或实例已变化，请刷新。');
+      if (!await txAdmin.requeueInstanceExpiryJob(job.id, row.updatedAt, job.updatedAt)) throw new ConflictException('原任务或实例已变化，请刷新。');
       return { status: 'accepted', jobId, observeOnly: true };
     });
   }
@@ -196,15 +215,15 @@ export class InstanceExpiryService {
       this.validateTime(plan.requestedExpiresAt, true, 'openstack');
       const now = new Date();
       await this.step(job, 'expiry_db_only_updated', 'succeeded', `OpenStack 私有云实例已直接更新平台回收时间为 ${plan.requestedExpiresAt}（纯 DB 更新，不调用公有云定时 API）。`);
-      const finishOpenStack = async (tx: AdminRepository) => {
-        const updated = await tx.updateInstancePowerForClaim(
+      const finishOpenStack = async (tx: PrismaService) => {
+        const updated = await this.adminTx.forClient(tx).updateInstancePowerForClaim(
           job.id,
           job.startedAt!,
           { expiresAt: new Date(plan.requestedExpiresAt) },
           { status: 'succeeded', finishedAt: now, errorSummary: null },
         );
         if (updated) {
-          await tx.appendOperationAuditEvent({
+          await appendOperationAuditEventQuery(tx, {
             cloudWorkspaceId: plan.cloudWorkspaceId,
             operationId: job.id,
             requestId: job.id,
@@ -227,7 +246,7 @@ export class InstanceExpiryService {
       };
       const changed = plan.workspaceTiming === 'expiry'
         ? await this.power.withTimingPlan(plan, job.triggeredBy, plan.requestedExpiresAt, finishOpenStack, job)
-        : await finishOpenStack(this.repository);
+        : await finishOpenStack(this.prisma);
       if (!changed) throw new Error('EXPIRY_CLAIM_LOST');
       return;
     }
@@ -248,7 +267,7 @@ export class InstanceExpiryService {
           throw new ConflictException('主机来源或网络身份已变化，未继续修改回收时间。');
       };
       assertHost();
-      const steps = await this.repository.listProvisionJobStepLogs(job.id);
+      const steps = await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } });
       const intent = steps.some(step => step.stepName === 'expiry_intent:' + target.nodeId);
       if (Date.parse(host.AutoReleaseTime ?? '') !== Date.parse(plan.cloudReleaseAt) && !intent && !job.topologySnapshot?.expiryObserveOnly) {
         if (Date.parse(host.AutoReleaseTime ?? '') !== Date.parse(target.autoReleaseTime ?? '')
@@ -278,7 +297,7 @@ export class InstanceExpiryService {
     if (waiting) {
       if (job.topologySnapshot?.expiryObserveOnly || Date.now() - job.createdAt.getTime() > 5 * 60_000)
         throw new ConflictException('云端回收时间未全部确认；保留较早的平台回收时间，请核验原任务。');
-      await this.repository.updateInstancePowerForClaim(job.id, job.startedAt!, {}, { status: 'pending', startedAt: null, availableAt: new Date(Date.now() + 5000) });
+      await this.adminTx.updateInstancePowerForClaim(job.id, job.startedAt!, {}, { status: 'pending', startedAt: null, availableAt: new Date(Date.now() + 5000) });
       return;
     }
     const deadlines = { ...current.resourceSummary?.cloudReleaseDeadlines };
@@ -289,18 +308,18 @@ export class InstanceExpiryService {
         cloudReleaseAt: plan.cloudReleaseAt, instanceId: host.instanceId, status: 'verified',
         verifiedAt: new Date().toISOString(), lastCheckedAt: new Date().toISOString() } satisfies HostCloudReleaseDeadline;
     }
-    const finish = (tx: AdminRepository) => tx.updateInstancePowerForClaim(job.id, job.startedAt!, {
+    const finish = (tx: PrismaService) => this.adminTx.forClient(tx).updateInstancePowerForClaim(job.id, job.startedAt!, {
       expiresAt: new Date(plan.requestedExpiresAt), resourceSummary: { ...current.resourceSummary!, cloudReleaseDeadlines: deadlines },
       ...(current.singleInstanceConfig ? { singleInstanceConfig: { ...current.singleInstanceConfig, autoReleaseTime: plan.cloudReleaseAt,
         cloudReleaseDeadline: deadlines[current.singleInstanceConfig.hostKey] } } : {}),
     }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     const changed = plan.workspaceTiming === 'expiry'
-      ? await this.power.withTimingPlan(plan, job.triggeredBy, plan.requestedExpiresAt, finish, job) : await finish(this.repository);
+      ? await this.power.withTimingPlan(plan, job.triggeredBy, plan.requestedExpiresAt, finish, job) : await finish(this.prisma);
     if (!changed) throw new Error('EXPIRY_CLAIM_LOST');
   }
 
   private async source(job: ProvisionJobRecord, plan: ExpiryPlan): Promise<RangeInstanceRecord> {
-    const row = await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const row = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!row || row.status !== 'running' || row.lastJobId !== job.id || row.cloudWorkspaceId !== plan.cloudWorkspaceId || row.ownerUserId !== plan.ownerUserId
       || powerSourceDigest(row) !== plan.sourceDigest || !row.expiresAt || row.expiresAt.getTime() <= Date.now() + 60_000)
       throw new ConflictException('实例来源或回收状态已变化，未继续改期；不会撤销已开始的回收。');
@@ -308,13 +327,13 @@ export class InstanceExpiryService {
       await this.power.dispatchTiming(plan, job, plan.requestedExpiresAt);
       return row;
     }
-    const actor = await this.repository.getPlatformUserById(job.triggeredBy);
+    const actor = await findVisiblePlatformUserById(this.prisma, job.triggeredBy);
     if (!actor || actor.status !== 'active' || actor.role !== 'admin' && actor.id !== row.ownerUserId) throw new ConflictException('操作人的当前权限或状态已失效。');
     return row;
   }
 
   async fail(job: ProvisionJobRecord, error: unknown) {
-    await this.repository.updateInstancePowerForClaim(job.id, job.startedAt!, {}, {
+    await this.adminTx.updateInstancePowerForClaim(job.id, job.startedAt!, {}, {
       status: 'failed', finishedAt: new Date(), errorSummary: this.failure(error),
     });
   }
@@ -355,11 +374,11 @@ export class InstanceExpiryService {
       if (row.powerControl?.phase || row.powerControl?.state === 'unknown') {
         throw new ConflictException('上次电源操作尚未确认，请先核验原任务。');
       }
-      const activeJobs = await this.repository.listProvisionJobs(row.id);
+      const activeJobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: row.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
       if (activeJobs.some(active)) {
         throw new ConflictException('实例有活动任务，请等待完成后操作。');
       }
-      await this.power.assertNotPacking(this.repository, row.id);
+      await this.power.assertNotPacking(this.prisma, row.id);
       const source = row.instanceMode === 'single' ? row.singleInstanceConfig : row.resourceSummary?.executionContext;
       if (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId) {
         throw new ConflictException('缺少原冻结云账号和地域，不能修改回收时间。');
@@ -373,7 +392,7 @@ export class InstanceExpiryService {
               scope: unknown,
               id: string,
               timing: 'expiry',
-              work: (tx: AdminRepository, current: RangeInstanceRecord, binding?: TeachingPowerBinding) => Promise<TeachingPowerBinding | undefined>,
+              work: (tx: PrismaService, current: RangeInstanceRecord, binding?: TeachingPowerBinding) => Promise<TeachingPowerBinding | undefined>,
               options?: { classTiming?: boolean },
             ) => Promise<TeachingPowerBinding | undefined>;
           };
@@ -452,6 +471,6 @@ export class InstanceExpiryService {
   }
 
   private async step(job: ProvisionJobRecord, stepName: string, status: 'succeeded' | 'failed', message: string) {
-    await this.repository.createProvisionJobStepLog({ jobId: job.id, stepName, status, message });
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, stepName, status, message } });
   }
 }

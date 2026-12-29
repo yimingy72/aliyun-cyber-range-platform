@@ -3,7 +3,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { BillingDecimal, parseBillingAmount } from '../admin/billing-amount';
 import { billingExpenseScope } from '../admin/billing-expense-scope';
 import { billingInstanceIdentityTagsAgree, parseAliyunBillingTags } from '../admin/billing-tagging';
-import type { BillingLedgerResourceRecord } from '../admin/admin.repository';
+import type { BillingLedgerResourceRecord } from '../admin/admin-record.types';
 import { billRegionConflict, billRegionId, classifyPlatformBillLine, isAlibabaBillingPayload, ledgerBillingDateMatches } from '../admin/billing-platform-scope';
 import { currentBillingSyncBatchId, readPlatformBillingStartedAt } from '../admin/billing-current-scope';
 import {

@@ -2,7 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { OpenTofuRunner, type OpenTofuCommandResult, type OpenTofuWorkspaceCommandOptions, type OpenTofuPlanOptions, type OpenTofuApplyOptions } from '@aliyun-cyber-range/iac-runner';
-import type { AdminRepository, RangeInstanceRecord, SingleInstanceBatchWithInstancesRecord, SingleInstanceConfig, RangeResourceSummary, HostCloudReleaseDeadline } from './admin.repository';
+import { listSingleInstanceBatchesWithInstancesQuery } from '../database/admin-queries';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { PrismaService } from '../database/prisma.service';
+import type { ProvisionJobRecord, RangeInstanceRecord, SingleInstanceBatchWithInstancesRecord, SingleInstanceConfig, RangeResourceSummary, HostCloudReleaseDeadline, SingleInstanceNetworkProfileRecord } from './admin-record.types';
 import { SingleInstanceBatchExecutionService, patchRuntimeTopologyGraph, type SingleInstanceExecutionItem, type NormalizedInstanceDetail, patchRuntimeScenarioTemplate, patchRuntimeCompiledProvisionSpec } from './single-instance-batch-execution.service';
 import { SystemConfigService, type SystemCloudAccountContext } from './system-config.service';
 import type { PlatformPortMappingService } from './platform-port-mapping.service';
@@ -103,8 +106,10 @@ export class SingleInstanceOpenTofuExecutionService {
   private readonly projectRoot: string;
   private readonly workspaceRoot: string;
   private readonly portMappings?: PlatformPortMappingService;
-  constructor(private readonly repository: AdminRepository, private readonly config: SystemConfigService,
-    private readonly native: SingleInstanceBatchExecutionService, options: SingleInstanceOpenTofuExecutionOptions = {}) {
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService, private readonly config: SystemConfigService,
+    private readonly native: SingleInstanceBatchExecutionService, options: SingleInstanceOpenTofuExecutionOptions & { adminTx?: AdminTransactionsService } = {}) {
+    this.adminTx = options.adminTx ?? new AdminTransactionsService(prisma);
     this.env = { ...process.env, ...options.env };
     this.projectRoot = options.projectRootDir ?? process.cwd();
     this.workspaceRoot = options.workspacesRootDir ?? path.resolve(this.projectRoot, this.env.OPENTOFU_WORKSPACES_ROOT ?? '.local/opentofu-workspaces');
@@ -311,7 +316,7 @@ export class SingleInstanceOpenTofuExecutionService {
     const account = await this.native.resolveInstanceAccount(first);
     const cfg = first.singleInstanceConfig as Config;
     if (!account.accountUid || !account.cloudAccountContextId || !account.accountUidResolved || !cfg.networkProfileId) throw new Error('OpenTofu launch must have a verified frozen account and network profile');
-    const profile = await this.repository.getSingleInstanceNetworkProfileById(cfg.networkProfileId);
+    const profile = await this.prisma.singleInstanceNetworkProfile.findUnique({ where: { id: cfg.networkProfileId } }) as unknown as SingleInstanceNetworkProfileRecord | null;
     if (!['alibaba_cloud', 'openstack'].includes(account.provider) || first.cloudProvider !== account.provider) throw new Error('OpenTofu batch cloud provider differs from frozen account');
     if (!profile || profile.provider !== account.provider || profile.status !== 'ready' || profile.cloudAccountUid !== account.accountUid || profile.regionId !== account.defaultRegion
       || profile.zoneId !== cfg.zoneId || profile.cloudAccountContextId !== account.cloudAccountContextId) throw new Error('OpenTofu network does not match frozen launch identity');
@@ -348,7 +353,7 @@ export class SingleInstanceOpenTofuExecutionService {
     }
     for (const member of batch.instances) {
       if ((CURRENT_STATUSES.has(member.status) || member.singleInstanceConfig?.opentofuCreateJobId) && !manifest.members[member.id]) {
-        const job = member.lastJobId ? await this.repository.getProvisionJobById(member.lastJobId) : null;
+        const job = member.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: member.lastJobId } }) as unknown as ProvisionJobRecord | null : null;
         if (!job || job.rangeInstanceId !== member.id) throw new Error('Active sibling has no frozen OpenTofu creation job');
         manifest.members[member.id] = this.definition({ instance: member, job }, identity);
       }
@@ -448,7 +453,7 @@ export class SingleInstanceOpenTofuExecutionService {
 
   private async restoreFrozenDeadline(instance: RangeInstanceRecord, member: CatalogMember, items: SingleInstanceExecutionItem[], account: SystemCloudAccountContext, lease: SingleInstanceOpenTofuBatchLease) {
     const config = instance.singleInstanceConfig!;
-    const edit = await verifiedExpiryEdit(this.repository, instance);
+    const edit = await verifiedExpiryEdit(this.prisma, instance);
     if (edit?.job.status === 'succeeded' && config.cloudReleaseDeadline
       && (!member.cloudReleaseDeadline || !sameDeadline(config.cloudReleaseDeadline, member.cloudReleaseDeadline))) {
       const host = edit.plan.hosts.find(host => host.nodeId === member.hostKey);
@@ -469,7 +474,7 @@ export class SingleInstanceOpenTofuExecutionService {
       || member.cloudReleaseDeadline && member.definition.auto_release_time !== record.cloudReleaseAt
       || config.cloudReleaseDeadline && (!sameDeadline(config.cloudReleaseDeadline, record) || config.autoReleaseTime !== record.cloudReleaseAt))
       throw new Error('Persisted single-instance deadline conflicts with its frozen account or expiry');
-    const source = await this.repository.getProvisionJobById(record.sourceProvisionJobId);
+    const source = await this.prisma.provisionJob.findUnique({ where: { id: record.sourceProvisionJobId } }) as unknown as ProvisionJobRecord | null;
     if (!source?.startedAt || source.rangeInstanceId !== instance.id || !['create','retry'].includes(source.jobType)
       || (source.cloudWorkspaceId ?? 'legacy-unbound') !== (instance.cloudWorkspaceId ?? 'legacy-unbound'))
       throw new Error('Persisted single-instance deadline has no original creation job proof');
@@ -484,7 +489,7 @@ export class SingleInstanceOpenTofuExecutionService {
       await this.assertLease(lease);
       if (!await this.itemCurrent(item)) throw new SingleInstanceOpenTofuLeaseLostError('Deadline recovery claim is no longer active');
       const restored = { ...config, autoReleaseTime: record.cloudReleaseAt, cloudReleaseDeadline: structuredClone(record) };
-      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: restored, resourceSummary: { ...instance.resourceSummary,
+      if (!await this.adminTx.commitSingleInstanceClaim(item.job, { singleInstanceConfig: restored, resourceSummary: { ...instance.resourceSummary,
         mode: 'opentofu', cloudReleaseDeadlines: { ...instance.resourceSummary?.cloudReleaseDeadlines, [member.hostKey]: record } } }))
         throw new SingleInstanceOpenTofuLeaseLostError('Deadline recovery claim was lost');
       instance.singleInstanceConfig = restored; item.instance.singleInstanceConfig = restored;
@@ -499,7 +504,7 @@ export class SingleInstanceOpenTofuExecutionService {
       for (const item of added) {
         await this.assertLease(context.lease);
         if (!await this.itemCurrent(item)) throw new SingleInstanceOpenTofuLeaseLostError('Host creation claim is no longer active');
-        const current = await this.repository.getRangeInstanceById(item.instance.id);
+        const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
         if (!current?.expiresAt || current.expiresAt <= new Date()) throw new Error('Single-instance launch expired before the host creation phase');
       }
       return;
@@ -508,7 +513,7 @@ export class SingleInstanceOpenTofuExecutionService {
     for (const item of added) {
       await this.assertLease(context.lease);
       if (!await this.itemCurrent(item)) throw new SingleInstanceOpenTofuLeaseLostError('Host creation claim is no longer active');
-      const current = await this.repository.getRangeInstanceById(item.instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
       if (!current?.expiresAt || current.expiresAt <= new Date()) throw new Error('Single-instance launch expired before the host creation phase');
       const member = context.manifest.members[item.instance.id];
       const existing = member.cloudReleaseDeadline ?? current.singleInstanceConfig?.cloudReleaseDeadline;
@@ -526,19 +531,19 @@ export class SingleInstanceOpenTofuExecutionService {
     for (const item of added) {
       await this.assertLease(context.lease);
       const record = context.manifest.members[item.instance.id].cloudReleaseDeadline!;
-      const current = await this.repository.getRangeInstanceById(item.instance.id);
+      const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
       if (!current || current.singleInstanceConfig?.cloudReleaseDeadline && !sameDeadline(current.singleInstanceConfig.cloudReleaseDeadline, record))
         throw new Error('Database host deadline differs from its persisted creation intent');
       const config = { ...current.singleInstanceConfig!, autoReleaseTime: record.cloudReleaseAt, cloudReleaseDeadline: structuredClone(record) };
-      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: { ...current.resourceSummary,
+      if (!await this.adminTx.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: { ...current.resourceSummary,
         ...batchResourceSummary(context), cloudReleaseDeadlines: { ...current.resourceSummary?.cloudReleaseDeadlines, [config.hostKey]: record } } }))
         throw new SingleInstanceOpenTofuLeaseLostError('Host deadline claim was lost before applying its cloud request');
       item.instance.singleInstanceConfig = config;
       const sibling = context.batch.instances.find(member => member.id === item.instance.id); if (sibling) sibling.singleInstanceConfig = config;
       const now = new Date();
-      await this.repository.createProvisionJobStepLog({ jobId: item.job.id, stepName: 'host_cloud_release_deadlines', status: 'succeeded',
+      await this.prisma.provisionJobStepLog.create({ data: { jobId: item.job.id, stepName: 'host_cloud_release_deadlines', status: 'succeeded',
         message: JSON.stringify({ version: 1, rangeInstanceId: item.instance.id, executionContext: batchResourceSummary(context).executionContext,
-          deadlines: { [config.hostKey]: record } }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+          deadlines: { [config.hostKey]: record } }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
     }
   }
 
@@ -701,7 +706,7 @@ export class SingleInstanceOpenTofuExecutionService {
     if (!destroy) for (const item of context.items.filter(item => ids.includes(item.instance.id))) {
       await this.assertLease(context.lease);
       const config = { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: context.manifest.members[item.instance.id].sourceJobId };
-      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config })) {
+      if (!await this.adminTx.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config })) {
         throw new SingleInstanceOpenTofuLeaseLostError('Creation claim was lost before applying its cloud request');
       }
       item.instance.singleInstanceConfig = config;
@@ -768,7 +773,7 @@ export class SingleInstanceOpenTofuExecutionService {
         await this.assertLease(context.lease);
         if (stopped || context.lease.signal.aborted || isExpired(item.instance)) return;
         // Keep the verified physical ID for crash recovery; this is not a durable-state or billing commit.
-        const saved = await this.repository.commitSingleInstanceClaim(item.job, { status: 'running',
+        const saved = await this.adminTx.commitSingleInstanceClaim(item.job, { status: 'running',
           resourceSummary: { ...batchResourceSummary(context), workspaceDir: context.workspace, hostIds: { [hostKey]: cloudId },
             ...memberDeadlineSummary(context, item),
             resolvedInstanceType: context.manifest.members[item.instance.id].definition.instance_type, resolvedImageId: item.instance.singleInstanceConfig!.imageId },
@@ -814,11 +819,11 @@ export class SingleInstanceOpenTofuExecutionService {
             await this.assertLease(context.lease);
             const member = context.manifest.members[item.instance.id];
             const now = new Date();
-            await this.repository.createProvisionJobStepLog({ jobId: member.sourceJobId, stepName: 'single_instance_creation_receipt', status: 'succeeded',
+            await this.prisma.provisionJobStepLog.create({ data: { jobId: member.sourceJobId, stepName: 'single_instance_creation_receipt', status: 'succeeded',
               message: JSON.stringify({ version: 1, cloudProvider: item.instance.cloudProvider, cloudWorkspaceId: item.instance.cloudWorkspaceId ?? 'legacy-unbound',
                 rangeInstanceId: item.instance.id, sourceJobId: member.sourceJobId, ownerUserId: item.instance.ownerUserId,
                 singleInstanceBatchId: item.instance.singleInstanceBatchId, executionContext: batchResourceSummary(context).executionContext,
-                resources: { hostIds: { [member.hostKey]: event.resourceId } } }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+                resources: { hostIds: { [member.hostKey]: event.resourceId } } }), startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
           }).catch(error => { receiptFailure = error; });
         }
         pending.set(item.instance.id, { item, cloudId: event.resourceId });
@@ -875,13 +880,13 @@ export class SingleInstanceOpenTofuExecutionService {
       }
       const config = { ...item.instance.singleInstanceConfig!, ...(verified ? { cloudReleaseDeadline: verified } : {}) };
       const readyToRun = effectiveDetail.status === 'Running' && (Boolean(resolvedPublicIp) || (isOpenStack && !openStackExpectsPublicIp));
-      if (!await this.repository.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: summary, status: readyToRun ? 'running' : 'creating',
+      if (!await this.adminTx.commitSingleInstanceClaim(item.job, { singleInstanceConfig: config, resourceSummary: summary, status: readyToRun ? 'running' : 'creating',
         runtimeTopologyGraph: patchRuntimeTopologyGraph(item.instance.runtimeTopologyGraph, hostKey, effectiveDetail),
         runtimeScenarioTemplateSpec: patchRuntimeScenarioTemplate(item.instance.runtimeScenarioTemplateSpec, hostKey, effectiveDetail),
         runtimeCompiledProvisionSpec: patchRuntimeCompiledProvisionSpec(item.instance.runtimeCompiledProvisionSpec, hostKey, effectiveDetail),
         accessEntry: { hostRole: hostKey, publicIp: resolvedPublicIp, privateIp: resolvedPrivateIp, ssh: resolvedPublicIp && item.instance.runtimeCredentials?.[hostKey]?.username !== 'Administrator' ? `ssh ${item.instance.runtimeCredentials?.[hostKey]?.username ?? 'root'}@${resolvedPublicIp}` : null }, errorSummary: null })) return null;
       await this.assertLease(context.lease);
-      await syncRangeInstanceBillingLedger({ repository: this.repository, instance: item.instance, regionId: context.account.defaultRegion,
+      await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: item.instance, regionId: context.account.defaultRegion,
         cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId, billingStartAt: item.instance.createdAt });
       if (isOpenStack && resolvedPublicIp && this.portMappings) {
         const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
@@ -901,7 +906,7 @@ export class SingleInstanceOpenTofuExecutionService {
         }
       }
       await this.assertLease(context.lease);
-      return (await this.repository.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null })) ? item : null;
+      return (await this.adminTx.commitSingleInstanceClaim(item.job, {}, { status: 'succeeded', finishedAt: new Date(), errorSummary: null })) ? item : null;
     });
     const completed = completionSlots.filter((item): item is SingleInstanceExecutionItem => item !== null);
     if (!partial && completed.length !== items.length) throw new Error('OpenTofu did not prove every requested member complete');
@@ -952,7 +957,7 @@ export class SingleInstanceOpenTofuExecutionService {
         workspaceDir: context.workspace, hostIds: { [hostKey]: state.id }, systemDiskIds: state.diskId ? { [hostKey]: state.diskId } : null,
         resolvedInstanceType: context.manifest.members[item.instance.id].definition.instance_type, resolvedImageId: item.instance.singleInstanceConfig!.imageId };
       summary = await this.native.captureInstanceDisks(item, context.account, summary, destroying, () => this.assertLease(context.lease));
-      if (await this.repository.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) await this.syncLedger(context, item, summary);
+      if (await this.adminTx.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) await this.syncLedger(context, item, summary);
     }
   }
 
@@ -965,8 +970,8 @@ export class SingleInstanceOpenTofuExecutionService {
       const details = [...new Map([...tagged, ...known].map(detail => [detail.instanceId, detail])).values()];
       if (details.some(detail => !matchesCloud(detail, item.instance))) throw new Error('Untracked cloud resource has an unproven owner or batch');
       if (details.length) {
-        const current = await this.repository.getRangeInstanceById(item.instance.id) ?? item.instance;
-        const proven = await readProvenSingleInstanceIds(this.repository, current);
+        const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null) ?? item.instance;
+        const proven = await readProvenSingleInstanceIds(this.prisma, current);
         if (details.some(detail => !proven.has(detail.instanceId))) throw new Error('Tagged candidate has no independent persisted physical creation identity; recovery is required before cleanup');
         context.knownIds.set(item.instance.id, [...new Set([...(context.knownIds.get(item.instance.id) ?? []), ...details.map(detail => detail.instanceId)])]);
         if (context.manifest.pending) {
@@ -979,7 +984,7 @@ export class SingleInstanceOpenTofuExecutionService {
         let summary: RangeResourceSummary = { ...batchResourceSummary(context), workspaceDir: context.workspace,
           hostIds: Object.fromEntries(details.map((detail, index) => [index ? `${hostKey}-recovery-${index}` : hostKey, detail.instanceId])) };
         summary = await this.native.captureInstanceDisks(item, context.account, summary, true, () => this.assertLease(context.lease));
-        if (await this.repository.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) await this.syncLedger(context, item, summary);
+        if (await this.adminTx.commitSingleInstanceClaim(item.job, { resourceSummary: summary })) await this.syncLedger(context, item, summary);
         await this.native.deleteOwnedUntrackedOpenTofuInstances(item, details.map(detail => detail.instanceId), () => this.assertLease(context.lease));
         message = `${message}; emergency-api cleanup of exact bound, untracked member`;
       }
@@ -1011,30 +1016,30 @@ export class SingleInstanceOpenTofuExecutionService {
     }
     if (rejectedDiskRequest) {
       const now = new Date();
-      await this.repository.createProvisionJobStepLog({ jobId: item.job.id, stepName: 'single_instance_create_rejection', status: 'succeeded',
+      await this.prisma.provisionJobStepLog.create({ data: { jobId: item.job.id, stepName: 'single_instance_create_rejection', status: 'succeeded',
         message: JSON.stringify({ version: 1, rangeInstanceId: item.instance.id, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId,
           executionContext: batchResourceSummary(context).executionContext, reason: 'InvalidSystemDiskSize.LessThanImageSize',
           requestedSystemDiskSize: context.manifest.members[item.instance.id].definition.system_disk_size, ...rejectedDiskRequest }),
-        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
       (context.rejectedCreateIds ??= new Set()).add(item.instance.id);
     }
   }
   private async syncLedger(context: Context, item: SingleInstanceExecutionItem, summary: RangeResourceSummary) {
     await this.assertLease(context.lease);
-    await syncRangeInstanceBillingLedger({ repository: this.repository, instance: item.instance, regionId: context.account.defaultRegion,
+    await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance: item.instance, regionId: context.account.defaultRegion,
       cloudAccountUid: context.account.accountUid, resourceSummary: summary, sourceProvisionJobId: context.manifest.members[item.instance.id].sourceJobId,
       billingStartAt: item.instance.createdAt });
   }
   private async finishDestroyed(item: SingleInstanceExecutionItem, verifiedRelease: boolean) {
     if (!await this.itemCurrent(item)) return;
-    await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
+    await releaseRangeInstanceBillingLedger(this.prisma, item.instance, new Date());
     if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
       const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
       if (wsId) {
         await this.portMappings.releaseAllMappingsForResourceId(wsId, item.instance.id).catch(() => undefined);
       }
     }
-    await this.repository.commitSingleInstanceClaim(item.job, { status: 'destroyed', accessEntry: null, resourceSummary: null, errorSummary: null,
+    await this.adminTx.commitSingleInstanceClaim(item.job, { status: 'destroyed', accessEntry: null, resourceSummary: null, errorSummary: null,
       singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } },
       { status: 'succeeded', finishedAt: new Date(), errorSummary: null }, verifiedRelease);
   }
@@ -1042,7 +1047,7 @@ export class SingleInstanceOpenTofuExecutionService {
     for (const item of items) {
       if (!await this.itemCurrent(item)) continue;
       if (cleared) {
-        await releaseRangeInstanceBillingLedger(this.repository, item.instance, new Date());
+        await releaseRangeInstanceBillingLedger(this.prisma, item.instance, new Date());
         if (item.instance.cloudProvider === 'openstack' && this.portMappings) {
           const wsId = item.instance.cloudWorkspaceId ?? getCurrentCloudWorkspaceId();
           if (wsId) {
@@ -1050,7 +1055,7 @@ export class SingleInstanceOpenTofuExecutionService {
           }
         }
       }
-      await this.repository.commitSingleInstanceClaim(item.job, { status: destroy ? 'destroy_failed' : 'create_failed', errorSummary: message,
+      await this.adminTx.commitSingleInstanceClaim(item.job, { status: destroy ? 'destroy_failed' : 'create_failed', errorSummary: message,
         ...(cleared ? { resourceSummary: null, accessEntry: null, singleInstanceConfig: { ...item.instance.singleInstanceConfig!, opentofuCreateJobId: null } } : {}) }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
     }
   }
@@ -1059,7 +1064,7 @@ export class SingleInstanceOpenTofuExecutionService {
       await this.assertLease(context.lease);
       if (!await this.itemCurrent(item)) continue;
       if (destroy) await this.finishDestroyed(item, false);
-      else await this.repository.commitSingleInstanceClaim(item.job, { status: 'running', resourceSummary: { mode: 'dry-run', hostIds: { [item.instance.singleInstanceConfig!.hostKey]: `dry-run-${item.instance.id}` } }, accessEntry: null, errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
+      else await this.adminTx.commitSingleInstanceClaim(item.job, { status: 'running', resourceSummary: { mode: 'dry-run', hostIds: { [item.instance.singleInstanceConfig!.hostKey]: `dry-run-${item.instance.id}` } }, accessEntry: null, errorSummary: null }, { status: 'succeeded', finishedAt: new Date(), errorSummary: null });
     }
   }
   private async assertSimulationSafe(context: Context) {
@@ -1161,12 +1166,14 @@ export class SingleInstanceOpenTofuExecutionService {
   }
   private async itemCurrent(item: SingleInstanceExecutionItem) {
     if (item.job.rangeInstanceId !== item.instance.id) return false;
-    const current = await this.repository.getRangeInstanceById(item.instance.id);
+    const current = (await this.prisma.rangeInstance.findUnique({ where: { id: item.instance.id } }) as unknown as RangeInstanceRecord | null);
     return Boolean(current?.instanceMode === 'single' && current.lastJobId === item.job.id && item.job.startedAt
-      && await this.repository.heartbeatProvisionJob(item.job.id, item.job.startedAt!, new Date()));
+      && await this.adminTx.heartbeatProvisionJob(item.job.id, item.job.startedAt!, new Date()));
   }
   private async getBatch(id: string) {
-    return this.repository.getSingleInstanceBatchWithInstancesById(id);
+    if (!id) return null;
+    const [batch] = await listSingleInstanceBatchesWithInstancesQuery(this.prisma, id);
+    return batch ?? null;
   }
   private async assertLease(lease: SingleInstanceOpenTofuBatchLease) {
     if (!lease || !lease.batchId || typeof lease.assertCurrent !== 'function' || lease.signal?.aborted) throw new SingleInstanceOpenTofuLeaseLostError('OpenTofu batch lease is not active');

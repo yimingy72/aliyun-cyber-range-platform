@@ -1,4 +1,4 @@
-import type { UserRole } from '../admin/admin.repository';
+import type { UserRole } from '../admin/admin-record.types';
 
 export type SessionUserProfile = {
   id: string;

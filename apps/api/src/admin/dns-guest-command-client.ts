@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { imageRpc, cloudItems, cloudTags } from './aliyun-image-rpc';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
 
 export const OPENSTACK_DNS_UNSUPPORTED_CODE = 'DNS_OPENSTACK_AGENT_UNSUPPORTED';

@@ -8,7 +8,7 @@ import { OpenTofuRunner, type OpenTofuInitOptions, type OpenTofuApplyOptions, ty
 import { parseIpv4CidrRange, parseStrictIpv4Octets } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { Injectable } from '@nestjs/common';
 import { buildBillingTags } from '../admin/billing-tagging';
-import type { SingleInstanceNetworkProfileRecord, UpsertSingleInstanceNetworkProfileInput } from '../admin/admin.repository';
+import type { SingleInstanceNetworkProfileRecord, UpsertSingleInstanceNetworkProfileInput } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 import { CidrPoolService } from './cidr-pool.service';
 import {

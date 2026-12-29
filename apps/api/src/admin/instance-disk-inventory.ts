@@ -1,4 +1,4 @@
-import type { CloudProvider, RangeResourceSummary } from './admin.repository';
+import type { CloudProvider, RangeResourceSummary } from './admin-record.types';
 import { isOpenStackIdentifier } from './openstack-types';
 
 export function isValidCloudDiskId(value: unknown, provider: CloudProvider = 'alibaba_cloud'): value is string {

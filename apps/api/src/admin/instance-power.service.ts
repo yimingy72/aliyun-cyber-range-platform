@@ -1,6 +1,9 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { ADMIN_REPOSITORY, type AdminRepository, type ProvisionJobRecord, type RangeInstanceRecord, type UpdateRangeInstanceInput } from './admin.repository';
+import type { ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, UpdateRangeInstanceInput } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService, findVisiblePlatformUserById, listRangeLaunchReceiptsQuery, type PrismaDb } from '../database/admin-transactions.service';
+import { listInstancePowerHistoryQuery, listSingleInstanceBatchesWithInstancesQuery } from '../database/admin-queries';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { getCurrentCloudWorkspaceId, requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope, type CloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { WORKSPACE_SINGLE_TIMING_PERMISSIONS } from '../authorization/permission-catalog';
@@ -26,9 +29,13 @@ const snapshot = (plan: PowerPlan) => ({ draftRevision: 0, topologyGraph: {}, to
 
 @Injectable()
 export class InstancePowerService {
-  constructor(@Inject(ADMIN_REPOSITORY) private readonly repository: AdminRepository,
+  private readonly adminTx: AdminTransactionsService;
+  constructor(private readonly prisma: PrismaService,
     private readonly config: SystemConfigService, private readonly cloud: InstancePowerCloudClient,
-    @Optional() private readonly teaching?: TeachingInstancesService) {}
+    @Optional() private readonly teaching?: TeachingInstancesService,
+    @Optional() adminTx?: AdminTransactionsService) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   validateTarget(kind: string, id: string): PowerTarget {
     if (!['single', 'single_batch', 'range', 'range_batch', 'teaching_single'].includes(kind) || !id || id.length > 1024 || /[\x00-\x1f\x7f]/.test(id))
@@ -65,19 +72,19 @@ export class InstancePowerService {
     return scope;
   }
 
-  async targets(target: PowerTarget, actor: Actor, timing?: WorkspaceTiming, repository = this.repository) {
+  async targets(target: PowerTarget, actor: Actor, timing?: WorkspaceTiming, db: PrismaService = this.prisma) {
     if (target.classTiming && !timing) throw new ForbiddenException('教学时间操作需要明确的预约或改期。');
     let rows: RangeInstanceRecord[];
     if (target.kind === 'single_batch') {
-      const batch = await repository.getSingleInstanceBatchWithInstancesById(target.id);
+      const [batch] = target.id ? await listSingleInstanceBatchesWithInstancesQuery(db, target.id) : [];
       if (!batch) throw new NotFoundException('实例批次不存在。');
       rows = batch.instances;
     } else if (target.kind === 'range_batch') {
-      const all = await repository.listRangeInstances('range');
-      const batches = rangeLaunchBatches(all, await repository.listRangeLaunchReceipts(all.map(row => row.id)));
+      const all = await db.rangeInstance.findMany({ where: { instanceMode: 'range' }, orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
+      const batches = rangeLaunchBatches(all, await listRangeLaunchReceiptsQuery(db, all.map(row => row.id)));
       rows = all.filter(row => batches.get(row.id)?.id === target.id);
     } else {
-      const row = await repository.getRangeInstanceById(target.id);
+      const row = await db.rangeInstance.findUnique({ where: { id: target.id } }) as unknown as RangeInstanceRecord | null;
       rows = row && row.instanceMode === target.kind ? [row] : [];
     }
     if (!rows.length) throw new NotFoundException('实例或已核验的批次不存在。');
@@ -104,7 +111,7 @@ export class InstancePowerService {
         } : null,
       } : null }], jobs: [], warnings: POWER_WARNINGS };
     }
-    const jobs = await this.repository.listInstancePowerHistory(rows.map(row => row.id));
+    const jobs = await listInstancePowerHistoryQuery(this.prisma, rows.map(row => row.id));
     return { instances: rows.map(row => ({ id: row.id, name: row.name, status: row.status, powerControl: publicPowerControl(row.powerControl) })),
       jobs: jobs.map(job => ({ id: job.id, rangeInstanceId: job.rangeInstanceId, action: job.jobType,
         status: job.status, error: job.errorSummary, createdAt: job.createdAt, startedAt: job.startedAt, finishedAt: job.finishedAt,
@@ -159,7 +166,7 @@ export class InstancePowerService {
   }
 
   async withTimingPlan<T>(plan: PowerPlan, actorId: string, at: string,
-    work: (tx: AdminRepository, row: RangeInstanceRecord) => Promise<T>, job?: ProvisionJobRecord) {
+    work: (tx: PrismaService, row: RangeInstanceRecord) => Promise<T>, job?: ProvisionJobRecord) {
     const timing = plan.workspaceTiming;
     if (!timing || !this.teaching || plan.target.kind !== 'single' || plan.target.id !== plan.instanceId || plan.hosts.length !== 1)
       throw new ForbiddenException('无法核验原单机时间操作。');
@@ -175,7 +182,7 @@ export class InstancePowerService {
       this.assertTeachingTime(plan.teaching, timing, at);
       if (plan.teaching && Date.parse(plan.teaching.deadline) <= Date.now()) throw new ConflictException('原作答期限已到。');
       if (job) {
-        const current = await tx.getProvisionJobById(job.id);
+        const current = await tx.provisionJob.findUnique({ where: { id: job.id } }) as unknown as ProvisionJobRecord | null;
         if (row.lastJobId !== job.id || current?.rangeInstanceId !== row.id || current.status !== 'running'
           || current.jobType !== job.jobType || current.triggeredBy !== actorId || !job.startedAt
           || current.startedAt?.valueOf() !== job.startedAt.valueOf()) throw new ConflictException('原作业已变化。');
@@ -184,14 +191,14 @@ export class InstancePowerService {
     }, { jobId: job?.id, classTiming: plan.target.classTiming });
   }
 
-  private async saveSchedule(tx: AdminRepository, row: RangeInstanceRecord, plan: PowerPlan, action: PowerAction, actorId: string, at: string) {
+  private async saveSchedule(tx: PrismaService, row: RangeInstanceRecord, plan: PowerPlan, action: PowerAction, actorId: string, at: string) {
     await this.assertNotPacking(tx, row.id);
     const control = { ...(row.powerControl ?? emptyControl()) }, old = control.schedule;
     const now = new Date().toISOString();
     control.schedule = { id: old?.status === 'scheduled' ? old.id : randomUUID(), revision: old?.status === 'scheduled' ? old.revision + 1 : 1,
       at, action, triggeredBy: actorId, createdAt: old?.status === 'scheduled' ? old.createdAt : now,
       updatedAt: now, status: 'scheduled', plan };
-    return tx.saveInstancePowerControl(row.id, row.updatedAt, control);
+    return this.adminTx.forClient(tx).saveInstancePowerControl(row.id, row.updatedAt, control);
   }
 
   async submit(target: PowerTarget, action: PowerAction, actor: Actor, planDigest: string, scheduledAt?: string) {
@@ -213,7 +220,7 @@ export class InstancePowerService {
       return { status: 'accepted', items: [{ instanceId: teachingPlan.instanceId, jobId: job.id, scheduledAt: null }] };
     }
     const versions = new Map(preview.sourceVersions.map(version => [version.id, version]));
-    return this.repository.withSingleInstanceControlTransaction(async tx => {
+    return this.adminTx.withSingleInstanceControlTransaction(async tx => {
       const refreshed = await this.targets(target, actor, undefined, tx), byId = new Map(refreshed.map(row => [row.id, row]));
       const changed = [];
       for (const plan of preview.plans) {
@@ -232,13 +239,13 @@ export class InstancePowerService {
     if (!Array.isArray(expected) || !expected.length || expected.length > 99 || new Set(expected.map(row => row.instanceId)).size !== expected.length) throw new BadRequestException('取消预约必须包含准确实例、预约 ID 及版本。');
     const checked = await this.targets(target, actor, 'schedule');
     const scope = this.timingScope(target, checked[0], actor, 'schedule');
-    const cancelOne = async (tx: AdminRepository, row: RangeInstanceRecord | undefined, item: typeof expected[number]) => {
+    const cancelOne = async (tx: PrismaService, row: RangeInstanceRecord | undefined, item: typeof expected[number]) => {
       const schedule = row?.powerControl?.schedule;
       if (!row || row.id !== item.instanceId || schedule?.status !== 'scheduled' || schedule.id !== item.scheduleId || schedule.revision !== item.revision)
         throw new ConflictException('预约已变化或开始执行，不能报告已取消。');
       const control = { ...row.powerControl!, schedule: { ...schedule, status: 'cancelled' as const, revision: schedule.revision + 1,
         updatedAt: new Date().toISOString(), message: '用户已取消预约' } };
-      if (!await tx.saveInstancePowerControl(row.id, row.updatedAt, control)) throw new ConflictException('取消预约发生并发冲突，请刷新。');
+      if (!await this.adminTx.forClient(tx).saveInstancePowerControl(row.id, row.updatedAt, control)) throw new ConflictException('取消预约发生并发冲突，请刷新。');
     };
     if (scope) {
       if (expected.length !== 1) throw new BadRequestException('请选择此单机的预约。');
@@ -246,7 +253,7 @@ export class InstancePowerService {
         (tx, row) => cancelOne(tx, row, expected[0]), { cancel: true, classTiming: target.classTiming });
       return { status: 'cancelled', instanceIds: [target.id] };
     }
-    return this.repository.withSingleInstanceControlTransaction(async tx => {
+    return this.adminTx.withSingleInstanceControlTransaction(async tx => {
       const rows = await this.targets(target, actor, undefined, tx), byId = new Map(rows.map(row => [row.id, row]));
       for (const item of expected) await cancelOne(tx, byId.get(item.instanceId), item);
       return { status: 'cancelled', instanceIds: expected.map(row => row.instanceId) };
@@ -254,59 +261,61 @@ export class InstancePowerService {
   }
 
   async reconcile(target: PowerTarget, actor: Actor, jobId: string) {
-    return this.repository.withSingleInstanceControlTransaction(async tx => {
-      const rows = await this.targets(target, actor, undefined, tx), job = await tx.getProvisionJobById(jobId);
+    return this.adminTx.withSingleInstanceControlTransaction(async tx => {
+      const rows = await this.targets(target, actor, undefined, tx), job = await tx.provisionJob.findUnique({ where: { id: jobId } }) as unknown as ProvisionJobRecord | null;
       const row = job && rows.find(source => source.id === job.rangeInstanceId);
       if (!row || !job) throw new NotFoundException('原电源任务不存在或不属于此目标。');
       return this.reconcileOriginalPowerJob(tx, row, job);
     });
   }
 
-  async reconcileOriginalPowerJob(repository: AdminRepository, row: RangeInstanceRecord, job: ProvisionJobRecord) {
+  async reconcileOriginalPowerJob(db: PrismaService, row: RangeInstanceRecord, job: ProvisionJobRecord) {
     if (!isPowerJob(job) || !job.topologySnapshot?.powerPlan || job.rangeInstanceId !== row.id || job.cloudWorkspaceId !== row.cloudWorkspaceId)
       throw new NotFoundException('原电源任务不存在或不属于此目标。');
     if (active(job)) return { status: 'processing', jobId: job.id };
     if (job.status !== 'failed') return { status: job.status, jobId: job.id };
     if (row.status !== 'running' || row.lastJobId !== job.id || row.powerControl?.jobId !== job.id)
       throw new ConflictException('实例已进入其他操作，不能核验旧任务。');
-    const current = await repository.getProvisionJobById(job.id);
+    const current = await db.provisionJob.findUnique({ where: { id: job.id } }) as unknown as ProvisionJobRecord | null;
     if (current?.status !== 'failed' || current.updatedAt.getTime() !== job.updatedAt.getTime()) throw new ConflictException('原任务已变化，请刷新。');
-    await repository.updateProvisionJob(job.id, { status: 'pending', startedAt: null, finishedAt: null, availableAt: new Date(),
-      topologySnapshot: { ...job.topologySnapshot, powerObserveOnly: true } });
+    await db.provisionJob.update({ where: { id: job.id }, data: { status: 'pending', startedAt: null, finishedAt: null, availableAt: new Date(),
+      topologySnapshot: { ...job.topologySnapshot, powerObserveOnly: true } as any } });
     const control: InstancePowerControl = { ...row.powerControl, phase: job.jobType === 'economical_stop' ? 'stopping' : 'starting', error: null };
-    if (!await repository.saveInstancePowerControl(row.id, row.updatedAt, control)) throw new ConflictException('原任务核验发生并发冲突。');
+    if (!await this.adminTx.forClient(db).saveInstancePowerControl(row.id, row.updatedAt, control)) throw new ConflictException('原任务核验发生并发冲突。');
     return { status: 'accepted', jobId: job.id, observeOnly: true };
   }
 
   async prepareTeachingSingle(id: string, action: PowerAction, teaching: TeachingPowerBinding) {
-    const row = await this.repository.getRangeInstanceById(id);
+    const row = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
     if (!row || row.instanceMode !== 'single' || row.teachingAttemptId !== teaching.attemptId
       || row.teachingPaperItemId !== teaching.paperItemId) throw new ConflictException('原教学实例已变化。');
     return this.prepare(row, { kind: 'single', id }, action, null, teaching);
   }
 
   async prepareWorkspaceSingle(id: string, action: PowerAction, teaching?: TeachingPowerBinding) {
-    const row = await this.repository.getRangeInstanceById(id);
+    const row = await this.prisma.rangeInstance.findUnique({ where: { id } }) as unknown as RangeInstanceRecord | null;
     if (!row || row.instanceMode !== 'single' || (row.teachingAttemptId ?? undefined) !== teaching?.attemptId
       || (row.teachingPaperItemId ?? undefined) !== teaching?.paperItemId) throw new ConflictException('原实例或教学归属已变化。');
     const plan = await this.prepare(row, { kind: 'single', id }, action, null, teaching);
     return { ...plan, workspaceDelegated: true as const };
   }
 
-  async assertNotPacking(repository: AdminRepository, id: string) {
-    if (await repository.hasActiveImagePacking(id)) throw new ConflictException('实例存在未结束的镜像任务，请等待完成后操作。');
+  async assertNotPacking(db: PrismaDb, id: string) {
+    if (await db.packedImageArtifact.findFirst({ where: { sourceRangeInstanceId: id, status: { in: ['pending', 'creating', 'deleting'] } }, select: { id: true } })) {
+      throw new ConflictException('实例存在未结束的镜像任务，请等待完成后操作。');
+    }
   }
 
-  async queueTask(repository: AdminRepository, row: RangeInstanceRecord, plan: PowerPlan, action: PowerAction, actorId: string) {
+  async queueTask(db: PrismaService, row: RangeInstanceRecord, plan: PowerPlan, action: PowerAction, actorId: string) {
     const control = { ...(row.powerControl ?? emptyControl()) };
     if (control.schedule?.status === 'scheduled') throw new ConflictException('已有未来预约，请先明确修改或取消该预约。');
     if (row.id !== plan.instanceId || row.ownerUserId !== plan.ownerUserId || row.status !== 'running'
       || row.lastJobId !== plan.previousJobId || powerSourceDigest(row) !== plan.sourceDigest)
       throw new ConflictException('原实例已变化。');
-    await this.assertNotPacking(repository, row.id);
+    await this.assertNotPacking(db, row.id);
     control.phase = action === 'economical_stop' ? 'stopping' : 'starting';
     control.error = null;
-    return repository.saveInstancePowerControl(row.id, row.updatedAt, control, {
+    return this.adminTx.forClient(db).saveInstancePowerControl(row.id, row.updatedAt, control, {
       rangeInstanceId: row.id, jobType: action, triggeredBy: actorId, topologySnapshot: snapshot(plan),
     });
   }
@@ -318,10 +327,10 @@ export class InstancePowerService {
     if (row.status !== 'running' || !supportedProvider || !row.ownerUserId || !['opentofu', 'ecs-native'].includes(row.resourceSummary?.mode ?? ''))
       throw new ConflictException('节省停机只支持已创建的阿里云或 OpenStack 存量实例；不支持 dry-run、腾讯云或正在销毁的实例。');
     if (row.expiresAt && row.expiresAt.getTime() <= (at ? Date.parse(at) : Date.now()) + 60_000) throw new ConflictException('操作或预约必须在原到期销毁时间至少一分钟前。');
-    const jobs = await this.repository.listProvisionJobs(row.id);
+    const jobs = await this.prisma.provisionJob.findMany({ where: { rangeInstanceId: row.id }, orderBy: { createdAt: 'desc' } }) as unknown as ProvisionJobRecord[];
     if (jobs.some(active)) throw new ConflictException('实例有活动任务，请等待完成后操作。');
     if (row.powerControl?.phase || row.powerControl?.state === 'unknown') throw new ConflictException('上次电源操作尚未确认，请先核验原任务。');
-    await this.assertNotPacking(this.repository, row.id);
+    await this.assertNotPacking(this.prisma, row.id);
     const source = row.instanceMode === 'single' ? row.singleInstanceConfig : row.resourceSummary!.executionContext;
     if (!source?.cloudAccountContextId || !source.cloudAccountUid || !source.regionId) throw new ConflictException('缺少原冻结云账号和地域，不能猜用当前账号。');
     const isOpenStack = row.cloudProvider === 'openstack';
@@ -332,8 +341,10 @@ export class InstancePowerService {
     const account = await this.account(row, plan); await this.cloud.verifyAccount(account);
     const ids = row.resourceSummary!.hostIds ?? {};
     if (!Object.keys(ids).length || row.instanceMode === 'single' && Object.keys(ids).length !== 1) throw new ConflictException('缺少准确的已部署主机清单。');
-    const proven = row.instanceMode === 'single' ? await readProvenSingleInstanceIds(this.repository, row, { independentOnly }) : null;
-    const inventories = row.instanceMode === 'range' ? await readPatrolInventories(this.repository, [row], jobs,
+    const proven = row.instanceMode === 'single' ? await readProvenSingleInstanceIds(this.prisma, row, { independentOnly }) : null;
+    const inventories = row.instanceMode === 'range' ? await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    }, [row], jobs,
       { provider: row.cloudProvider, accountUid: source.cloudAccountUid, cloudWorkspaceId: plan.cloudWorkspaceId }) : [];
     for (const [nodeId, instanceId] of Object.entries(ids)) {
       const inventory = inventories.find(item => item.context.cloudAccountContextId === source.cloudAccountContextId && item.context.regionId === source.regionId && item.proven.has('ecs:' + instanceId));
@@ -384,14 +395,17 @@ export class InstancePowerService {
   }
 
   async processSchedules(now = new Date()) {
-    const rows = await runInSystemCloudWorkspaceScope(() => this.repository.listDuePowerSchedules(now));
+    const rows = await runInSystemCloudWorkspaceScope(() => this.prisma.rangeInstance.findMany({
+      where: { AND: [{ powerControl: { path: ['schedule', 'status'], equals: 'scheduled' } }, { OR: [{ status: { not: 'running' } }, { powerControl: { path: ['schedule', 'at'], lte: now.toISOString() } }] }] },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }) as unknown as Promise<RangeInstanceRecord[]>);
     for (const row of rows) {
       const expected = row.powerControl?.schedule;
       if (expected?.status !== 'scheduled') continue;
       const { plan } = expected;
       try {
         await runInExecutionCloudWorkspace(this.config, row.cloudWorkspaceId, async () => {
-          const queue = async (tx: AdminRepository, current: RangeInstanceRecord) => {
+          const queue = async (tx: PrismaService, current: RangeInstanceRecord) => {
             const schedule = current.powerControl?.schedule;
             if (schedule?.status !== 'scheduled' || schedule.id !== expected.id || schedule.revision !== expected.revision) return;
             if (current.status !== 'running' || current.expiresAt && current.expiresAt <= now || powerSourceDigest(current) !== schedule.plan.sourceDigest)
@@ -399,25 +413,26 @@ export class InstancePowerService {
             if (Date.parse(schedule.at) > now.getTime()) return;
             if (now.getTime() - Date.parse(schedule.at) > 5 * 60_000) throw new ConflictException('预约错过执行窗口（5 分钟），请重新设置。');
             if (!plan.workspaceTiming) {
-              const actor = await tx.getPlatformUserById(schedule.triggeredBy);
+              const actor = await findVisiblePlatformUserById(tx, schedule.triggeredBy);
               if (!actor || actor.status !== 'active' || actor.role !== 'admin' && actor.id !== current.ownerUserId)
                 throw new ForbiddenException('预约创建人的当前权限或状态已失效。');
             }
-            if (await tx.hasActiveProvisionJob(current.id) || await tx.hasActiveImagePacking(current.id)) return;
+            if (await tx.provisionJob.findFirst({ where: { rangeInstanceId: current.id, status: { in: ['pending', 'running'] } }, select: { id: true } })
+              || await tx.packedImageArtifact.findFirst({ where: { sourceRangeInstanceId: current.id, status: { in: ['pending', 'creating', 'deleting'] } }, select: { id: true } })) return;
             const action = schedule.action ?? 'economical_stop';
             if (action !== 'economical_stop' && action !== 'resume') throw new ConflictException('预约动作无效。');
             const control: InstancePowerControl = { ...current.powerControl!, phase: action === 'resume' ? 'starting' : 'stopping',
               schedule: { ...schedule, status: 'queued', updatedAt: now.toISOString() } };
-            await tx.saveInstancePowerControl(current.id, current.updatedAt, control, { rangeInstanceId: current.id,
+            await this.adminTx.forClient(tx).saveInstancePowerControl(current.id, current.updatedAt, control, { rangeInstanceId: current.id,
               jobType: action, triggeredBy: schedule.triggeredBy, topologySnapshot: snapshot(schedule.plan) });
           };
           if (plan.workspaceTiming === 'schedule') {
             if (Date.parse(expected.at) <= now.getTime() && now.getTime() - Date.parse(expected.at) <= 5 * 60_000
-              && await this.repository.hasActiveProvisionJob(row.id)) return;
+              && await this.prisma.provisionJob.findFirst({ where: { rangeInstanceId: row.id, status: { in: ['pending', 'running'] } }, select: { id: true } })) return;
             await this.withTimingPlan(plan, expected.triggeredBy, expected.at, queue);
           } else {
-            await this.repository.withSingleInstanceControlTransaction(async tx => {
-              const current = await tx.getRangeInstanceById(row.id);
+            await this.adminTx.withSingleInstanceControlTransaction(async tx => {
+              const current = await tx.rangeInstance.findUnique({ where: { id: row.id } }) as unknown as RangeInstanceRecord | null;
               if (current) await queue(tx, current);
             });
           }
@@ -425,9 +440,9 @@ export class InstancePowerService {
       } catch (error) {
         if (error instanceof ConflictException && error.message.includes('实例操作正在执行') && now.getTime() - Date.parse(expected.at) <= 5 * 60_000) continue;
         await runInSystemCloudWorkspaceScope(async () => {
-          const current = await this.repository.getRangeInstanceById(row.id), schedule = current?.powerControl?.schedule;
+          const current = await this.prisma.rangeInstance.findUnique({ where: { id: row.id } }) as unknown as RangeInstanceRecord | null, schedule = current?.powerControl?.schedule;
           if (!current || schedule?.status !== 'scheduled' || schedule.id !== expected.id || schedule.revision !== expected.revision) return;
-          await this.repository.saveInstancePowerControl(current.id, current.updatedAt, { ...current.powerControl!, schedule: { ...schedule,
+          await this.adminTx.saveInstancePowerControl(current.id, current.updatedAt, { ...current.powerControl!, schedule: { ...schedule,
             status: 'failed', message: error instanceof ConflictException || error instanceof ForbiddenException ? error.message : '预约账号或工作空间不可执行，请核对原账号和权限。', updatedAt: now.toISOString() } });
         });
       }
@@ -437,7 +452,7 @@ export class InstancePowerService {
   async execute(job: ProvisionJobRecord, assertClaim: () => Promise<void>, observeOnly = false) {
     const plan = job.topologySnapshot?.powerPlan;
     if (!isPowerJob(job) || !plan || plan.version !== 1) throw new Error('POWER_PLAN_MISSING');
-    const row = await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const row = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!row || row.status !== 'running' || row.lastJobId !== job.id || row.powerControl?.jobId !== job.id
       || plan.expiresAt && Date.parse(plan.expiresAt) <= Date.now()) throw new Error('POWER_SOURCE_CHANGED_OR_EXPIRED');
     if (instanceListSource(row) !== 'private' && !plan.teaching) throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
@@ -453,7 +468,7 @@ export class InstancePowerService {
       const disks = await this.cloud.disks(account, target.instanceId);
       if (JSON.stringify(sorted(disks.map(disk => disk.DiskId))) !== JSON.stringify(target.diskIds) || disks.some(disk => disk.InstanceId !== target.instanceId)) throw new Error('POWER_DISK_BINDINGS_CHANGED');
       const desired = job.jobType === 'economical_stop' ? host.Status === 'Stopped' && host.StoppedMode === 'StopCharging' : this.cloud.runningReady(host);
-      const steps = await this.repository.listProvisionJobStepLogs(job.id);
+      const steps = await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } }) as unknown as ProvisionJobStepLogRecord[];
       const intent = steps.find(step => step.stepName === 'power_intent:' + target.nodeId);
       const rejected = steps.find(step => step.stepName === 'power_rejected:' + target.nodeId);
       if (!desired && !intent && !observeOnly && !(job.jobType === 'resume' && host.Status === 'Running')) {
@@ -489,7 +504,7 @@ export class InstancePowerService {
       else if (rejected) failures.push(target.name + '：' + rejected.message);
       else waiting = true;
     }
-    const firstIntent = (await this.repository.listProvisionJobStepLogs(job.id)).find(step => step.stepName.startsWith('power_intent:'));
+    const firstIntent = (await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } })).find(step => step.stepName.startsWith('power_intent:'));
     const timedOut = Date.now() - (firstIntent?.createdAt ?? job.createdAt).getTime() > 10 * 60_000;
     const control: InstancePowerControl = { ...(row.powerControl ?? emptyControl()), jobId: job.id, checkedAt: new Date().toISOString(), hosts: facts,
       state: Object.values(facts).every(fact => fact.status === 'Running') ? 'running'
@@ -507,7 +522,7 @@ export class InstancePowerService {
     if (!pending) delete control.phase;
     if (control.schedule?.jobId === job.id) control.schedule = { ...control.schedule, status: pending ? 'queued' : failed ? 'failed' : 'succeeded', ...(control.error ? { message: control.error } : {}) };
     await assertClaim();
-    const updated = await this.repository.updateInstancePowerForClaim(job.id, job.startedAt!, this.sourceUpdate(row, control),
+    const updated = await this.adminTx.updateInstancePowerForClaim(job.id, job.startedAt!, this.sourceUpdate(row, control),
       pending ? { status: 'pending', availableAt: new Date(Date.now() + 5000), startedAt: null, errorSummary: null }
         : { status: failed ? 'failed' : 'succeeded', finishedAt: new Date(), errorSummary: control.error });
     if (!updated) throw new Error('POWER_CLAIM_LOST');
@@ -515,7 +530,7 @@ export class InstancePowerService {
   }
 
   private async assertNativeAllowed(job: ProvisionJobRecord, plan: PowerPlan, host: Record<string, any>) {
-    const current = await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const current = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!current || current.status !== 'running' || current.lastJobId !== job.id || current.powerControl?.jobId !== job.id
       || powerSourceDigest(current) !== plan.sourceDigest || current.expiresAt && current.expiresAt.getTime() <= Date.now()
       || host.AutoReleaseTime && Date.parse(host.AutoReleaseTime) <= Date.now()) throw new Error('POWER_SOURCE_CHANGED_OR_EXPIRED');
@@ -532,7 +547,7 @@ export class InstancePowerService {
       await this.teaching.dispatchPower(job, plan);
       return;
     }
-    const actor = await this.repository.getPlatformUserById(job.triggeredBy);
+    const actor = await findVisiblePlatformUserById(this.prisma, job.triggeredBy);
     if (!actor || actor.status !== 'active' || actor.role !== 'admin' && actor.id !== row.ownerUserId) throw new Error('POWER_ACTOR_NO_LONGER_AUTHORIZED');
   }
 
@@ -568,13 +583,13 @@ export class InstancePowerService {
 
   async fail(job: ProvisionJobRecord, error: unknown, assertClaim: () => Promise<void>) {
     await assertClaim();
-    const row = await this.repository.getRangeInstanceById(job.rangeInstanceId);
+    const row = await this.prisma.rangeInstance.findUnique({ where: { id: job.rangeInstanceId } }) as unknown as RangeInstanceRecord | null;
     if (!row) return;
-    const message = this.failure(error), hasIntent = (await this.repository.listProvisionJobStepLogs(job.id)).some(step => step.stepName.startsWith('power_intent:'));
+    const message = this.failure(error), hasIntent = (await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } })).some(step => step.stepName.startsWith('power_intent:'));
     const control: InstancePowerControl = { ...(row.powerControl ?? emptyControl()), phase: undefined, state: hasIntent ? 'unknown' : row.powerControl?.state ?? 'running', error: message };
     delete control.phase;
     if (control.schedule?.jobId === job.id) control.schedule = { ...control.schedule, status: 'failed', message };
-    await this.repository.updateInstancePowerForClaim(job.id, job.startedAt!, { powerControl: control }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
+    await this.adminTx.updateInstancePowerForClaim(job.id, job.startedAt!, { powerControl: control }, { status: 'failed', finishedAt: new Date(), errorSummary: message });
   }
 
   failure(error: unknown) {
@@ -600,7 +615,7 @@ export class InstancePowerService {
   }
 
   private async step(job: ProvisionJobRecord, name: string, status: 'succeeded' | 'failed', message: string) {
-    if ((await this.repository.listProvisionJobStepLogs(job.id)).some(step => step.stepName === name && step.status === status)) return;
-    await this.repository.createProvisionJobStepLog({ jobId: job.id, stepName: name, status, message, startedAt: new Date(), finishedAt: new Date() });
+    if ((await this.prisma.provisionJobStepLog.findMany({ where: { jobId: job.id }, orderBy: { createdAt: 'asc' } })).some(step => step.stepName === name && step.status === status)) return;
+    await this.prisma.provisionJobStepLog.create({ data: { jobId: job.id, stepName: name, status, message, startedAt: new Date(), finishedAt: new Date() } });
   }
 }

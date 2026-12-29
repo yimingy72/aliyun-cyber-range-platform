@@ -1,4 +1,6 @@
-import type { AdminRepository, BillingImageImportResourceRecord, BillingLedgerResourceRecord, PackedImageArtifactRecord, BillingSourceInstance, BillingSourceJob } from './admin.repository';
+import type { BillingImageImportResourceRecord, BillingLedgerResourceRecord, PackedImageArtifactRecord, BillingSourceInstance, BillingSourceJob } from './admin-record.types';
+import type { PrismaService } from '../database/prisma.service';
+import { listBillingSourceJobsQuery } from '../database/admin-transactions.service';
 import { classifyBillLine, cdtBillingIdentity } from './billing-classifier';
 import { billingDayText } from './billing-window';
 import { alibabaInstanceBillingTagsAgree } from './billing-tagging';
@@ -21,12 +23,25 @@ export type PlatformBillingProof = {
   sourceJobs?: BillingSourceJob[];
 };
 
-export async function loadPlatformBillingProof(repository: AdminRepository, options: { ledgers?: BillingLedgerResourceRecord[]; display?: boolean } = {}): Promise<PlatformBillingProof> {
+export async function loadPlatformBillingProof(prisma: PrismaService, options: { ledgers?: BillingLedgerResourceRecord[]; display?: boolean } = {}): Promise<PlatformBillingProof> {
   const [ledgers, imageImports, packedImages, instances, sourceJobs] = await Promise.all([
-    options.ledgers ?? repository.listBillingLedgerResources(), repository.listBillingImageImportResources(),
-    repository.listPackedImageArtifacts(),
-    (options.display ? repository.listBillingSourceInstances?.() : undefined) ?? repository.listRangeInstances(),
-    (options.display ? repository.listBillingSourceJobs?.() : undefined) ?? repository.listProvisionJobs(),
+    options.ledgers ?? (prisma.billingLedgerResource.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<BillingLedgerResourceRecord[]>),
+    prisma.imageImportJob.findMany({
+      select: { id: true, cloudWorkspaceId: true, cloudProvider: true, cloudAccountContextId: true, managedBucketId: true, ownerUserId: true, taskId: true, sourceSizeBytes: true, sourceObjectProof: true, cloudAccountUid: true, regionId: true, imageImportBucket: true,
+        objectKey: true, imageId: true, backingSnapshotIds: true, cloudImageDeletedAt: true, snapshotCleanupCompletedAt: true,
+        createdAt: true, uploadCompletedAt: true, temporaryObjectDeletedAt: true },
+    }) as unknown as Promise<BillingImageImportResourceRecord[]>,
+    prisma.packedImageArtifact.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<PackedImageArtifactRecord[]>,
+    (options.display
+      ? prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' }, select: {
+          id: true, name: true, cloudWorkspaceId: true, cloudProvider: true, ownerUserId: true, instanceMode: true,
+          singleInstanceBatchId: true, singleInstanceConfig: true, templateId: true, status: true, expiresAt: true,
+          lastJobId: true, resourceSummary: true, createdAt: true,
+        } })
+      : prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } })) as unknown as Promise<BillingSourceInstance[]>,
+    (options.display && typeof prisma.$queryRaw === 'function'
+      ? listBillingSourceJobsQuery(prisma)
+      : prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } })) as unknown as Promise<BillingSourceJob[]>,
   ]);
   const jobs = new Map(sourceJobs.map(job => [job.id, job]));
   const instancesById = new Map(instances.map(instance => [instance.id, instance]));

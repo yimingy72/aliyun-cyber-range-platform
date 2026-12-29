@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { BadGatewayException, ConflictException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 import type { SessionUserProfile } from '../auth/admin-auth.types';
 import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import { SystemConfigService } from './system-config.service';

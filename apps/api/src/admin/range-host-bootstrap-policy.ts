@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import type { RangeInstanceRecord } from './admin.repository';
+import type { RangeInstanceRecord } from './admin-record.types';
 
 // user_data may be ForceNew and cannot safely reconfigure a running Windows guest.
 export function assertExistingHostBootstrapUnchanged(instance: RangeInstanceRecord, draft: Record<string, unknown>) {

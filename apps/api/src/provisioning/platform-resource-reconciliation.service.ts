@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 
-import { ADMIN_REPOSITORY, type AdminRepository, type RangeInstanceRecord } from '../admin/admin.repository';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, RangeInstanceRecord } from '../admin/admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { findBillingLedgerResourceQuery, upsertCloudResourceDriftQuery } from '../database/admin-queries';
 import { buildAliyunTagParameters } from '../admin/billing-tagging';
 import { syncRangeInstanceBillingLedger } from '../admin/billing-ledger-sync';
 import { buildAliyunArrayParameters, buildAliyunSignedRpcQuery } from '../admin/aliyun-rpc-client';
@@ -221,11 +224,15 @@ export class AliyunEcsResourceClient {
 @Injectable()
 export class PlatformResourceReconciliationService {
   private readonly logger = new Logger(PlatformResourceReconciliationService.name);
+  private readonly adminTx: AdminTransactionsService;
 
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly adminRepository: AdminRepository,
+    private readonly prisma: PrismaService,
     private readonly aliyunEcsResourceClient: AliyunEcsResourceClient,
-  ) {}
+    @Optional() adminTx?: AdminTransactionsService,
+  ) {
+    this.adminTx = adminTx ?? new AdminTransactionsService(prisma);
+  }
 
   async reconcile(now: Date = new Date()) {
     const credentials = await this.aliyunEcsResourceClient.getDefaultCredentials();
@@ -238,7 +245,7 @@ export class PlatformResourceReconciliationService {
     if (credentials.provider && credentials.provider !== 'alibaba_cloud') return { recovered: 0, drifts: 0, skipped: true };
     const cloudReadStartedAt = new Date();
     const [instances, cloudInstances] = await Promise.all([
-      this.adminRepository.listRangeInstances(),
+      this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
       this.aliyunEcsResourceClient.listPlatformManagedInstances(credentials),
     ]);
     const platformInstancesById = new Map(instances.map((instance) => [instance.id, instance]));
@@ -282,9 +289,9 @@ export class PlatformResourceReconciliationService {
       }
 
       // Legacy/range observations never rewrite lifecycle state or cloud tags outside a fenced provisioning job.
-      const current = await this.adminRepository.getRangeInstanceById(platformInstance.id);
+      const current = await this.prisma.rangeInstance.findUnique({ where: { id: platformInstance.id } }) as unknown as RangeInstanceRecord | null;
       if (!current || current.updatedAt > cloudReadStartedAt || !current.lastJobId) continue;
-      const lastJob = await this.adminRepository.getProvisionJobById(current.lastJobId);
+      const lastJob = await this.prisma.provisionJob.findUnique({ where: { id: current.lastJobId } }) as unknown as ProvisionJobRecord | null;
       if (!lastJob || !['succeeded','failed'].includes(lastJob.status)) continue;
       const source = current.instanceMode === 'range' ? current.resourceSummary?.executionContext : current.singleInstanceConfig;
       const boundContext = source?.cloudAccountContextId;
@@ -300,7 +307,9 @@ export class PlatformResourceReconciliationService {
         && (current.instanceMode !== 'single' || tags.SingleInstanceBatchId === current.singleInstanceBatchId);
       const idsMatch = hostKey && current.resourceSummary?.hostIds?.[hostKey] === cloudInstance.instanceId
         && owned && await this.verifySavedDisks(credentials, current, cloudInstance.instanceId);
-      const ledgers = owned && idsMatch ? await this.adminRepository.listBillingLedgerResources({ rangeInstanceId: current.id }) : [];
+      const ledgers = owned && idsMatch
+        ? (await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: current.id }, orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[])
+        : [];
       const tracked = [cloudInstance.instanceId, ...recordedHostDiskIds(current, cloudInstance.instanceId)].every(id => ledgers.some(ledger =>
         ledger.cloudResourceId === id && ledger.cloudAccountUid === boundUid && ledger.regionId === credentials.regionId
         && ledger.ownerUserId === current.ownerUserId && !ledger.releasedAt));
@@ -377,7 +386,7 @@ export class PlatformResourceReconciliationService {
       );
     });
 
-    const instances = await this.adminRepository.listRangeInstances();
+    const instances = await this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as RangeInstanceRecord[];
     const instancesById = new Map(instances.map((instance) => [instance.id, instance]));
     let drifts = 0;
 
@@ -391,7 +400,7 @@ export class PlatformResourceReconciliationService {
       const rangeInstanceId = readTag(metadata, 'RangeInstanceId');
       if (!rangeInstanceId) {
         drifts += 1;
-        await this.adminRepository.upsertCloudResourceDrift({
+        await upsertCloudResourceDriftQuery(this.prisma, {
           cloudProvider: 'openstack',
           regionId: credentials.regionId,
           cloudResourceType: 'ecs',
@@ -408,7 +417,7 @@ export class PlatformResourceReconciliationService {
       const platformInstance = instancesById.get(rangeInstanceId);
       if (!platformInstance) {
         drifts += 1;
-        await this.adminRepository.upsertCloudResourceDrift({
+        await upsertCloudResourceDriftQuery(this.prisma, {
           cloudProvider: 'openstack',
           regionId: credentials.regionId,
           cloudResourceType: 'ecs',
@@ -422,9 +431,9 @@ export class PlatformResourceReconciliationService {
         continue;
       }
 
-      const current = await this.adminRepository.getRangeInstanceById(platformInstance.id);
+      const current = await this.prisma.rangeInstance.findUnique({ where: { id: platformInstance.id } }) as unknown as RangeInstanceRecord | null;
       if (!current || current.updatedAt > readStartedAt) continue;
-      const lastJob = current.lastJobId ? await this.adminRepository.getProvisionJobById(current.lastJobId) : null;
+      const lastJob = current.lastJobId ? await this.prisma.provisionJob.findUnique({ where: { id: current.lastJobId } }) as unknown as ProvisionJobRecord | null : null;
       if (lastJob && ['pending', 'running'].includes(lastJob.status)) continue;
 
       const source =
@@ -445,16 +454,13 @@ export class PlatformResourceReconciliationService {
 
       const verified = owned && current.status === 'running' && (!lastJob || lastJob.status === 'succeeded');
       if (verified) {
-        await this.adminRepository.resolveCloudResourceDrift({
-          cloudProvider: 'openstack',
-          regionId: credentials.regionId,
-          cloudResourceType: 'ecs',
-          cloudResourceId: server.id,
-          resolvedAt: now,
+        await this.prisma.cloudResourceDrift.updateMany({
+          where: { cloudProvider: 'openstack', regionId: credentials.regionId, cloudResourceType: 'ecs', cloudResourceId: server.id, resolvedAt: null },
+          data: { resolvedAt: now },
         });
       } else {
         drifts += 1;
-        await this.adminRepository.upsertCloudResourceDrift({
+        await upsertCloudResourceDriftQuery(this.prisma, {
           cloudProvider: 'openstack',
           regionId: credentials.regionId,
           cloudResourceType: 'ecs',
@@ -476,14 +482,14 @@ export class PlatformResourceReconciliationService {
   private async reconcileCompletedOpenTofuMember(credentials: AliyunEcsCredentials, instanceId: string,
     cloudInstance: AliyunEcsInstanceResource, now: Date, cloudReadStartedAt: Date, disksVerified: boolean) {
     // Intake takes this same lock. Recheck after the cloud read so a newly queued destroy cannot be overwritten.
-    return this.adminRepository.withSingleInstanceControlLock(async () => {
-      const instance = await this.adminRepository.getRangeInstanceById(instanceId);
+    return this.adminTx.withSingleInstanceControlLock(async () => {
+      const instance = await this.prisma.rangeInstance.findUnique({ where: { id: instanceId } }) as unknown as RangeInstanceRecord | null;
       const config = instance?.singleInstanceConfig;
       const skipped = { recovered: 0, drifts: 0 };
       if (!instance || instance.instanceMode !== 'single' || config?.executionBackend !== 'opentofu'
         || !['running', 'create_failed', 'destroy_failed', 'destroyed'].includes(instance.status)
         || !instance.lastJobId || instance.updatedAt > cloudReadStartedAt) return skipped;
-      const job = await this.adminRepository.getProvisionJobById(instance.lastJobId);
+      const job = await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null;
       if (!job || job.rangeInstanceId !== instance.id || !['succeeded', 'failed'].includes(job.status)) return skipped;
       const unverifiedOwnership = async (reason = 'Tagged ECS ownership does not match the frozen platform account, user, batch, host or creation job; no user bill was assigned.') => {
         await this.recordDrift({ cloudInstance, rangeInstanceId: instance.id, regionId: credentials.regionId, observedAt: now,
@@ -499,7 +505,7 @@ export class PlatformResourceReconciliationService {
         || tags.RangeInstanceId !== instance.id || tags.SingleInstanceBatchId !== instance.singleInstanceBatchId
         || (tags.PlatformUserId ?? null) !== instance.ownerUserId || tags.PlatformScope !== (instance.ownerUserId ? 'user' : 'platform')
         || tags.PlatformResourceType !== 'ecs' || tags.PlatformHostKey !== config.hostKey || !tags.PlatformCreateJobId) return unverifiedOwnership();
-      const sourceJob = await this.adminRepository.getProvisionJobById(tags.PlatformCreateJobId);
+      const sourceJob = await this.prisma.provisionJob.findUnique({ where: { id: tags.PlatformCreateJobId } }) as unknown as ProvisionJobRecord | null;
       if (!sourceJob || sourceJob.rangeInstanceId !== instance.id || !['create', 'retry'].includes(sourceJob.jobType)) return unverifiedOwnership();
       // Recovery inventory can contain several physical ECS; this observation proves only one host and its disks.
       const diskIds = new Set(disksVerified ? recordedHostDiskIds(instance, cloudInstance.instanceId) : []);
@@ -509,7 +515,7 @@ export class PlatformResourceReconciliationService {
       if (instance.status !== 'running' || job.status !== 'succeeded') {
         // Tags locate a candidate; only durable physical identity proves who created it.
         if (instance.resourceSummary?.hostIds?.[config.hostKey] !== cloudInstance.instanceId) {
-          const ledger = await this.adminRepository.findBillingLedgerResource({ cloudProvider: 'alibaba_cloud',
+          const ledger = await findBillingLedgerResourceQuery(this.prisma, { cloudProvider: 'alibaba_cloud',
             regionId: credentials.regionId, cloudResourceId: cloudInstance.instanceId, cloudResourceType: 'ecs' });
           if (!ledger || ledger.cloudAccountUid !== config.cloudAccountUid || ledger.ownerUserId !== instance.ownerUserId
             || ledger.rangeInstanceId !== instance.id || ledger.singleInstanceBatchId !== instance.singleInstanceBatchId
@@ -518,7 +524,7 @@ export class PlatformResourceReconciliationService {
           }
         }
         // A failed job does not make a proven surviving cloud resource free. Do not revive its lifecycle.
-        await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance,
+        await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance,
           regionId: credentials.regionId, cloudAccountUid: credentials.accountUid,
           resourceSummary: observedSummary, verifiedPresentAt: cloudReadStartedAt,
           billingStartAt: instance.createdAt, sourceProvisionJobId: sourceJob.id });
@@ -529,12 +535,14 @@ export class PlatformResourceReconciliationService {
       if (instance.resourceSummary?.hostIds?.[config.hostKey] !== cloudInstance.instanceId || !disksVerified)
         return unverifiedOwnership('Persisted disk inventory is missing, incomplete or conflicts with cloud evidence; no unrecorded attached disk was adopted.');
       // OpenTofu owns volume_tags; this path performs no cloud mutations while holding the intake lock.
-      await syncRangeInstanceBillingLedger({ repository: this.adminRepository, instance,
+      await syncRangeInstanceBillingLedger({ prisma: this.prisma, adminTx: this.adminTx, instance,
         regionId: credentials.regionId, cloudAccountUid: credentials.accountUid,
         resourceSummary: observedSummary, billingStartAt: instance.createdAt, verifiedPresentAt: cloudReadStartedAt,
         sourceProvisionJobId: sourceJob.id });
-      await this.adminRepository.resolveCloudResourceDrift({ regionId: credentials.regionId, cloudResourceType: 'ecs',
-        cloudResourceId: cloudInstance.instanceId, resolvedAt: now });
+      await this.prisma.cloudResourceDrift.updateMany({
+        where: { cloudProvider: 'alibaba_cloud', regionId: credentials.regionId, cloudResourceType: 'ecs', cloudResourceId: cloudInstance.instanceId, resolvedAt: null },
+        data: { resolvedAt: now },
+      });
       return { recovered: 0, drifts: 0 };
     });
   }
@@ -544,7 +552,7 @@ export class PlatformResourceReconciliationService {
     if (!credentials.accountUidResolved || !credentials.accountUid || !credentials.cloudAccountContextId
       || source?.cloudAccountUid !== credentials.accountUid || source?.cloudAccountContextId !== credentials.cloudAccountContextId
       || source.regionId !== credentials.regionId || !instance.lastJobId) return false;
-    const job = await this.adminRepository.getProvisionJobById(instance.lastJobId);
+    const job = await this.prisma.provisionJob.findUnique({ where: { id: instance.lastJobId } }) as unknown as ProvisionJobRecord | null;
     if (!job || !['succeeded','failed'].includes(job.status)) return false;
     try { return await this.aliyunEcsResourceClient.verifyRecordedDisks(credentials,instance,cloudInstanceId); }
     catch { return false; }
@@ -557,7 +565,7 @@ export class PlatformResourceReconciliationService {
     regionId: string;
     observedAt: Date;
   }) {
-    await this.adminRepository.upsertCloudResourceDrift({
+    await upsertCloudResourceDriftQuery(this.prisma, {
       regionId: input.regionId,
       cloudResourceType: 'ecs',
       cloudResourceId: input.cloudInstance.instanceId,

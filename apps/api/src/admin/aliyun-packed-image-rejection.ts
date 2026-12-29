@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PackedImageArtifactRecord } from './admin.repository';
+import type { PackedImageArtifactRecord } from './admin-record.types';
 import type { CloudAccountContextCredentials } from './cloud-account-contexts.service';
 import { buildAliyunSignedRpcQuery, formatAliyunTimestamp as iso } from './aliyun-rpc-client';
 import { isAliyunImageSubmissionRejection } from './aliyun-image-rpc';

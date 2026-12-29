@@ -1,12 +1,16 @@
 import type {
-  AdminRepository,
   BillingLedgerResourceType,
   BillingLedgerResourceRecord,
   BillingScope,
   CloudProvider,
+  ProvisionJobRecord,
+  ProvisionJobStepLogRecord,
   RangeInstanceRecord,
   RangeResourceSummary,
-} from './admin.repository';
+} from './admin-record.types';
+import type { PrismaService } from '../database/prisma.service';
+import { AdminTransactionsService } from '../database/admin-transactions.service';
+import { createBillingLedgerResourceQuery, findBillingLedgerResourceQuery, updateBillingLedgerResourceQuery } from '../database/admin-queries';
 import { inventoryDiskIds } from './instance-disk-inventory';
 import { isOpenStackCompositeOrUuid } from './openstack-account-client';
 import { isOpenStackIdentifier } from './openstack-types';
@@ -42,7 +46,8 @@ export function isValidOpenStackLedgerResourceId(value: string, resourceType?: s
 }
 
 type SyncRangeInstanceBillingLedgerInput = {
-  repository: AdminRepository;
+  prisma: PrismaService;
+  adminTx?: AdminTransactionsService;
   instance: RangeInstanceRecord;
   regionId: string;
   cloudAccountUid?: string | null;
@@ -208,6 +213,7 @@ async function checkLedgerOwnership(ledger: BillingLedgerResourceRecord, input: 
 }
 
 export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBillingLedgerInput) {
+  const adminTx = input.adminTx ?? new AdminTransactionsService(input.prisma);
   const billingScope = resolveBillingScope(input.instance);
   const activeSpecs = buildLedgerSpecs(input.resourceSummary, input.instance.cloudProvider);
   const retiredSpecs = buildLedgerSpecs(input.resourceSummary?.retiredResources ?? null, input.instance.cloudProvider);
@@ -215,7 +221,9 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
   if (!allSpecs.size) return;
   const hostIds = collectResourceIds(input.resourceSummary?.hostIds);
   const systemDiskIds = new Set(collectResourceIds(input.resourceSummary?.systemDiskIds));
-  const incomingJob = input.sourceProvisionJobId ? await input.repository.getProvisionJobById(input.sourceProvisionJobId) : null;
+  const incomingJob = input.sourceProvisionJobId
+    ? await input.prisma.provisionJob.findUnique({ where: { id: input.sourceProvisionJobId } }) as unknown as ProvisionJobRecord | null
+    : null;
   if (incomingJob && (incomingJob.rangeInstanceId !== input.instance.id
     || (incomingJob.cloudWorkspaceId ?? 'legacy-unbound') !== (input.instance.cloudWorkspaceId ?? 'legacy-unbound'))) {
     throw new Error('Billing inventory requires its original range and workspace job');
@@ -223,7 +231,8 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
   const incomingLaunch = incomingJob && isProvisionLaunchJob(incomingJob) ? incomingJob : null;
   const incomingUpdate = incomingJob?.jobType === 'update' && incomingJob.startedAt && input.previousResourceSummary !== undefined
     && isProvisionResourceCreationJob(incomingJob) ? incomingJob : null;
-  const applyStartedAt = incomingUpdate ? (await input.repository.listProvisionJobStepLogs(incomingUpdate.id))
+  const listStepLogs = (jobId: string) => input.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>;
+  const applyStartedAt = incomingUpdate ? (await listStepLogs(incomingUpdate.id))
     .find(log => log.jobId === incomingUpdate.id
       && (log.cloudWorkspaceId ?? 'legacy-unbound') === (incomingUpdate.cloudWorkspaceId ?? 'legacy-unbound')
       && log.stepName === 'tofu_apply' && log.startedAt && !log.message?.startsWith('Dry-run'))?.startedAt ?? null : null;
@@ -245,10 +254,10 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
       singleInstanceBatchId: input.instance.singleInstanceBatchId ?? null,
       executionContext: { provider: context.provider, cloudAccountContextId: context.cloudAccountContextId, cloudAccountUid: context.cloudAccountUid, regionId: context.regionId, zoneId: context.zoneId },
       resources: diskInventory(input.resourceSummary) });
-    if (!(await input.repository.listProvisionJobStepLogs(incomingJob.id)).some(log => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) {
+    if (!(await listStepLogs(incomingJob.id)).some(log => log.stepName === 'range_resource_inventory' && log.status === 'succeeded' && log.message === message)) {
       const now = new Date();
-      await input.repository.createProvisionJobStepLog({ jobId: incomingJob.id, stepName: 'range_resource_inventory', status: 'succeeded', message,
-        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+      await input.prisma.provisionJobStepLog.create({ data: { jobId: incomingJob.id, stepName: 'range_resource_inventory', status: 'succeeded', message,
+        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
     }
   }
   if (input.instance.cloudProvider === 'openstack' && birthSpecs.length && incomingJob && context?.provider === 'openstack'
@@ -261,16 +270,16 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
       rangeInstanceId: input.instance.id, sourceJobId: incomingJob.id, ownerUserId: input.instance.ownerUserId ?? null,
       executionContext: { provider: context.provider, cloudAccountContextId: context.cloudAccountContextId, cloudAccountUid: context.cloudAccountUid, regionId: context.regionId, zoneId: context.zoneId },
       resources: birthSpecs.map(({ cloudResourceId, cloudResourceType }) => ({ cloudResourceId, cloudResourceType })), diskAttachments });
-    if (!(await input.repository.listProvisionJobStepLogs(incomingJob.id)).some(log => log.stepName === 'platform_billing_creation_inventory' && log.status === 'succeeded' && log.message === message)) {
+    if (!(await listStepLogs(incomingJob.id)).some(log => log.stepName === 'platform_billing_creation_inventory' && log.status === 'succeeded' && log.message === message)) {
       const now = new Date();
-      await input.repository.createProvisionJobStepLog({ jobId: incomingJob.id, stepName: 'platform_billing_creation_inventory', status: 'succeeded', message,
-        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null });
+      await input.prisma.provisionJobStepLog.create({ data: { jobId: incomingJob.id, stepName: 'platform_billing_creation_inventory', status: 'succeeded', message,
+        startedAt: now, finishedAt: now, stdoutExcerpt: null, stderrExcerpt: null } });
     }
   }
 
   const legacyHostIds = hostIds.filter((hostId) => !systemDiskIds.has(hostId));
   await runWithBoundedConcurrency(legacyHostIds, BILLING_LEDGER_SYNC_CONCURRENCY, async (hostId) => {
-    const legacyDiskLedger = await input.repository.findBillingLedgerResource({
+    const legacyDiskLedger = await findBillingLedgerResourceQuery(input.prisma, {
       cloudProvider: input.instance.cloudProvider,
       regionId: input.regionId,
       cloudResourceId: hostId,
@@ -279,7 +288,7 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
 
     if (legacyDiskLedger && legacyDiskLedger.rangeInstanceId === input.instance.id && !legacyDiskLedger.releasedAt
       && await checkLedgerOwnership(legacyDiskLedger, input)) {
-      await input.repository.updateBillingLedgerResource(legacyDiskLedger.id, {
+      await updateBillingLedgerResourceQuery(input.prisma, legacyDiskLedger.id, {
         releasedAt: input.billingStartAt,
       });
     }
@@ -291,7 +300,7 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
     specList,
     BILLING_LEDGER_SYNC_CONCURRENCY,
     (spec) =>
-      input.repository.findBillingLedgerResource({
+      findBillingLedgerResourceQuery(input.prisma, {
         cloudProvider: input.instance.cloudProvider,
         regionId: input.regionId,
         cloudResourceId: spec.cloudResourceId,
@@ -320,7 +329,7 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
 
     if (!existing) {
       try {
-        await input.repository.createBillingLedgerResource({
+        await createBillingLedgerResourceQuery(input.prisma, {
           ...key,
           cloudAccountUid: input.cloudAccountUid ?? null,
           billingScope,
@@ -335,7 +344,7 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
         continue;
       } catch (error) {
         if (!(error && typeof error === 'object' && 'code' in error && error.code === 'P2002')) throw error;
-        existing = await input.repository.findBillingLedgerResource(key);
+        existing = await findBillingLedgerResourceQuery(input.prisma, key);
         if (!existing) throw error;
         if (!await checkLedgerOwnership(existing, input)) continue;
       }
@@ -345,28 +354,28 @@ export async function syncRangeInstanceBillingLedger(input: SyncRangeInstanceBil
 
     if (input.verifiedPresentAt && existing.releasedAt && incomingLaunch && existing.sourceProvisionJobId === incomingLaunch.id
       && existing.cloudAccountUid === input.cloudAccountUid && (spec.cloudResourceType === 'ecs' || spec.cloudResourceType === 'disk')) {
-      await input.repository.reopenObservedBillingLedger(existing, input.verifiedPresentAt);
+      await adminTx.reopenObservedBillingLedger(existing, input.verifiedPresentAt);
     }
     const backfillUid = !existing.cloudAccountUid && input.cloudAccountUid;
     if (input.instance.cloudProvider === 'alibaba_cloud' && existing.sourceProvisionJobId === null
       && incomingLaunch && birthKeys.has(ledgerKey(spec))) {
-      await input.repository.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: incomingLaunch.id,
+      await adminTx.repairBillingLedgerOrigin({ expected: existing, sourceProvisionJobId: incomingLaunch.id,
         auditMessage: JSON.stringify({ version: 1, evidence: 'observed_instance_creation_inventory', cloudProvider: input.instance.cloudProvider,
           cloudWorkspaceId: input.instance.cloudWorkspaceId ?? 'legacy-unbound', rangeInstanceId: input.instance.id,
           cloudAccountUid: input.cloudAccountUid ?? null, regionId: input.regionId, cloudResourceId: spec.cloudResourceId,
           cloudResourceType: spec.cloudResourceType, sourceProvisionJobId: incomingLaunch.id }) });
     }
 
-    if (backfillUid) await input.repository.updateBillingLedgerResource(existing.id, { cloudAccountUid: backfillUid });
+    if (backfillUid) await updateBillingLedgerResourceQuery(input.prisma, existing.id, { cloudAccountUid: backfillUid });
   }
 }
 
 export async function releaseRangeInstanceBillingLedger(
-  repository: AdminRepository,
+  prisma: PrismaService,
   instance: RangeInstanceRecord,
   releasedAt: Date,
 ) {
-  const resources = await repository.listBillingLedgerResources({ rangeInstanceId: instance.id });
+  const resources = await prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
   const source = instance.singleInstanceConfig ?? instance.resourceSummary?.executionContext;
   const inventory = instance.cloudProvider === 'alibaba_cloud' && instance.instanceMode === 'range' && instance.resourceSummary?.mode === 'opentofu'
     ? new Set([...buildLedgerSpecs(instance.resourceSummary), ...buildLedgerSpecs(instance.resourceSummary.retiredResources ?? null)].map(ledgerKey))
@@ -378,7 +387,7 @@ export async function releaseRangeInstanceBillingLedger(
         && (!inventory || inventory.has(ledgerKey(item)))
         && (!source?.regionId || item.regionId === source.regionId) && ledgerBelongsToInstance(item, instance, source?.cloudAccountUid))
       .map((item) =>
-        repository.updateBillingLedgerResource(item.id, {
+        updateBillingLedgerResourceQuery(prisma, item.id, {
           releasedAt,
         }),
       ),

@@ -4,7 +4,7 @@ import type {
   RangeTemplateHost,
   RangeTemplateNetworkZone,
   RangeTemplateTopologySpec,
-} from '../admin/admin.repository';
+} from '../admin/admin-record.types';
 import { normalizeAlibabaCloudPortRange } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { resolveAlibabaCloudVpcCidrs, resolveOpenStackVpcCidrs } from './alibaba-cloud-vpc-cidrs';
 

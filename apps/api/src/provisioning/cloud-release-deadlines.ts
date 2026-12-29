@@ -1,4 +1,4 @@
-import type { CloudProvider, HostCloudReleaseDeadline } from '../admin/admin.repository';
+import type { CloudProvider, HostCloudReleaseDeadline } from '../admin/admin-record.types';
 import { isOpenStackIdentifier } from '../admin/openstack-types';
 import { cloudItems, cloudTotal, imageRpc } from '../admin/aliyun-image-rpc';
 import type { ResolvedProvisioningRuntimeConfig } from './provisioning.types';

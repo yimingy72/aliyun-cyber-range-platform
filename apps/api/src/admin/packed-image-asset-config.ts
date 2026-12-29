@@ -3,7 +3,7 @@ import {
   openDotEnvelope,
   sealDotEnvelope,
 } from '@aliyun-cyber-range/scenario-runtime/server-compiled';
-import type { PackedImageArtifactRecord } from './admin.repository';
+import type { PackedImageArtifactRecord } from './admin-record.types';
 import { readCloudCredentialEncryptionKey } from './cloud-credential-encryption';
 
 const PREFIX = 'packed-asset:v1:';

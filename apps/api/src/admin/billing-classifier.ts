@@ -1,4 +1,4 @@
-import type { BillingLedgerResourceType } from './admin.repository';
+import type { BillingLedgerResourceType } from './admin-record.types';
 
 type RawBillLine = Partial<{
   ProductCode: string;

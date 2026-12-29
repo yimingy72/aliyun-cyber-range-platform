@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BillingLedgerResourceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord } from './admin-record.types';
 import type { SystemCloudAccountContext } from './system-config.service';
 import { buildAliyunSignedRpcQuery } from './aliyun-rpc-client';
 import { sanitizeAliyunErrorCode } from './aliyun-error-code';

@@ -35,7 +35,7 @@ import type {
   SingleInstanceConfig,
   SingleInstanceNetworkProfileRecord,
   HostCloudReleaseDeadline,
-} from '../admin/admin.repository';
+} from '../admin/admin-record.types';
 import { selectZoneAndHostInstanceTypes } from './aliyun-zone-instance-scheduler';
 import { DryRunRangeProvisioner } from './dry-run-range-provisioner';
 import { isOpenStackIdentifier } from '../admin/openstack-types';

@@ -1,5 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { ADMIN_REPOSITORY,type AdminRepository,type ProvisionJobRecord,type RangeInstanceRecord } from './admin.repository';
+import type { BillingLedgerResourceRecord, ProvisionJobRecord, ProvisionJobStepLogRecord, RangeInstanceRecord, SingleInstanceNetworkProfileRecord } from './admin-record.types';
+import { PrismaService } from '../database/prisma.service';
+import { updateBillingLedgerResourceQuery } from '../database/admin-queries';
 import { SystemConfigService,type SystemCloudAccountContext } from './system-config.service';
 import { requireCurrentCloudWorkspaceId,getCurrentCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
 import { ResourcePatrolCloudClient,type PatrolCloudResource } from './resource-patrol-cloud-client';
@@ -37,7 +39,7 @@ export interface OpenStackContainerCleanupHook {
 @Injectable()
 export class ResourceAlertReclaimer {
   constructor(
-    @Inject(ADMIN_REPOSITORY) private readonly repository:AdminRepository,
+    private readonly prisma:PrismaService,
     private readonly config:SystemConfigService,
     private readonly cloud:ResourcePatrolCloudClient,
     private readonly alerts:ResourcePatrolRepository,
@@ -393,8 +395,13 @@ export class ResourceAlertReclaimer {
     return value;
   }
   private async proof(plan:ConfirmedPlan,instance:RangeInstanceRecord) {
-    const [instances,jobs]=await Promise.all([this.repository.listRangeInstances(),this.repository.listProvisionJobs()]);
-    const data=await readPatrolInventories(this.repository,instances,jobs,{cloudWorkspaceId:plan.cloudWorkspaceId,provider:plan.provider,accountUid:plan.accountUid});
+    const [instances,jobs]=await Promise.all([
+      this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+      this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+    ]);
+    const data=await readPatrolInventories({
+      listProvisionJobStepLogs: (jobId) => this.prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as unknown as Promise<ProvisionJobStepLogRecord[]>,
+    },instances,jobs,{cloudWorkspaceId:plan.cloudWorkspaceId,provider:plan.provider,accountUid:plan.accountUid});
     const found=data.filter(row=>row.instance.id===instance.id&&row.context.cloudAccountContextId===plan.executionContext.cloudAccountContextId
       && row.context.regionId===plan.regionId&&row.context.zoneId===plan.executionContext.zoneId);
     if(found.length!==1||plan.resources.some(resource=>!found[0].proven.has(patrolResourceKey(resource))
@@ -403,7 +410,11 @@ export class ResourceAlertReclaimer {
   }
   private async assertUnused(plan:ConfirmedPlan,instance:RangeInstanceRecord,resources:ResourceIdentity[]) {
     const keys=new Set(resources.map(patrolResourceKey));
-    const [instances,jobs,profiles]=await Promise.all([this.repository.listRangeInstances(),this.repository.listProvisionJobs(),this.repository.listSingleInstanceNetworkProfiles()]);
+    const [instances,jobs,profiles]=await Promise.all([
+      this.prisma.rangeInstance.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<RangeInstanceRecord[]>,
+      this.prisma.provisionJob.findMany({ orderBy: { createdAt: 'desc' } }) as unknown as Promise<ProvisionJobRecord[]>,
+      this.prisma.singleInstanceNetworkProfile.findMany() as unknown as Promise<SingleInstanceNetworkProfileRecord[]>,
+    ]);
     for(const other of instances) if(other.id!==instance.id&&(!inactive.has(other.status)||jobs.some(job=>job.rangeInstanceId===other.id&&['pending','running'].includes(job.status)))) {
       if(patrolResourceIdentities(other.resourceSummary).some(row=>keys.has(patrolResourceKey(row)))
         || other.singleInstanceConfig?.assignedVswitchId&&keys.has(`vswitch:${other.singleInstanceConfig.assignedVswitchId}`)) throw new Error('Confirmed cleanup resources have an active platform reference');
@@ -528,11 +539,12 @@ export class ResourceAlertReclaimer {
   private pause(){return new Promise<void>(resolve=>setTimeout(resolve,2000));}
   private async closeLedgers(plan:ConfirmedPlan,instance:RangeInstanceRecord,resources:ResourceIdentity[],verifiedAt:Date) {
     const keys=new Set(resources.map(patrolResourceKey));
-    for(const ledger of await this.repository.listBillingLedgerResources({rangeInstanceId:instance.id})) if(!ledger.releasedAt&&keys.has(`${ledger.cloudResourceType}:${ledger.cloudResourceId}`)) {
+    const ledgers = await this.prisma.billingLedgerResource.findMany({ where: { rangeInstanceId: instance.id }, orderBy: { createdAt: 'desc' } }) as unknown as BillingLedgerResourceRecord[];
+    for(const ledger of ledgers) if(!ledger.releasedAt&&keys.has(`${ledger.cloudResourceType}:${ledger.cloudResourceId}`)) {
       if(ledger.cloudProvider!==plan.provider||ledger.cloudAccountUid!==plan.accountUid||ledger.regionId!==plan.regionId||ledger.ownerUserId!==instance.ownerUserId) throw new Error('Cleanup billing release has an ownership conflict');
-      await this.repository.updateBillingLedgerResource(ledger.id,{releasedAt:verifiedAt});
+      await updateBillingLedgerResourceQuery(this.prisma,ledger.id,{releasedAt:verifiedAt});
     }
   }
-  private log(job:ProvisionJobRecord,stepName:string,value:Record<string,unknown>){const now=new Date();return this.repository.createProvisionJobStepLog({jobId:job.id,stepName,status:'succeeded',
-    message:JSON.stringify(value),startedAt:now,finishedAt:now,stdoutExcerpt:null,stderrExcerpt:null});}
+  private log(job:ProvisionJobRecord,stepName:string,value:Record<string,unknown>){const now=new Date();return this.prisma.provisionJobStepLog.create({data:{jobId:job.id,stepName,status:'succeeded',
+    message:JSON.stringify(value),startedAt:now,finishedAt:now,stdoutExcerpt:null,stderrExcerpt:null}});}
 }

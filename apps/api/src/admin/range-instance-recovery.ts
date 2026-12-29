@@ -2,7 +2,7 @@ import type {
   ProvisionJobRecord,
   ProvisionJobStepLogRecord,
   RangeInstanceRecord,
-} from './admin.repository';
+} from './admin-record.types';
 
 export type RangeRecoveryCategory =
   | 'capacity'

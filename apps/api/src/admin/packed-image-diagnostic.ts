@@ -1,4 +1,4 @@
-import type { AdminRepository, PackedImageArtifactRecord, RangeInstanceRecord } from './admin.repository';
+import type { PackedImageArtifactRecord, RangeInstanceRecord } from './admin-record.types';
 import { AliyunImageRpcError } from './aliyun-image-rpc';
 import { OpenStackRequestError } from './openstack-client';
 
@@ -98,6 +98,6 @@ export function packedImageArtifactSummaries(instance: RangeInstanceRecord, rows
       imageId: row.imageId, backingSnapshotIds: row.backingSnapshotIds, createdAt: row.createdAt, lastPolledAt: row.lastPolledAt, ...readPackedImageDiagnostic(row.errorMessage) }));
 }
 
-export async function rangePackedImageArtifactSummaries(_instance: RangeInstanceRecord, _repository: AdminRepository) {
+export async function rangePackedImageArtifactSummaries(_instance: RangeInstanceRecord, _prisma?: unknown) {
   return [];
 }

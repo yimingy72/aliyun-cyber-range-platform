@@ -3,7 +3,7 @@ import { Prisma } from '@aliyun-cyber-range/database/generated/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import { requireCurrentCloudWorkspaceId, runInSystemCloudWorkspaceScope } from '../auth/cloud-workspace-scope';
-import type { RangeInstanceRecord, RangeResourceSummary } from './admin.repository';
+import type { RangeInstanceRecord, RangeResourceSummary } from './admin-record.types';
 import type { PatrolSettings, ResourceAlertStatus, ResourceIdentity, StoredResourceAlert } from './resource-alert-types';
 import { usesKeycloakRoles } from '../auth/keycloak-identity.service';
 import { resolveOidcIssuer } from '../config/platform-public-url';
