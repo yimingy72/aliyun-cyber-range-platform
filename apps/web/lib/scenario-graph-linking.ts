@@ -1,5 +1,5 @@
 import type { ScenarioGraphEdge, TemplateNode } from './scenario-graph';
-import { defaultSwitchCidr } from '@aliyun-cyber-range/scenario-runtime';
+import { cidrRangesOverlap, defaultSwitchCidr, parseIpv4CidrRange } from '@aliyun-cyber-range/scenario-runtime';
 
 type ValidateManualEdgeInput = {
   sourceNode: TemplateNode;
@@ -57,6 +57,12 @@ export function validateManualEdge(input: ValidateManualEdgeInput): ValidateManu
   return { ok: true };
 }
 
+function readHostSwitchIds(node: TemplateNode | undefined): string[] | null {
+  if (node?.kind === 'container') return [node.switchId?.trim() || ''];
+  if (node?.kind === 'ecs') return (node.nics ?? []).map((nic) => nic.switchId);
+  return null;
+}
+
 export function reconcileHostNicConnections(
   previousNodes: TemplateNode[],
   nextNodes: TemplateNode[],
@@ -65,50 +71,13 @@ export function reconcileHostNicConnections(
 ) {
   const host = nextNodes.find((node) => node.id === hostId);
   const previousHost = previousNodes.find((node) => node.id === hostId);
-  if (host?.kind === 'container' && previousHost?.kind === 'container') {
-    if ((host.switchId ?? '') === (previousHost.switchId ?? '')) {
-      return { nodes: nextNodes, edges };
-    }
-    const linkedSwitchId = host.switchId?.trim() || '';
-    const linkedSwitchIds = new Set(linkedSwitchId ? [linkedSwitchId] : []);
-    let nextEdges = edges.filter((edge) =>
-      edge.toNodeId !== hostId || nextNodes.find((node) => node.id === edge.fromNodeId)?.kind !== 'switch'
-      || linkedSwitchIds.has(edge.fromNodeId),
-    );
-    const linkedSwitch = linkedSwitchId
-      ? nextNodes.find((node) => node.id === linkedSwitchId && node.kind === 'switch')
-      : undefined;
-    if (linkedSwitch?.kind === 'switch' && !nextEdges.some((edge) => edge.fromNodeId === linkedSwitch.id && edge.toNodeId === hostId)) {
-      nextEdges = [...nextEdges, {
-        id: `edge-${linkedSwitch.id}-${hostId}`,
-        fromNodeId: linkedSwitch.id,
-        toNodeId: hostId,
-        relationType: 'manual',
-        label: `${linkedSwitch.label} -> ${host.label}`,
-      }];
-    }
-    const nodes = nextNodes.map((node): TemplateNode => {
-      if (node.id === hostId && node.kind === 'container' && linkedSwitch?.kind === 'switch') {
-        return { ...node, zoneKey: linkedSwitch.zoneKey };
-      }
-      if (node.kind === 'switch' && !linkedSwitchIds.has(node.id)) {
-        return {
-          ...node,
-          nat: {
-            snatEnabled: node.nat?.snatEnabled ?? false,
-            dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== hostId),
-          },
-        };
-      }
-      return node;
-    });
-    return { nodes, edges: nextEdges };
-  }
-  if (host?.kind !== 'ecs' || previousHost?.kind !== 'ecs'
-    || JSON.stringify(host.nics?.map((nic) => nic.switchId)) === JSON.stringify(previousHost.nics?.map((nic) => nic.switchId))) {
+  const nextSwitchList = readHostSwitchIds(host);
+  const previousSwitchList = readHostSwitchIds(previousHost);
+  if (!host || !previousHost || host.kind !== previousHost.kind || !nextSwitchList || !previousSwitchList
+    || JSON.stringify(nextSwitchList) === JSON.stringify(previousSwitchList)) {
     return { nodes: nextNodes, edges };
   }
-  const linkedSwitchIds = new Set((host.nics ?? []).map((nic) => nic.switchId).filter(Boolean));
+  const linkedSwitchIds = new Set(nextSwitchList.filter(Boolean));
   let nextEdges = edges.filter((edge) =>
     edge.toNodeId !== hostId || nextNodes.find((node) => node.id === edge.fromNodeId)?.kind !== 'switch'
     || linkedSwitchIds.has(edge.fromNodeId),
@@ -117,21 +86,30 @@ export function reconcileHostNicConnections(
     const switchNode = nextNodes.find((node) => node.id === switchId && node.kind === 'switch');
     if (switchNode && !nextEdges.some((edge) => edge.fromNodeId === switchId && edge.toNodeId === hostId)) {
       nextEdges = [...nextEdges, {
-        id: `edge-${switchId}-${hostId}`, fromNodeId: switchId, toNodeId: hostId,
-        relationType: 'manual', label: `${switchNode.label} -> ${host.label}`,
+        id: `edge-${switchId}-${hostId}`,
+        fromNodeId: switchId,
+        toNodeId: hostId,
+        relationType: 'manual',
+        label: `${switchNode.label} -> ${host.label}`,
       }];
     }
   }
-  const primarySwitch = nextNodes.find((node) => node.id === host.nics?.[0]?.switchId);
+  const primarySwitchId = nextSwitchList[0];
+  const primarySwitch = primarySwitchId
+    ? nextNodes.find((node) => node.id === primarySwitchId && node.kind === 'switch')
+    : undefined;
   const nodes = nextNodes.map((node): TemplateNode => {
-    if (node.id === hostId && node.kind === 'ecs' && primarySwitch?.kind === 'switch') {
+    if (node.id === hostId && (node.kind === 'ecs' || node.kind === 'container') && primarySwitch?.kind === 'switch') {
       return { ...node, zoneKey: primarySwitch.zoneKey };
     }
     if (node.kind === 'switch' && !linkedSwitchIds.has(node.id)) {
-      return { ...node, nat: {
-        snatEnabled: node.nat?.snatEnabled ?? false,
-        dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== hostId),
-      } };
+      return {
+        ...node,
+        nat: {
+          snatEnabled: node.nat?.snatEnabled ?? false,
+          dnatMappings: (node.nat?.dnatMappings ?? []).filter((mapping) => mapping.targetHostId !== hostId),
+        },
+      };
     }
     return node;
   });
@@ -139,23 +117,14 @@ export function reconcileHostNicConnections(
 }
 
 export function nextAvailableSwitchCidr(nodes: TemplateNode[]) {
-  function range(cidr: string) {
-    const [ip = '', prefixText = ''] = cidr.split('/');
-    const octets = ip.split('.').map(Number);
-    const prefix = Number(prefixText);
-    if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
-      || !/^\d+$/.test(prefixText) || prefix < 0 || prefix > 32) return null;
-    const address = octets.reduce((value, octet) => value * 256 + octet, 0);
-    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-    const start = (address & mask) >>> 0;
-    return { start, end: start + 2 ** (32 - prefix) - 1 };
-  }
-  const occupied = nodes.filter((node) => node.kind === 'switch')
-    .map((node) => range((node as Extract<TemplateNode, {kind:'switch'}>).cidr)).filter((item) => item !== null);
+  const occupied = nodes
+    .filter((node): node is Extract<TemplateNode, { kind: 'switch' }> => node.kind === 'switch')
+    .map((node) => parseIpv4CidrRange(node.cidr))
+    .filter((item) => item !== null);
   for (let ordinal = 1; ordinal <= 768; ordinal += 1) {
     const cidr = defaultSwitchCidr(ordinal);
-    const candidate = range(cidr)!;
-    if (!occupied.some((item) => item.start <= candidate.end && candidate.start <= item.end)) return cidr;
+    const candidate = parseIpv4CidrRange(cidr)!;
+    if (!occupied.some((item) => cidrRangesOverlap(item, candidate))) return cidr;
   }
   throw new Error('固定 VPC 内没有可用的默认 /24 网段，请调整现有交换机。');
 }

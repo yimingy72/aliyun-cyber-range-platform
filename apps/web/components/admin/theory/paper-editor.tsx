@@ -18,7 +18,7 @@ import { PaperNameDialog } from './paper-name-dialog';
 import type { SelectedQuestion } from './paper-question-picker';
 import {
   ErrorMessage, Field, papersPath, RecordsTable, returnPath,
-  useTheoryMutation, useTheoryRead, useTheoryRequest,
+  useDraftSnapshot, useTheoryMutation, useTheoryRead, useTheoryRequest,
 } from './workspace';
 import styles from './paper-editor.module.css';
 
@@ -36,33 +36,18 @@ type Picked = {
 };
 
 const editHeader = <div className={styles.editCell}><span>卷内分值</span><span>操作</span></div>;
+const sumPoints = (items: readonly { points: string }[]) => items.reduce((sum, item) => sum + Math.round(Number(item.points) * 100), 0) / 100;
 
 function paperQuestionColumns(category: QuestionCategory, writable: boolean): AdminDataColumn[] {
-  if (category === 'theory') {
-    return writable ? [
-      { id: 'position', label: '序号', width: '7%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
-      { id: 'question', label: '题干', width: '41%', minWidth: '11rem', priority: 'primary' },
-      { id: 'type', label: '题型', width: '10%', minWidth: '5.5rem', priority: 'secondary' },
-      { id: 'tags', label: '标签', width: '18%', minWidth: '8rem', priority: 'secondary' },
-      { id: 'actions', label: '卷内分值与操作', width: '24%', minWidth: '13rem', priority: 'primary', header: editHeader },
-    ] : [
-      { id: 'position', label: '序号', width: '8%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
-      { id: 'question', label: '题干', width: '48%', minWidth: '11rem', priority: 'primary' },
-      { id: 'type', label: '题型', width: '11%', minWidth: '5.5rem', priority: 'secondary' },
-      { id: 'tags', label: '标签', width: '20%', minWidth: '8rem', priority: 'secondary' },
-      { id: 'points', label: '卷内分值', width: '13%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
-    ];
-  }
-  return writable ? [
-    { id: 'position', label: '序号', width: '7%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
-    { id: 'question', label: '题目', width: '48%', minWidth: '12rem', priority: 'primary' },
-    { id: 'tags', label: '标签', width: '21%', minWidth: '8.5rem', priority: 'secondary' },
-    { id: 'actions', label: '卷内分值与操作', width: '24%', minWidth: '13rem', priority: 'primary', header: editHeader },
-  ] : [
-    { id: 'position', label: '序号', width: '8%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
-    { id: 'question', label: '题目', width: '55%', minWidth: '12rem', priority: 'primary' },
-    { id: 'tags', label: '标签', width: '23%', minWidth: '8.5rem', priority: 'secondary' },
-    { id: 'points', label: '卷内分值', width: '14%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
+  const theory = category === 'theory';
+  return [
+    { id: 'position', label: '序号', width: writable ? '7%' : '8%', minWidth: '3.75rem', priority: 'secondary', align: 'left' },
+    { id: 'question', label: theory ? '题干' : '题目', width: theory ? (writable ? '41%' : '48%') : (writable ? '48%' : '55%'), minWidth: theory ? '11rem' : '12rem', priority: 'primary' },
+    ...(theory ? [{ id: 'type', label: '题型', width: writable ? '10%' : '11%', minWidth: '5.5rem', priority: 'secondary' as const }] : []),
+    { id: 'tags', label: '标签', width: theory ? (writable ? '18%' : '20%') : (writable ? '21%' : '23%'), minWidth: theory ? '8rem' : '8.5rem', priority: 'secondary' },
+    writable
+      ? { id: 'actions', label: '卷内分值与操作', width: '24%', minWidth: '13rem', priority: 'primary', header: editHeader }
+      : { id: 'points', label: '卷内分值', width: theory ? '13%' : '14%', minWidth: '6.5rem', priority: 'primary', align: 'left' },
   ];
 }
 
@@ -115,14 +100,12 @@ function chosenQuestion(question: SelectedQuestion, previous?: Picked): Picked {
   const previousPoints = new Map(previous?.subquestions?.map(sub => [sub.id, sub.points]));
   const subquestions = question.subquestions?.map(sub => ({ ...sub, points: previousPoints.get(sub.id) ?? String(sub.points) }));
   const points = subquestions?.length
-    ? subquestions.reduce((sum, sub) => sum + Math.round(Number(sub.points) * 100), 0) / 100
+    ? sumPoints(subquestions)
     : previous && previous.question.type !== 'practical' ? previous.points : question.defaultPoints;
   return { questionId: question.id, versionId: question.versionId, question, points: String(points), subquestions };
 }
 
-function PaperForm({ paper, back, initialTitle, writable }: {
-  paper?: Paper; back: string; initialTitle: string; writable: boolean;
-}) {
+function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; back: string; initialTitle: string; writable: boolean }) {
   const api = useTheoryRequest();
   const router = useAdminRouter();
   const mutation = useTheoryMutation();
@@ -131,65 +114,41 @@ function PaperForm({ paper, back, initialTitle, writable }: {
   const [description, setDescription] = useState(paper?.description ?? '');
   const visibility = paper?.visibility ?? 'private';
   const [picked, setPicked] = useState<Picked[]>(() => paper?.items.map(item => ({
-    questionId: item.questionId,
-    versionId: item.questionVersionId,
-    question: item.question,
-    points: String(item.points),
+    questionId: item.questionId, versionId: item.questionVersionId, question: item.question, points: String(item.points),
     subquestions: item.question.subquestions?.map(sub => ({ ...sub, points: String(item.subquestionPoints?.[sub.id] ?? sub.points) })),
   })) ?? []);
   const [open, setOpen] = useState(false);
-  const [category, setCategory] = useState<QuestionCategory>(() =>
-    paper?.items.length ? questionCategory(paper.items[0].question.type) : 'theory');
+  const [category, setCategory] = useState<QuestionCategory>(() => paper?.items.length ? questionCategory(paper.items[0].question.type) : 'theory');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState('');
   const addButton = useRef<HTMLButtonElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
-  const snapshotPaperDraft = (nextTitle: string, nextDescription: string, nextPicked: Picked[]) => JSON.stringify({
-    title: nextTitle,
-    description: nextDescription,
-    items: nextPicked.map(item => ({
-      questionId: item.questionId,
-      versionId: item.versionId,
-      points: item.points,
+  const currentSnapshot = JSON.stringify({
+    title, description,
+    items: picked.map(item => ({
+      questionId: item.questionId, versionId: item.versionId, points: item.points,
       subquestions: item.subquestions?.map(sub => [sub.id, sub.points]) ?? null,
     })),
   });
-  const initialSnapshotRef = useRef<string | null>(null);
-  const currentSnapshot = snapshotPaperDraft(title, description, picked);
-  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const savedRef = useRef(false);
-  const isDirty = writable && !savedRef.current && (!paper || currentSnapshot !== initialSnapshotRef.current);
+  const { isDirty, markSaved } = useDraftSnapshot(currentSnapshot, writable, !paper);
   const leave = useUnsavedChanges({ when: () => isDirty, onClose: () => router.push(back), pending: mutation.busy });
   const pointsValid = picked.every(item => item.question.type === 'practical' ? !!item.subquestions?.length && item.subquestions.every(sub => validPoints(sub.points)) : validPoints(item.points));
-  const total = pointsValid ? picked.reduce((sum, item) => sum + Math.round(Number(item.points) * 100), 0) / 100 : null;
-
-  function change(next: Picked[]) {
-    setPicked(next);
-  }
+  const total = pointsValid ? sumPoints(picked) : null;
   const visible = picked.filter(item => questionCategory(item.question.type) === category);
   const theoryCount = picked.filter(item => questionCategory(item.question.type) === 'theory').length;
   const counts = { theory: theoryCount, practical: picked.length - theoryCount };
-  const categoryPoints = pointsValid ? visible.reduce((sum, item) => sum + Math.round(Number(item.points) * 100), 0) / 100 : null;
+  const categoryPoints = pointsValid ? sumPoints(visible) : null;
   function move(item: Picked, neighbor: Picked) {
     const next = [...picked];
     const index = next.indexOf(item);
     const target = next.indexOf(neighbor);
     [next[index], next[target]] = [next[target], next[index]];
-    change(next);
+    setPicked(next);
   }
-  function closePicker() {
-    setOpen(false);
-    requestAnimationFrame(() => addButton.current?.focus());
-  }
-  function closeSettings() {
-    setSettingsOpen(false);
-    requestAnimationFrame(() => settingsButton.current?.focus());
-  }
+  const closePicker = () => { setOpen(false); requestAnimationFrame(() => addButton.current?.focus()); };
+  const closeSettings = () => { setSettingsOpen(false); requestAnimationFrame(() => settingsButton.current?.focus()); };
   function applySettings(value: PaperSettings) {
-    if (value.title !== title || value.description !== description) {
-      setTitle(value.title);
-      setDescription(value.description);
-    }
+    if (value.title !== title || value.description !== description) { setTitle(value.title); setDescription(value.description); }
     closeSettings();
   }
   function addQuestions(questions: SelectedQuestion[]) {
@@ -200,7 +159,7 @@ function PaperForm({ paper, back, initialTitle, writable }: {
         byId.delete(item.questionId);
         return replacement ? chosenQuestion(replacement, item) : item;
       });
-      change([...next, ...[...byId.values()].map(question => chosenQuestion(question))].slice(0, PAPER_QUESTION_LIMIT));
+      setPicked([...next, ...[...byId.values()].map(question => chosenQuestion(question))].slice(0, PAPER_QUESTION_LIMIT));
       if (questions.every(item => questionCategory(item.type) !== category)) setCategory(questionCategory(questions[0].type));
     }
     closePicker();
@@ -213,17 +172,14 @@ function PaperForm({ paper, back, initialTitle, writable }: {
     }
     setError('');
     void mutation.run(
-      () => api.request<Paper>(`${contentApi}/papers${paper ? `/${encodeURIComponent(paper.id)}` : ''}`,
-        paper ? 'PATCH' : 'POST', {
-          title: title.trim(), description, expectedVersion: paper?.version,
-          items: picked.map(item => item.question.type === 'practical' ? {
-            questionVersionId: item.versionId,
-            subquestionPoints: Object.fromEntries(item.subquestions!.map(sub => [sub.id, Number(sub.points)])),
-          } : { questionVersionId: item.versionId, points: Number(item.points) }),
-        }),
+      () => api.request<Paper>(`${contentApi}/papers${paper ? `/${encodeURIComponent(paper.id)}` : ''}`, paper ? 'PATCH' : 'POST', {
+        title: title.trim(), description, expectedVersion: paper?.version,
+        items: picked.map(item => item.question.type === 'practical'
+          ? { questionVersionId: item.versionId, subquestionPoints: Object.fromEntries(item.subquestions!.map(sub => [sub.id, Number(sub.points)])) }
+          : { questionVersionId: item.versionId, points: Number(item.points) }),
+      }),
       saved => {
-        savedRef.current = true;
-        initialSnapshotRef.current = snapshotPaperDraft(title, description, picked);
+        markSaved(currentSnapshot);
         const view = new URL(back, 'https://platform.invalid').searchParams.get('view');
         const fromMine = view === 'mine' || view === 'mine-papers';
         router.push(!paper || (saved.visibility === 'private' && !fromMine) ? `${papersPath}?view=mine-papers` : back);
@@ -284,14 +240,14 @@ function PaperForm({ paper, back, initialTitle, writable }: {
             : writable && item.question.type !== 'practical' ? <Input aria-label={`${name}分值`} className={styles.points}
               disabled={mutation.busy} type="number" min=".01" max="10000" step=".01"
               value={item.points} aria-invalid={!validPoints(item.points)}
-              onChange={event => change(picked.map(entry => entry === item ? { ...entry, points: event.target.value } : entry))} />
+              onChange={event => setPicked(picked.map(entry => entry === item ? { ...entry, points: event.target.value } : entry))} />
               : <span className={styles.number}>{item.points}</span>;
           if (!writable) return points;
           return <div className={styles.editCell}>{points}<div className={styles.rowActions}>
             <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || !visibleIndex} onClick={() => move(item, visible[visibleIndex - 1])} aria-label="上移" title="上移"><ArrowUp aria-hidden="true" /></Button>
             <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || visibleIndex === visible.length - 1} onClick={() => move(item, visible[visibleIndex + 1])} aria-label="下移" title="下移"><ArrowDown aria-hidden="true" /></Button>
             <Button type="button" size="icon-sm" variant="ghost" disabled={mutation.busy} aria-label="移除" title="移除"
-              onClick={() => change(picked.filter(entry => entry !== item))}><Trash2 aria-hidden="true" /></Button>
+              onClick={() => setPicked(picked.filter(entry => entry !== item))}><Trash2 aria-hidden="true" /></Button>
           </div></div>;
         }}
       />
@@ -301,8 +257,7 @@ function PaperForm({ paper, back, initialTitle, writable }: {
       initialCategory={category} visibility={visibility} onCancel={closePicker} onConfirm={addQuestions} />}
     {reading && <PaperItemDialog key={reading.questionId} item={reading} onClose={() => setReadingId(null)}
       onApply={writable && reading.subquestions?.length ? subquestions => {
-        const sum = subquestions.reduce((value, entry) => value + Math.round(Number(entry.points) * 100), 0) / 100;
-        change(picked.map(entry => entry === reading ? { ...entry, subquestions, points: String(sum) } : entry));
+        setPicked(picked.map(entry => entry === reading ? { ...entry, subquestions, points: String(sumPoints(subquestions)) } : entry));
         setReadingId(null);
       } : undefined} />}
     {leave.confirmation}

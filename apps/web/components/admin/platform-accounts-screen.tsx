@@ -13,6 +13,7 @@ import { accountDirectoryPrefix, accountQueryKey, readAccountDirectory } from '@
 import { deletePlatformAccount, fetchIdentityOperation, fetchPlatformLearnerClasses, fetchPlatformRoles, operationState, type IdentityOperation, type PlatformAccount, type PlatformAccountView } from '@/lib/platform-accounts-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { getErrorMessage, readStoredOperationIds, rememberStoredOperationId } from '@/lib/ui-utils';
 import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
 import type { AccountAction } from './platform-account-detail-dialog';
 import { accountClassLabel, accountDisplayUsername, accountStatusLabel, accountTargetLabel } from './platform-account-display';
@@ -25,8 +26,11 @@ import { AdminListToolbar } from './shared/admin-list-toolbar';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
-import { AdminDialog } from './shared/admin-dialog';
+import { AdminConfirmationDialog, AdminDialog } from './shared/admin-dialog';
+import { AdminSelectField } from './shared/admin-select-field';
+import { PasswordViewDialog } from './shared/password-view-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController } from './shared/use-async-helpers';
 import { useAdminData } from './use-admin-data';
 import { usePlatformManagement } from './use-platform-management';
 
@@ -36,8 +40,6 @@ const PlatformAccountEditDialog = dynamic(() => import('./platform-account-edit-
 const PlatformAccountDetailDialog = dynamic(() => import('./platform-account-detail-dialog').then(module => module.PlatformAccountDetailDialog));
 const IdentityOperationPanel = dynamic(() => import('./identity-operation-panel').then(module => module.IdentityOperationPanel),
   { loading: () => <ContentActivity label="正在打开操作记录" /> });
-const AccountPasswordRecord = dynamic(() => import('./account-password-record').then(module => module.AccountPasswordRecord),
-  { loading: () => <ContentActivity label="正在打开密码记录" /> });
 
 const actionColumn: AdminDataColumn = { id: 'actions', label: '操作', priority: 'primary', width: '13%', minWidth: '7.5rem' };
 const platformColumns: readonly AdminDataColumn[] = [
@@ -55,7 +57,7 @@ const learnerColumns: readonly AdminDataColumn[] = [
 ];
 const accountViews = [{ value: 'platform', label: '平台用户' }, { value: 'learners', label: '学员用户' }];
 
-export function accountSyncLabel(status?: string) {
+function accountSyncLabel(status?: string) {
   if (!status) return '尚无同步记录';
   if (['synced', 'completed', 'succeeded', 'success'].includes(status)) return '身份已同步';
   if (['failed', 'error'].includes(status)) return '身份同步失败';
@@ -126,8 +128,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; username: string; returnFocusId: string } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const deleteRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => deleteRequest.current?.abort(), []);
+  const deleteAbort = useAbortController();
   const [showOperations, setShowOperations] = useState(false);
   const [passwordOperationId, setPasswordOperationId] = useState<string | null>(null);
   const [createMode, setCreateMode] = useState<'create' | 'adopt' | null>(null);
@@ -139,8 +140,7 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   const [unresolved, setUnresolved] = useState<string[]>([]);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
-  const lookupRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => lookupRequest.current?.abort(), []);
+  const lookupAbort = useAbortController();
   const [notice, setNotice] = useState<string | null>(null);
   const token = context.session.token;
   function refreshDirectory() {
@@ -163,14 +163,8 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   useEffect(() => {
     if (!token || !context.isPlatformAdmin) return;
     const controller = new AbortController();
-    const storedIds = (key: string) => {
-      try {
-        const saved: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? '[]');
-        return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string').slice(0, 10) : [];
-      } catch { return []; }
-    };
-    const ids = storedIds(operationStorage);
-    const legacyIds = operationStorage === legacyOperationStorage ? [] : storedIds(legacyOperationStorage);
+    const ids = readStoredOperationIds(operationStorage).slice(0, 10);
+    const legacyIds = operationStorage === legacyOperationStorage ? [] : readStoredOperationIds(legacyOperationStorage).slice(0, 10);
     setUnresolved(ids);
     void Promise.allSettled([...new Set([...ids, ...legacyIds])].map(id => fetchIdentityOperation(resolveAdminApiBaseUrl(), token, id, controller.signal))).then(results => {
       if (!controller.signal.aborted) {
@@ -188,36 +182,27 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   function resetOverlays() { setDetail(null); setEditingAccount(null); setDeleteTarget(null); setDeleteError(null); }
   async function confirmDeletePlatformAccount() {
     if (!deleteTarget || !token || deleteBusy) return;
-    const controller = new AbortController();
-    deleteRequest.current = controller;
-    setDeleteBusy(true);
-    setDeleteError(null);
+    const controller = deleteAbort.nextSignal();
+    setDeleteBusy(true); setDeleteError(null);
     try {
       await deletePlatformAccount(resolveAdminApiBaseUrl(), token, deleteTarget.id, controller.signal);
       if (!controller.signal.aborted) {
         const deletedName = deleteTarget.username;
         setDeleteTarget(null);
         setNotice(`已删除账号「${deletedName}」。`);
-        void refreshDirectory();
-        void catalog.reload();
+        void refreshDirectory(); void catalog.reload();
       }
     } catch (failure) {
-      if (!controller.signal.aborted) {
-        setDeleteError(failure instanceof Error ? failure.message : '删除账号失败，请重试。');
-      }
+      if (!controller.signal.aborted) setDeleteError(getErrorMessage(failure, '删除账号失败，请重试。'));
     } finally {
-      if (deleteRequest.current === controller) deleteRequest.current = null;
+      if (deleteAbort.controllerRef.current === controller) deleteAbort.controllerRef.current = null;
       if (!controller.signal.aborted) setDeleteBusy(false);
     }
   }
   const changeFilter = (setter: (value: string) => void) => (value: string) => { setter(value === 'all' ? '' : value); setPage(1); resetOverlays(); };
   function changeView(next: string) {
     setView(next === 'learners' ? 'learners' : 'platform');
-    setClassFilterOpened(false);
-    setPage(1);
-    resetOverlays();
-    setCreateMode(null);
-    setLearnerAction(null);
+    setClassFilterOpened(false); setPage(1); resetOverlays(); setCreateMode(null); setLearnerAction(null);
   }
   function updateOperation(operation: IdentityOperation) {
     setUnresolved(current => current.filter(id => id !== operation.id));
@@ -227,15 +212,11 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
   }
   function rememberOperation(id: string, pending = true) {
     if (pending) setUnresolved(current => current.includes(id) ? current : [id, ...current]);
-    try {
-      const saved: unknown = JSON.parse(window.sessionStorage.getItem(operationStorage) ?? '[]');
-      const ids = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : [];
-      window.sessionStorage.setItem(operationStorage, JSON.stringify([id, ...ids.filter(item => item !== id)].slice(0, 10)));
-    } catch { /* A blocked browser store does not stop account operations. */ }
+    rememberStoredOperationId(operationStorage, id, 10);
   }
   async function lookupOperations() {
     if (!token || lookupBusy) return;
-    const controller = new AbortController(); lookupRequest.current = controller;
+    const controller = lookupAbort.nextSignal();
     setLookupBusy(true); setLookupError(null);
     const results = await Promise.allSettled(unresolved.map(id => fetchIdentityOperation(resolveAdminApiBaseUrl(), token, id, controller.signal)));
     if (controller.signal.aborted) return;
@@ -256,10 +237,8 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
     <AdminListToolbar views={accountViews} activeView={view} onViewChange={changeView} filtersAtStart
       debounceSearch searchLabel="搜索用户" searchPlaceholder="用户名或姓名" searchValue={search} onSearchChange={changeFilter(setSearch)}
       searchControls={<>
-        <Select value={status || 'all'} onValueChange={changeFilter(setStatus)}>
-          <SelectTrigger aria-label="筛选账号状态"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">{learnerView ? '有效' : '启用'}</SelectItem><SelectItem value="disabled">{learnerView ? '已停用' : '停用'}</SelectItem></SelectContent>
-        </Select>
+        <AdminSelectField ariaLabel="筛选账号状态" value={status || 'all'} onValueChange={changeFilter(setStatus)}
+          options={[{ value: 'all', label: '所有状态' }, { value: 'active', label: learnerView ? '有效' : '启用' }, { value: 'disabled', label: learnerView ? '已停用' : '停用' }]} />
         {!learnerView ? <Select value={roleKey || 'all'} onValueChange={changeFilter(setRoleKey)}>
           <SelectTrigger aria-label="筛选角色" title={catalog.data?.find(role => role.key === roleKey)?.name}><SelectValue placeholder="所有角色" /></SelectTrigger>
           <SelectContent position="popper" className={styles.options}><SelectItem value="all">所有角色</SelectItem>{catalog.data?.filter(role => role.key !== 'learner').map(role => <SelectItem key={role.key} value={role.key}>{role.name}</SelectItem>)}</SelectContent>
@@ -330,11 +309,8 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
       </AdminPaginatedList>
     </AdminListToolbar>
     {learnerView && learnerAction && token && workspaceId && context.writable && (learnerAction.kind === 'viewPassword'
-      ? <AdminDialog open size="standard" title="查看密码" returnFocusId={`account-more-${learnerAction.account.id}`}
-          onOpenChange={open => { if (!open) setLearnerAction(null); }}
-          footer={<Button type="button" variant="outline" onClick={() => setLearnerAction(null)}>关闭</Button>}>
-          <AccountPasswordRecord automatic hideHeaderClose kind="learner" id={learnerAction.account.id} token={token} workspaceId={workspaceId} onClose={() => setLearnerAction(null)} />
-        </AdminDialog>
+      ? <PasswordViewDialog open returnFocusId={`account-more-${learnerAction.account.id}`} onClose={() => setLearnerAction(null)}
+          recordProps={{ kind: 'learner', id: learnerAction.account.id, token, workspaceId, onClose: () => setLearnerAction(null) }} />
       : <TeachingLearnerAccountDialog action="delete" actorId={context.profile!.id} token={token} workspaceId={workspaceId} isPlatformAdmin
           learner={{ id: learnerAction.account.id, username: accountDisplayUsername(learnerAction.account),
             classes: learnerAction.account.classes.filter(row => row.id === learnerAction.account.learnerLogin?.classId).map(({ id, name }) => ({ id, name })) }}
@@ -368,23 +344,17 @@ function PlatformAccountsContent({ context, queryString, workspace, resetScope, 
         if (editedId === context.profile?.id) context.refreshAccess?.();
       }}
     /> : null}
-    {deleteTarget && token && context.writable ? <AdminDialog
-      open
-      size="compact"
-      title="删除用户"
-      pending={deleteBusy}
+    {deleteTarget && token && context.writable ? <AdminConfirmationDialog
+      open title="删除用户" confirmLabel={deleteBusy ? '正在删除…' : '确认删除'} pending={deleteBusy}
       returnFocusId={deleteTarget.returnFocusId}
       onOpenChange={open => { if (!open) { setDeleteTarget(null); setDeleteError(null); } }}
-      footer={<>
-        <Button type="button" variant="outline" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteError(null); }}>取消</Button>
-        <Button type="button" variant="destructive" disabled={deleteBusy} onClick={() => void confirmDeletePlatformAccount()}>{deleteBusy ? '正在删除…' : '确认删除'}</Button>
-      </>}
+      onConfirm={() => void confirmDeletePlatformAccount()}
     >
       <div className="grid gap-3">
         <p className="text-sm">确认删除账号 <span className="font-semibold">{deleteTarget.username}</span>？</p>
         {deleteError ? <AdminNotice tone="error">{deleteError}</AdminNotice> : null}
       </div>
-    </AdminDialog> : null}
+    </AdminConfirmationDialog> : null}
     {detail && token ? <PlatformAccountDetailDialog key={`${detail.id}:${detail.action ?? ''}`} id={detail.id} scope={{ view: 'directory', workspaceId }} initialAction={detail.action}
       returnFocusId={detail.returnFocusId} actorId={context.profile!.id} token={token} writable={context.writable && Boolean(catalog.data)} roles={catalog.data ?? []}
       onEdit={target => {

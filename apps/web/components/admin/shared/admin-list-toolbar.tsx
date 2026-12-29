@@ -2,18 +2,14 @@
 
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
-
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { AdminWorkbenchControls } from './admin-workbench-controls';
 import { AdminWorkbenchIcon, type WorkbenchIconProps } from './admin-workbench-icon';
+import { useLatestRef } from './use-async-helpers';
 
-export type AdminListToolbarView = {
-  value: string;
-  label: string;
-  icon?: WorkbenchIconProps;
-};
+export type AdminListToolbarView = { value: string; label: string; icon?: WorkbenchIconProps };
 
 interface AdminListToolbarBaseProps {
   searchValue: string;
@@ -31,30 +27,17 @@ interface AdminListToolbarBaseProps {
 }
 
 type AdminListToolbarProps =
-  | (AdminListToolbarBaseProps & {
-      views: AdminListToolbarView[];
-      activeView: string;
-      onViewChange: (view: string) => void;
-    })
-  | (AdminListToolbarBaseProps & {
-      views?: undefined;
-      activeView?: undefined;
-      onViewChange?: undefined;
-    });
+  | (AdminListToolbarBaseProps & { views: AdminListToolbarView[]; activeView: string; onViewChange: (view: string) => void })
+  | (AdminListToolbarBaseProps & { views?: undefined; activeView?: undefined; onViewChange?: undefined });
 
 export function AdminListSearch({
-  searchLabel,
-  searchPlaceholder,
-  searchValue,
-  onSearchChange,
-  debounceSearch = false,
+  searchLabel, searchPlaceholder, searchValue, onSearchChange, debounceSearch = false,
 }: Pick<AdminListToolbarBaseProps, 'searchLabel' | 'searchPlaceholder' | 'searchValue' | 'onSearchChange' | 'debounceSearch'>) {
   const [draft, setDraft] = useState(searchValue);
   const timer = useRef<number | undefined>(undefined);
   const composing = useRef(false);
   const submitted = useRef<string | undefined>(undefined);
-  const commit = useRef(onSearchChange);
-  commit.current = onSearchChange;
+  const commit = useLatestRef(onSearchChange);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
@@ -84,30 +67,26 @@ export function AdminListSearch({
       <Input
         aria-label={searchLabel}
         className="pl-8"
-        onChange={event => {
+        placeholder={searchPlaceholder}
+        type="search"
+        value={debounceSearch ? draft : searchValue}
+        onChange={(event) => {
           const value = event.currentTarget.value;
           if (!debounceSearch) { onSearchChange(value); return; }
           setDraft(value);
           queueSearch(value);
         }}
-        onCompositionStart={debounceSearch ? () => {
-          composing.current = true;
-          window.clearTimeout(timer.current);
-        } : undefined}
-        onCompositionEnd={debounceSearch ? event => {
+        onCompositionStart={debounceSearch ? () => { composing.current = true; window.clearTimeout(timer.current); } : undefined}
+        onCompositionEnd={debounceSearch ? (event) => {
           composing.current = false;
-          const value = event.currentTarget.value;
-          setDraft(value);
-          queueSearch(value);
+          setDraft(event.currentTarget.value);
+          queueSearch(event.currentTarget.value);
         } : undefined}
-        onKeyDown={debounceSearch ? event => {
+        onKeyDown={debounceSearch ? (event) => {
           if (event.key !== 'Enter' || composing.current || event.nativeEvent.isComposing) return;
           window.clearTimeout(timer.current);
           if (draft !== searchValue && draft !== submitted.current) sendSearch(draft);
         } : undefined}
-        placeholder={searchPlaceholder}
-        type="search"
-        value={debounceSearch ? draft : searchValue}
       />
     </div>
   );
@@ -116,10 +95,10 @@ export function AdminListSearch({
 export function AdminListViewTabs({ label, views }: { label: string; views: readonly AdminListToolbarView[] }) {
   return (
     <TabsList aria-label={label} variant="line">
-      {views.map(({ value, label, icon }) => (
+      {views.map(({ value, label: tabLabel, icon }) => (
         <TabsTrigger key={value} value={value}>
           {icon && <AdminWorkbenchIcon {...icon} />}
-          {label}
+          {tabLabel}
         </TabsTrigger>
       ))}
     </TabsList>

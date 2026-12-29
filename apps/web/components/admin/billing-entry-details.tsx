@@ -11,7 +11,7 @@ import { Button } from '../ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { ContentActivity } from './shared/content-activity';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
-import { formatBillingResourceType } from './billing-pending-resources';
+import { formatBillingResourceType } from './billing-workbench-utils';
 import { StatusBadge } from './shared/status-badge';
 import { useOverlayFocus } from './shared/use-overlay-focus';
 import { BillingDetailResize, billingDetailStyle } from './billing-detail-resize';

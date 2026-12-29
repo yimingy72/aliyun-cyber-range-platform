@@ -6,30 +6,21 @@ export const ADMIN_OIDC_STATE_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-state
 export const ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-code-verifier';
 export const ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY = 'aliyun-cyber-range-admin-oidc-pending-login';
 
-export type AdminOidcAuthorizeInput = {
-  issuer: string;
-  clientId: string;
-  redirectUri: string;
-  action?: 'UPDATE_PASSWORD';
-};
+export type AdminOidcAuthorizeInput = { issuer: string; clientId: string; redirectUri: string; action?: 'UPDATE_PASSWORD' };
+export type AdminOidcPendingLogin = { state: string; codeVerifier: string }
+  & ({ kind: 'staff' | 'browser'; returnTo?: string } | { kind: 'learner'; learnerContextId: string });
+export type AdminOidcTokenResponse = { access_token?: string; id_token?: string; refresh_token?: string };
 
-export type AdminOidcPendingLogin = {
-  state: string;
-  codeVerifier: string;
-} & ({ kind: 'staff' | 'browser'; returnTo?: string } | { kind: 'learner'; learnerContextId: string });
-
-export type AdminOidcTokenResponse = {
-  access_token?: string;
-  id_token?: string;
-  refresh_token?: string;
-};
+const trimTrailingSlash = (value: string) => (value.endsWith('/') ? value.slice(0, -1) : value);
+const normalizeText = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+const adminTokenEndpoint = (issuer: string) =>
+  isKeycloakAuthMode() ? '/auth/oidc/token' : `${trimTrailingSlash(issuer)}/protocol/openid-connect/token`;
 
 export async function buildAdminOidcAuthorizeUrl(input: AdminOidcAuthorizeInput) {
   const state = createRandomString();
   const codeVerifier = createRandomString();
   const codeChallenge = await createCodeChallenge(codeVerifier);
   const url = new URL(`${trimTrailingSlash(input.issuer)}/protocol/openid-connect/auth`);
-
   url.searchParams.set('client_id', input.clientId);
   url.searchParams.set('redirect_uri', input.redirectUri);
   url.searchParams.set('response_type', 'code');
@@ -39,26 +30,14 @@ export async function buildAdminOidcAuthorizeUrl(input: AdminOidcAuthorizeInput)
   url.searchParams.set('code_challenge_method', 'S256');
   try {
     const explicitTheme = readExplicitPlatformTheme(window.localStorage.getItem(PLATFORM_THEME_KEY));
-    if (explicitTheme) {
-      url.searchParams.set('platform_theme', explicitTheme);
-    }
+    if (explicitTheme) url.searchParams.set('platform_theme', explicitTheme);
   } catch {}
   if (input.action) url.searchParams.set('kc_action', input.action);
-
-  return {
-    url: url.toString(),
-    state,
-    codeVerifier,
-    codeChallenge,
-    kind: 'staff' as const,
-  };
+  return { url: url.toString(), state, codeVerifier, codeChallenge, kind: 'staff' as const };
 }
 
 export function writePendingAdminOidcLogin(pendingLogin: AdminOidcPendingLogin) {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
+  if (typeof window === 'undefined') return;
   clearPendingAdminOidcLogin();
   window.sessionStorage.setItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY, JSON.stringify({
     kind: pendingLogin.kind, state: pendingLogin.state, codeVerifier: pendingLogin.codeVerifier,
@@ -67,16 +46,10 @@ export function writePendingAdminOidcLogin(pendingLogin: AdminOidcPendingLogin) 
 }
 
 export function consumePendingAdminOidcLogin(expectedState: string) {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-
+  if (typeof window === 'undefined') return null;
   const stored = window.sessionStorage.getItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY);
   let pending: Partial<AdminOidcPendingLogin> | null = null;
-  try {
-    if (stored) pending = JSON.parse(stored) as Partial<AdminOidcPendingLogin>;
-  } catch {}
-  // A stale callback must leave another login in the same tab available.
+  try { if (stored) pending = JSON.parse(stored) as Partial<AdminOidcPendingLogin>; } catch {}
   if (typeof pending?.state === 'string' && pending.state !== expectedState) return null;
   clearPendingAdminOidcLogin();
   if (!pending || pending.state !== expectedState || typeof pending.codeVerifier !== 'string' || !pending.codeVerifier
@@ -86,130 +59,66 @@ export function consumePendingAdminOidcLogin(expectedState: string) {
     return { kind: 'learner', state: expectedState, codeVerifier: pending.codeVerifier, learnerContextId: pending.learnerContextId } as const;
   }
   if ('learnerContextId' in pending) return null;
-  return { kind: pending.kind, state: expectedState, codeVerifier: pending.codeVerifier,
-    ...('returnTo' in pending && typeof pending.returnTo === 'string' ? { returnTo: pending.returnTo } : {}) } as const;
+  return {
+    kind: pending.kind, state: expectedState, codeVerifier: pending.codeVerifier,
+    ...('returnTo' in pending && typeof pending.returnTo === 'string' ? { returnTo: pending.returnTo } : {}),
+  } as const;
 }
 
 export function clearPendingAdminOidcLogin() {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
+  if (typeof window === 'undefined') return;
   window.sessionStorage.removeItem(ADMIN_OIDC_STATE_STORAGE_KEY);
   window.sessionStorage.removeItem(ADMIN_OIDC_CODE_VERIFIER_STORAGE_KEY);
   window.sessionStorage.removeItem(ADMIN_OIDC_PENDING_LOGIN_STORAGE_KEY);
 }
 
-export function buildAdminOidcLogoutUrl(input: {
-  issuer: string;
-  clientId: string;
-  postLogoutRedirectUri: string;
-  idTokenHint?: string | null;
-}) {
+export function buildAdminOidcLogoutUrl(input: { issuer: string; clientId: string; postLogoutRedirectUri: string; idTokenHint?: string | null }) {
   const url = new URL(`${trimTrailingSlash(input.issuer)}/protocol/openid-connect/logout`);
-
   url.searchParams.set('client_id', input.clientId);
   url.searchParams.set('post_logout_redirect_uri', input.postLogoutRedirectUri);
-
   const idTokenHint = normalizeText(input.idTokenHint);
-  if (idTokenHint) {
-    url.searchParams.set('id_token_hint', idTokenHint);
-  }
-
+  if (idTokenHint) url.searchParams.set('id_token_hint', idTokenHint);
   return url.toString();
 }
 
-export async function exchangeAdminOidcCode(input: {
-  issuer: string;
-  clientId: string;
-  redirectUri: string;
-  code: string;
-} & AdminOidcPendingLogin) {
+const postTokenForm = (endpoint: string, body: URLSearchParams) =>
+  fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+
+export async function exchangeAdminOidcCode(input: { issuer: string; clientId: string; redirectUri: string; code: string } & AdminOidcPendingLogin) {
   const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: input.clientId,
-    code: input.code,
-    redirect_uri: input.redirectUri,
-    code_verifier: input.codeVerifier,
-    state: input.state,
-    login_kind: input.kind,
+    grant_type: 'authorization_code', client_id: input.clientId, code: input.code,
+    redirect_uri: input.redirectUri, code_verifier: input.codeVerifier, state: input.state, login_kind: input.kind,
   });
   if (input.kind === 'learner') body.set('learner_context', input.learnerContextId);
-  const response = await fetch(input.kind === 'learner' ? '/auth/oidc/token' : adminTokenEndpoint(input.issuer), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body,
-  });
+  const response = await postTokenForm(input.kind === 'learner' ? '/auth/oidc/token' : adminTokenEndpoint(input.issuer), body);
   return response.ok
-    ? { ok: true as const, tokens: await response.json() as AdminOidcTokenResponse }
+    ? { ok: true as const, tokens: (await response.json()) as AdminOidcTokenResponse }
     : { ok: false as const, status: response.status };
 }
 
-export async function refreshAdminOidcToken(input: {
-  issuer: string;
-  clientId: string;
-  refreshToken: string;
-}) {
-  const response = await fetch(adminTokenEndpoint(input.issuer), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: input.clientId,
-      refresh_token: input.refreshToken,
-    }),
-  });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  return (await response.json()) as AdminOidcTokenResponse;
-}
-
-function adminTokenEndpoint(issuer: string) {
-  return isKeycloakAuthMode()
-    ? '/auth/oidc/token' : `${trimTrailingSlash(issuer)}/protocol/openid-connect/token`;
+export async function refreshAdminOidcToken(input: { issuer: string; clientId: string; refreshToken: string }) {
+  const response = await postTokenForm(adminTokenEndpoint(input.issuer), new URLSearchParams({
+    grant_type: 'refresh_token', client_id: input.clientId, refresh_token: input.refreshToken,
+  }));
+  return response.ok ? ((await response.json()) as AdminOidcTokenResponse) : null;
 }
 
 export function parseAdminOidcSessionPayload(tokenResponse: AdminOidcTokenResponse): AdminSessionPayload | null {
   const accessToken = normalizeText(tokenResponse.access_token);
   const idToken = normalizeText(tokenResponse.id_token);
   const refreshToken = normalizeText(tokenResponse.refresh_token);
-
-  if (!accessToken) {
-    return null;
-  }
+  if (!accessToken) return null;
 
   const payload = decodeJwtPayload(accessToken);
   const subject = normalizeText(payload?.sub);
   const username = normalizeText(payload?.preferred_username) ?? normalizeText(payload?.email) ?? subject;
   const keycloakMode = isKeycloakAuthMode();
-  const clientRoles = payload?.resource_access?.[resolveRuntimeOidcClientId()]?.roles;
-  const configuredRoles = keycloakMode ? clientRoles : payload?.realm_access?.roles;
+  const configuredRoles = keycloakMode ? payload?.resource_access?.[resolveRuntimeOidcClientId()]?.roles : payload?.realm_access?.roles;
   const roles = Array.isArray(configuredRoles) ? configuredRoles : [];
-  // The API verifies identity and decides business access; the token may have no legacy client roles.
-  const role = roles.includes('admin') ? 'admin' : roles.includes('user')
-    || keycloakMode ? 'user' : null;
+  const role = roles.includes('admin') ? 'admin' : roles.includes('user') || keycloakMode ? 'user' : null;
+  if (!subject || !username || !role) return null;
 
-  if (!subject || !username || !role) {
-    return null;
-  }
-
-  return {
-    token: accessToken,
-    ...(idToken ? { idToken } : {}),
-    ...(refreshToken ? { refreshToken } : {}),
-    profile: {
-      id: subject,
-      username,
-      role,
-    },
-  };
+  return { token: accessToken, ...(idToken ? { idToken } : {}), ...(refreshToken ? { refreshToken } : {}), profile: { id: subject, username, role } };
 }
 
 export function readAdminOidcTokenExpiresAt(token: string) {
@@ -219,26 +128,13 @@ export function readAdminOidcTokenExpiresAt(token: string) {
 
 function decodeJwtPayload(token: string) {
   const [, encodedPayload] = token.split('.');
-
-  if (!encodedPayload) {
-    return null;
-  }
-
+  if (!encodedPayload) return null;
   try {
     return JSON.parse(decodeBase64UrlToUtf8(encodedPayload)) as {
-      sub?: string;
-      preferred_username?: string;
-      email?: string;
-      realm_access?: { roles?: string[] };
-      resource_access?: Record<string, { roles?: string[] }>;
+      sub?: string; preferred_username?: string; email?: string;
+      realm_access?: { roles?: string[] }; resource_access?: Record<string, { roles?: string[] }>;
     };
-  } catch {
-    return null;
-  }
-}
-
-function normalizeText(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+  } catch { return null; }
 }
 
 const SHA256_K = new Uint32Array([
@@ -251,10 +147,7 @@ const SHA256_K = new Uint32Array([
   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
-
-function rotr32(value: number, bits: number) {
-  return (value >>> bits) | (value << (32 - bits));
-}
+const rotr32 = (value: number, bits: number) => (value >>> bits) | (value << (32 - bits));
 
 function sha256Fallback(message: Uint8Array): Uint8Array {
   const bitLength = message.length * 8;
@@ -266,81 +159,35 @@ function sha256Fallback(message: Uint8Array): Uint8Array {
   view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
   view.setUint32(paddedLength - 4, bitLength >>> 0, false);
 
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
+  const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
   const w = new Uint32Array(64);
-
   for (let offset = 0; offset < paddedLength; offset += 64) {
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = view.getUint32(offset + i * 4, false);
-    }
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
     for (let i = 16; i < 64; i += 1) {
       const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
       const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
-
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-
+    let [a, b, c, d, e, f, g, h] = hash;
     for (let i = 0; i < 64; i += 1) {
       const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const temp1 = (h + s1 + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) >>> 0;
       const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (s0 + maj) >>> 0;
-
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
+      const temp2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0; d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
     }
-
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
+    [a, b, c, d, e, f, g, h].forEach((val, i) => { hash[i] = (hash[i] + val) >>> 0; });
   }
-
   const out = new Uint8Array(32);
   const outView = new DataView(out.buffer);
-  outView.setUint32(0, h0, false);
-  outView.setUint32(4, h1, false);
-  outView.setUint32(8, h2, false);
-  outView.setUint32(12, h3, false);
-  outView.setUint32(16, h4, false);
-  outView.setUint32(20, h5, false);
-  outView.setUint32(24, h6, false);
-  outView.setUint32(28, h7, false);
+  hash.forEach((val, i) => outView.setUint32(i * 4, val, false));
   return out;
 }
 
 export async function createCodeChallenge(codeVerifier: string) {
   const bytes = new TextEncoder().encode(codeVerifier);
   if (typeof globalThis.crypto?.subtle?.digest === 'function') {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    return encodeBase64Url(new Uint8Array(digest));
+    return encodeBase64Url(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)));
   }
   return encodeBase64Url(sha256Fallback(bytes));
 }
@@ -351,26 +198,14 @@ function createRandomString() {
   return encodeBase64Url(bytes);
 }
 
-function trimTrailingSlash(value: string) {
-  return value.endsWith('/') ? value.slice(0, -1) : value;
-}
-
 function encodeBase64Url(bytes: Uint8Array) {
   let value = '';
-
-  for (const byte of bytes) {
-    value += String.fromCharCode(byte);
-  }
-
+  for (const byte of bytes) value += String.fromCharCode(byte);
   return btoa(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 function decodeBase64UrlToUtf8(value: string) {
-  const normalizedValue = value.replace(/-/g, '+').replace(/_/g, '/');
-  const paddingLength = (4 - (normalizedValue.length % 4)) % 4;
-  const paddedValue = normalizedValue + '='.repeat(paddingLength);
-  const binary = atob(paddedValue);
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-
-  return new TextDecoder().decode(bytes);
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(normalized + '='.repeat((4 - (normalized.length % 4)) % 4));
+  return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
 }

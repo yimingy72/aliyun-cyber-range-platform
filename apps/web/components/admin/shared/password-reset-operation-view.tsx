@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { operationState, type IdentityOperation } from '@/lib/platform-accounts-api';
 import { AccountPasswordRecord } from '../account-password-record';
 import { IdentityOperationReconcileDialog } from '../identity-operation-reconcile-dialog';
 import { PasswordResetFailureState, PasswordResetPendingState, PasswordResetSuccessHeader } from '../password-reset-controls';
 import { AdminNotice } from './admin-notice';
+import { useLatestRef } from './use-async-helpers';
 
 export function useOperationPolling<T>(
   enabled: boolean,
@@ -17,8 +18,7 @@ export function useOperationPolling<T>(
   intervalMs = 1500,
 ) {
   const [tick, setTick] = useState(0);
-  const callbacks = useRef({ fetcher, onResult, onError });
-  callbacks.current = { fetcher, onResult, onError };
+  const callbacks = useLatestRef({ fetcher, onResult, onError });
 
   useEffect(() => {
     if (!enabled || !pollKey) return;
@@ -34,29 +34,11 @@ export function useOperationPolling<T>(
           if (!controller.signal.aborted) callbacks.current.onError(failure);
         });
     }, intervalMs);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [enabled, pollKey, intervalMs, tick]);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [enabled, pollKey, intervalMs, tick, callbacks]);
 }
 
-export function PasswordResetOperationView({
-  operation,
-  token,
-  kind,
-  workspaceId,
-  writable = true,
-  busy,
-  error,
-  reconciling,
-  noPermissionMessage = '密码已重置，当前账号无密码查看权限。',
-  onReconcilingChange,
-  onRestart,
-  onRefresh,
-  onRetry,
-  onReconcileComplete,
-}: {
+interface PasswordResetOperationViewProps {
   operation: IdentityOperation;
   token: string;
   kind: 'identity-operation' | 'teacher-operation';
@@ -71,9 +53,16 @@ export function PasswordResetOperationView({
   onRefresh: () => void;
   onRetry: () => void;
   onReconcileComplete: (next: IdentityOperation) => void;
-}) {
+}
+
+export function PasswordResetOperationView({
+  operation, token, kind, workspaceId, writable = true, busy, error, reconciling,
+  noPermissionMessage = '密码已重置，当前账号无密码查看权限。',
+  onReconcilingChange, onRestart, onRefresh, onRetry, onReconcileComplete,
+}: PasswordResetOperationViewProps) {
   const state = operationState(operation);
   const canReadCredential = Boolean(operation.credentialAvailable && operation.allowedActions.includes('credential'));
+  const canReconcile = operation.allowedActions.includes('reconcile');
 
   if (state.tone === 'success') {
     return (
@@ -82,15 +71,8 @@ export function PasswordResetOperationView({
           timestamp={canReadCredential ? undefined : (operation.passwordSetAt ?? operation.updatedAt ?? operation.createdAt)}
         />
         {canReadCredential ? (
-          <AccountPasswordRecord
-            key={`${operation.id}:${writable}:${workspaceId ?? ''}`}
-            kind={kind}
-            id={operation.id}
-            token={token}
-            workspaceId={workspaceId}
-            automatic
-            hideHeaderClose
-          />
+          <AccountPasswordRecord key={`${operation.id}:${writable}:${workspaceId ?? ''}`} kind={kind} id={operation.id}
+            token={token} workspaceId={workspaceId} automatic hideHeaderClose />
         ) : (
           <p className="text-sm text-muted-foreground">{noPermissionMessage}</p>
         )}
@@ -114,30 +96,17 @@ export function PasswordResetOperationView({
         operationId={operation.id}
         actions={
           <>
-            {operation.status === 'failed' ? (
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRestart}>重新输入</Button>
-            ) : null}
-            {operation.retryable && operation.allowedActions.includes('retry') ? (
-              <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={onRetry}>重试</Button>
-            ) : null}
-            {!state.terminal ? (
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRefresh}>刷新状态</Button>
-            ) : null}
-            {operation.allowedActions.includes('reconcile') ? (
-              <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={() => onReconcilingChange(true)}>核验并继续</Button>
-            ) : null}
+            {operation.status === 'failed' ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRestart}>重新输入</Button> : null}
+            {operation.retryable && operation.allowedActions.includes('retry') ? <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={onRetry}>重试</Button> : null}
+            {!state.terminal ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRefresh}>刷新状态</Button> : null}
+            {canReconcile ? <Button type="button" size="sm" variant="outline" disabled={!writable || busy} onClick={() => onReconcilingChange(true)}>核验并继续</Button> : null}
           </>
         }
       />
-      {reconciling && writable && operation.allowedActions.includes('reconcile') ? (
-        <IdentityOperationReconcileDialog
-          key={`${operation.id}:${operation.reconciliation.expectedUpdatedAt}`}
-          operation={operation}
-          token={token}
-          writable={writable && !busy}
-          onClose={() => onReconcilingChange(false)}
-          onComplete={onReconcileComplete}
-        />
+      {reconciling && writable && canReconcile ? (
+        <IdentityOperationReconcileDialog key={`${operation.id}:${operation.reconciliation.expectedUpdatedAt}`}
+          operation={operation} token={token} writable={writable && !busy}
+          onClose={() => onReconcilingChange(false)} onComplete={onReconcileComplete} />
       ) : null}
     </>
   );

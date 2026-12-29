@@ -7,64 +7,45 @@ import { createClientUuid } from '@/lib/client-uuid';
 import { instanceTypeLookupError, minimumSystemDiskSize } from '@/lib/cloud-execution-policy';
 import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { replaceUrlQuery } from '@/lib/ui-utils';
 import { AdminApiError, fetchInstanceTypeAvailability, fetchPlatformImages, fetchWorkspaceOpenStackFlavors, launchSingleInstances } from '@/lib/admin-api';
 import type { CloudProvider, CloudWorkspaceView, OpenStackDiscoveryPayload, PlatformImageAsset, PlatformImageAssetListPayload, SingleInstanceLaunchInput } from '@/lib/admin-types';
 import type { AdminRouteQuery } from '../admin-page-cache';
 import { parseExtraMappedPortsInput } from '../shared/platform-port-mappings';
 import {
-  buildDefaultDialogState,
-  buildPlatformImageOptionLabel,
-  findPlatformImageAsset,
-  readCreateImageId,
-  type CreateDialogState,
-  type CreateInstanceKind,
-  type InstanceTypeCheck,
-  type ListMode,
+  buildDefaultDialogState, buildPlatformImageOptionLabel, findPlatformImageAsset, readCreateImageId,
+  type CreateDialogState, type CreateInstanceKind, type InstanceTypeCheck, type ListMode,
 } from './single-instance-helpers';
 
-export function useSingleInstanceCreate({
-  apiBaseUrl,
-  token,
-  sessionReady,
-  workspace,
-  provider,
-  isPageActive,
-  canProvision,
-  canReadImages,
-  canReadPrivateImages,
-  isPlatformPortMappingWorkspace,
-  launchScope,
-  isCurrentLaunch,
-  searchParams,
-  listMode,
-  createInstanceKind,
-  isCreateOpen,
-  setIsCreateOpen,
-  onRefreshRows,
-  onError,
-  onListError,
-}: {
-  apiBaseUrl: string;
-  token: string | null;
-  sessionReady: boolean;
-  workspace: CloudWorkspaceView | null | undefined;
-  provider: CloudProvider;
-  isPageActive: boolean;
-  canProvision: boolean;
-  canReadImages: boolean;
-  canReadPrivateImages: boolean;
-  isPlatformPortMappingWorkspace: boolean;
-  launchScope: string;
-  isCurrentLaunch: () => boolean;
-  searchParams: AdminRouteQuery;
-  listMode: ListMode;
-  createInstanceKind: CreateInstanceKind;
-  isCreateOpen: boolean;
-  setIsCreateOpen: (open: boolean) => void;
-  onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>;
-  onError: (msg: string | null) => void;
-  onListError: (msg: string) => void;
+export function useSingleInstanceCreate(p: {
+  apiBaseUrl: string; token: string | null; sessionReady: boolean; workspace: CloudWorkspaceView | null | undefined;
+  provider: CloudProvider; isPageActive: boolean; canProvision: boolean; canReadImages: boolean; canReadPrivateImages: boolean;
+  isPlatformPortMappingWorkspace: boolean; launchScope: string; isCurrentLaunch: () => boolean; searchParams: AdminRouteQuery;
+  listMode: ListMode; createInstanceKind: CreateInstanceKind; isCreateOpen: boolean; setIsCreateOpen: (open: boolean) => void;
+  onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>; onError: (msg: string | null) => void; onListError: (msg: string) => void;
 }) {
+  const {
+    apiBaseUrl,
+    token,
+    sessionReady,
+    workspace,
+    provider,
+    isPageActive,
+    canProvision,
+    canReadImages,
+    canReadPrivateImages,
+    isPlatformPortMappingWorkspace,
+    launchScope,
+    isCurrentLaunch,
+    searchParams,
+    listMode,
+    createInstanceKind,
+    isCreateOpen,
+    setIsCreateOpen,
+    onRefreshRows,
+    onError,
+    onListError,
+  } = p;
   const screenCache = useAdminScreenCache();
   const isOpenStack = provider === 'openstack';
   const cachedPlatform = canProvision && canReadImages ? screenCache?.read<PlatformImageAssetListPayload>(apiBaseUrl, token, 'platform-images:platform') : null;
@@ -137,7 +118,7 @@ export function useSingleInstanceCreate({
     setCreateForm({ ...buildDefaultDialogState(enabledPlatformImages, provider), hostName: img.defaultHostName?.trim() || '', systemDiskSize: String(Math.max(isOpenStack ? 20 : 40, minimumSystemDiskSize(provider, img))), platformImageQuery: buildPlatformImageOptionLabel(img) });
     setCreateFormError(null); setIsCreateOpen(true);
     const next = new URLSearchParams(searchParams.toString()); next.delete('create'); next.delete('platformImageAssetId');
-    const q = next.toString(); window.history.replaceState(null, '', q ? `${window.location.pathname}?${q}` : window.location.pathname);
+    replaceUrlQuery(window.location.pathname, next);
   }, [canProvision, enabledPlatformImages, isOpenStack, isPageActive, prefilledImageId, provider, searchParams, sessionReady, token]);
 
   const activeContextId = workspace?.activeCloudAccountContextId ?? workspace?.contexts?.[0]?.id ?? null;

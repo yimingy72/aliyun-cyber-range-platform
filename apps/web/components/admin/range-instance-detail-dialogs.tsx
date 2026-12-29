@@ -16,6 +16,7 @@ import { formatNetworkRuleSummary, getStatusLabel, readRecoveryCategoryLabel, re
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { PackImageDialog } from './shared/pack-image-dialog';
 import { isPlatformPortMappingMode, PlatformMappedEntryCell } from './shared/platform-port-mappings';
 import { VmVncDialog } from './vm-vnc-dialog';
 
@@ -85,7 +86,11 @@ export function RangeInstanceRecoveryBanners({
           <div className="mt-2 flex flex-wrap gap-2">
             <Button onClick={onRetryLookup} size="sm" type="button" variant="outline">查询请求状态</Button>
             {canPerformRecovery(pendingRecoveryLookup.trigger) ? (
-              <Button disabled={isWorkspaceReadOnly || isRecoverySubmitting} onClick={() => onPerformRecovery(pendingRecoveryLookup.trigger, true)} size="sm" type="button" variant="outline">
+              <Button
+                disabled={isWorkspaceReadOnly || isRecoverySubmitting}
+                onClick={() => onPerformRecovery(pendingRecoveryLookup.trigger, true)}
+                size="sm" type="button" variant="outline"
+              >
                 安全重试原请求
               </Button>
             ) : null}
@@ -185,10 +190,22 @@ export function RangeInstanceDetailToolbar({
               </>
             ) : null}
             {canWriteOrchestration && canControlOrchestration ? (
-              <Button disabled={!canApplyInstance || isSavingDraft || isCopyingTemplate || hasTrackedUpdateJob} title={!canApplyInstance ? '当前尚未开放编排资源变更。' : undefined} onClick={onApplyDraft} size="sm" type="button" variant="outline">{isSavingDraft ? '处理中...' : '预览变更'}</Button>
+              <Button
+                disabled={!canApplyInstance || isSavingDraft || isCopyingTemplate || hasTrackedUpdateJob}
+                title={!canApplyInstance ? '当前尚未开放编排资源变更。' : undefined}
+                onClick={onApplyDraft} size="sm" type="button" variant="outline"
+              >
+                {isSavingDraft ? '处理中...' : '预览变更'}
+              </Button>
             ) : null}
             {canCopyTemplate ? (
-              <Button disabled={isSavingDraft || isCopyingTemplate || (!canWriteOrchestration && !hasSavedTemplateDraft)} title={!canWriteOrchestration && !hasSavedTemplateDraft ? '实例尚无已保存草稿，需要先保存草稿后再另存。' : undefined} onClick={onOpenCopyTemplate} size="sm" type="button">{isCopyingTemplate ? '处理中...' : '另存为新拓扑'}</Button>
+              <Button
+                disabled={isSavingDraft || isCopyingTemplate || (!canWriteOrchestration && !hasSavedTemplateDraft)}
+                title={!canWriteOrchestration && !hasSavedTemplateDraft ? '实例尚无已保存草稿，需要先保存草稿后再另存。' : undefined}
+                onClick={onOpenCopyTemplate} size="sm" type="button"
+              >
+                {isCopyingTemplate ? '处理中...' : '另存为新拓扑'}
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -202,87 +219,86 @@ export function RangeInstanceDetailToolbar({
   );
 }
 
-export function RangeInstanceDetailDialogs({
-  apiBaseUrl, token, scopeKey, rangeId, detail, isPageActive,
-  canApplyInstance, changePreview, isSavingDraft, onClosePreview, onConfirmApply,
-  containerTerminalTarget, onCloseContainerTerminal,
-  vncTarget, onCloseVnc,
-  canOperateNodes, resetDialog, isResetPending, onCloseReset, onRetryResetPreview, onConfirmReset,
-  pendingRecoveryTrigger, canPerformRecovery, isRecoverySubmitting, onCloseRecoveryConfirm, onConfirmRecovery,
-  canCopyTemplate, isTemplateCopyDialogOpen, isCopyingTemplate, templateCopyName, templateCopyDescription,
-  onTemplateCopyNameChange, onTemplateCopyDescriptionChange, onCloseTemplateCopy, onConfirmCopyTemplate,
-  canPackImage, packImageDialog, packImageError, packImageUnconfirmed, isPackPending,
-  onPackImageChange, onClosePackImage, onOpenPackTasks, onConfirmPackImage,
-}: {
+export function RangeInstanceDetailDialogs(p: {
   apiBaseUrl: string; token: string | null; scopeKey: string; rangeId: string; detail: RangeInstanceDetail | null; isPageActive: boolean;
-  canApplyInstance: boolean; changePreview: RangeInstanceChangePreview | null; isSavingDraft: boolean; onClosePreview: () => void; onConfirmApply: () => void;
-  containerTerminalTarget: { nodeKey: string; label: string } | null; onCloseContainerTerminal: () => void;
-  vncTarget: { nodeId: string; label: string } | null; onCloseVnc: () => void;
-  canOperateNodes: boolean; resetDialog: { nodeId: string; nodeName: string; preview: RangeNodeResetPreview | null; loading: boolean; error: string | null; uncertain: boolean } | null;
-  isResetPending: boolean; onCloseReset: () => void; onRetryResetPreview: (nodeId: string) => void; onConfirmReset: (name: string) => void;
-  pendingRecoveryTrigger: 'retry' | 'destroy' | null; canPerformRecovery: (trigger: 'retry' | 'destroy') => boolean;
-  isRecoverySubmitting: boolean; onCloseRecoveryConfirm: () => void; onConfirmRecovery: (trigger: 'retry' | 'destroy') => void;
-  canCopyTemplate: boolean; isTemplateCopyDialogOpen: boolean; isCopyingTemplate: boolean;
-  templateCopyName: string; templateCopyDescription: string;
-  onTemplateCopyNameChange: (v: string) => void; onTemplateCopyDescriptionChange: (v: string) => void;
-  onCloseTemplateCopy: () => void; onConfirmCopyTemplate: () => void;
-  canPackImage: boolean; packImageDialog: PackImageDialogDraft | null; packImageError: string | null;
-  packImageUnconfirmed: boolean; isPackPending: boolean;
-  onPackImageChange: (patch: Partial<PackImageDialogDraft>) => void; onClosePackImage: () => void;
-  onOpenPackTasks: () => void; onConfirmPackImage: () => void;
+  preview: { canApply: boolean; data: RangeInstanceChangePreview | null; pending: boolean; onClose: () => void; onConfirm: () => void };
+  terminals: { container: { nodeKey: string; label: string } | null; onCloseContainer: () => void; vnc: { nodeId: string; label: string } | null; onCloseVnc: () => void };
+  reset: {
+    canOperate: boolean; dialog: { nodeId: string; nodeName: string; preview: RangeNodeResetPreview | null; loading: boolean; error: string | null; uncertain: boolean } | null;
+    pending: boolean; onClose: () => void; onRetryPreview: (nodeId: string) => void; onConfirm: (name: string) => void;
+  };
+  recovery: {
+    trigger: 'retry' | 'destroy' | null; canPerform: (trigger: 'retry' | 'destroy') => boolean;
+    pending: boolean; onClose: () => void; onConfirm: (trigger: 'retry' | 'destroy') => void;
+  };
+  templateCopy: {
+    canCopy: boolean; open: boolean; pending: boolean; name: string; description: string;
+    onNameChange: (v: string) => void; onDescriptionChange: (v: string) => void; onClose: () => void; onConfirm: () => void;
+  };
+  packImage: {
+    canPack: boolean; dialog: PackImageDialogDraft | null; error: string | null; unconfirmed: boolean; pending: boolean;
+    onChange: (patch: Partial<PackImageDialogDraft>) => void; onClose: () => void; onOpenTasks: () => void; onConfirm: () => void;
+  };
 }) {
+  const { apiBaseUrl, token, scopeKey, rangeId, detail, isPageActive, preview, terminals, reset, recovery, templateCopy, packImage } = p;
   return (
     <>
-      {canApplyInstance && changePreview ? (
-        <RangeChangePreviewDialog preview={changePreview} pending={isSavingDraft} onClose={onClosePreview} onConfirm={onConfirmApply} />
+      {preview.canApply && preview.data ? (
+        <RangeChangePreviewDialog preview={preview.data} pending={preview.pending} onClose={preview.onClose} onConfirm={preview.onConfirm} />
       ) : null}
-      {containerTerminalTarget && detail && token ? (
+      {terminals.container && detail && token ? (
         <ContainerExecTerminalDialog apiBaseUrl={apiBaseUrl} token={token} instanceId={detail.id}
-          nodeKey={containerTerminalTarget.nodeKey} containerLabel={containerTerminalTarget.label} open
-          onOpenChange={(open) => { if (!open) onCloseContainerTerminal(); }} />
+          nodeKey={terminals.container.nodeKey} containerLabel={terminals.container.label} open
+          onOpenChange={(open) => { if (!open) terminals.onCloseContainer(); }} />
       ) : null}
-      {vncTarget && detail && token ? (
-        <VmVncDialog key={`${scopeKey}:${vncTarget.nodeId}`} open title={vncTarget.label} apiBaseUrl={apiBaseUrl}
+      {terminals.vnc && detail && token ? (
+        <VmVncDialog key={`${scopeKey}:${terminals.vnc.nodeId}`} open title={terminals.vnc.label} apiBaseUrl={apiBaseUrl}
           loadUrl={async () => {
             const activeToken = readAdminSession()?.token ?? token;
             if (!activeToken) throw new Error('会话已失效，请重新登录。');
-            const result = await runRangeInstanceNodeAction(apiBaseUrl, activeToken, detail.id, vncTarget.nodeId, 'open-vnc', {});
+            const result = await runRangeInstanceNodeAction(apiBaseUrl, activeToken, detail.id, terminals.vnc!.nodeId, 'open-vnc', {});
             return result.webTerminalUrl ?? result.vncUrl ?? null;
           }}
-          onOpenChange={(open) => { if (!open) onCloseVnc(); }} />
+          onOpenChange={(open) => { if (!open) terminals.onCloseVnc(); }} />
       ) : null}
-      {canOperateNodes && resetDialog ? (
-        <RangeNodeResetDialog key={resetDialog.nodeId} {...resetDialog} pending={isResetPending}
-          onClose={onCloseReset} onRetryPreview={() => onRetryResetPreview(resetDialog.nodeId)} onConfirm={onConfirmReset} />
+      {reset.canOperate && reset.dialog ? (
+        <RangeNodeResetDialog key={reset.dialog.nodeId} {...reset.dialog} pending={reset.pending}
+          onClose={reset.onClose} onRetryPreview={() => reset.onRetryPreview(reset.dialog!.nodeId)} onConfirm={reset.onConfirm} />
       ) : null}
       <ConfirmActionDialog
-        confirmLabel={pendingRecoveryTrigger === 'retry' ? '确认重试' : '确认回收'}
-        description={pendingRecoveryTrigger === 'retry' ? `将重试回收“${detail?.name?.trim() || rangeId}”的剩余资源，不可恢复。` : `将回收“${detail?.name?.trim() || rangeId}”已创建资源，不可恢复。`}
-        open={pendingRecoveryTrigger !== null && canPerformRecovery(pendingRecoveryTrigger)} pending={isRecoverySubmitting}
-        title={pendingRecoveryTrigger === 'retry' ? '重试回收实例资源' : '回收失败实例资源'}
-        onConfirm={() => { if (pendingRecoveryTrigger) onConfirmRecovery(pendingRecoveryTrigger); }}
-        onOpenChange={(open) => { if (!open && !isRecoverySubmitting) onCloseRecoveryConfirm(); }}
+        confirmLabel={recovery.trigger === 'retry' ? '确认重试' : '确认回收'}
+        description={recovery.trigger === 'retry' ? `将重试回收“${detail?.name?.trim() || rangeId}”的剩余资源，不可恢复。` : `将回收“${detail?.name?.trim() || rangeId}”已创建资源，不可恢复。`}
+        open={recovery.trigger !== null && recovery.canPerform(recovery.trigger)} pending={recovery.pending}
+        title={recovery.trigger === 'retry' ? '重试回收实例资源' : '回收失败实例资源'}
+        onConfirm={() => { if (recovery.trigger) recovery.onConfirm(recovery.trigger); }}
+        onOpenChange={(open) => { if (!open && !recovery.pending) recovery.onClose(); }}
       />
-      <AdminDialog open={canCopyTemplate && isTemplateCopyDialogOpen} size="compact" title="另存为新拓扑" pending={isCopyingTemplate}
-        onOpenChange={(open) => { if (!open) onCloseTemplateCopy(); }}
-        footer={<><Button disabled={isCopyingTemplate} variant="outline" onClick={onCloseTemplateCopy}>取消</Button><Button disabled={isCopyingTemplate || !templateCopyName.trim()} onClick={onConfirmCopyTemplate}>{isCopyingTemplate ? '正在保存…' : '保存新拓扑'}</Button></>}>
+      <AdminDialog
+        open={templateCopy.canCopy && templateCopy.open} size="compact" title="另存为新拓扑" pending={templateCopy.pending}
+        onOpenChange={(open) => { if (!open) templateCopy.onClose(); }}
+        footer={
+          <>
+            <Button disabled={templateCopy.pending} variant="outline" onClick={templateCopy.onClose}>取消</Button>
+            <Button disabled={templateCopy.pending || !templateCopy.name.trim()} onClick={templateCopy.onConfirm}>
+              {templateCopy.pending ? '正在保存…' : '保存新拓扑'}
+            </Button>
+          </>
+        }
+      >
         <div className="grid gap-3">
-          <label className="grid gap-2 text-sm"><span>新拓扑名称</span><Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopyName} disabled={isCopyingTemplate} onChange={(e) => onTemplateCopyNameChange(e.target.value)} /></label>
-          <label className="grid gap-2 text-sm"><span>描述</span><Input aria-label="新拓扑描述" value={templateCopyDescription} disabled={isCopyingTemplate} onChange={(e) => onTemplateCopyDescriptionChange(e.target.value)} /></label>
+          <label className="grid gap-2 text-sm">
+            <span>新拓扑名称</span>
+            <Input autoFocus maxLength={80} aria-label="新拓扑名称" value={templateCopy.name} disabled={templateCopy.pending} onChange={(e) => templateCopy.onNameChange(e.target.value)} />
+          </label>
+          <label className="grid gap-2 text-sm">
+            <span>描述</span>
+            <Input aria-label="新拓扑描述" value={templateCopy.description} disabled={templateCopy.pending} onChange={(e) => templateCopy.onDescriptionChange(e.target.value)} />
+          </label>
         </div>
       </AdminDialog>
-      {isPageActive && canPackImage && packImageDialog && detail ? (
-        <AdminDialog open pending={isPackPending} size="wide" title="二次打包镜像" onOpenChange={(open) => { if (!open) onClosePackImage(); }}
-          footer={<><Button disabled={isPackPending} type="button" variant="outline" onClick={onClosePackImage}>取消</Button><Button disabled={isPackPending || packImageUnconfirmed || !packImageDialog.displayName.trim()} type="button" onClick={onConfirmPackImage}>{isPackPending ? '处理中...' : '确认打包'}</Button></>}>
-          {packImageError ? <AdminNotice tone="error" className="mb-3">{packImageError}</AdminNotice> : null}
-          {packImageError ? <Button type="button" variant="outline" disabled={isPackPending} onClick={onOpenPackTasks}>查看导出记录</Button> : null}
-          <div className="template-workbench-dialog-grid">
-            <label><span>镜像名</span><Input autoFocus aria-label="镜像名" value={packImageDialog.displayName} onChange={(e) => onPackImageChange({ displayName: e.target.value })} /></label>
-            <label><span>默认主机名</span><Input aria-label="默认主机名" placeholder="留空则使用当前主机名" value={packImageDialog.defaultHostName} onChange={(e) => onPackImageChange({ defaultHostName: e.target.value })} /></label>
-            <label><span>默认密码</span><Input aria-label="默认密码" placeholder="留空则沿用原实例密码" value={packImageDialog.defaultPassword} onChange={(e) => onPackImageChange({ defaultPassword: e.target.value })} /></label>
-            <label><span>镜像备注</span><Input aria-label="镜像备注" placeholder="选填" value={packImageDialog.description} onChange={(e) => onPackImageChange({ description: e.target.value })} /></label>
-          </div>
-        </AdminDialog>
+      {isPageActive && packImage.canPack && packImage.dialog && detail ? (
+        <PackImageDialog variant="range" values={packImage.dialog} pending={packImage.pending} error={packImage.error} unconfirmed={packImage.unconfirmed}
+          onChange={packImage.onChange} onClose={packImage.onClose} onOpenExportTasks={packImage.onOpenTasks} onConfirm={packImage.onConfirm} />
       ) : null}
     </>
   );

@@ -10,12 +10,12 @@ import { useTeachingClassCatalog } from './use-teaching-class-catalog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
+import { downloadBlob, getErrorMessage, replaceUrlQuery } from '@/lib/ui-utils';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminNotice, type AdminNoticeTone } from './shared/admin-notice';
@@ -25,9 +25,11 @@ import { TableLoadingState } from './shared/table-loading-state';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { ADMIN_PAGE_SIZE_OPTIONS, AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
-import { AccountPasswordRecord, saveFile } from './account-password-record';
 import { AdminDialog } from './shared/admin-dialog';
+import { AdminSelectField } from './shared/admin-select-field';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { PasswordViewDialog } from './shared/password-view-dialog';
+import { useAbortController, useMountedRef } from './shared/use-async-helpers';
 import { TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
 import { canViewTeachingLearnerPassword, TeachingLearnerClassDialog, TeachingLearnerRenameDialog, TeachingLearnerSummaryDialog } from './teaching-learner-detail-dialog';
 import { TeachingInlineClassPopover } from './teaching-inline-class-popover';
@@ -89,7 +91,7 @@ export function TeachingLearnersScreen({ routeClassId = 'all', embedded = false,
     previousSource.current = context.source;
     const next = new URLSearchParams(params.toString());
     for (const key of embedded ? ['learnerSearch', 'learnerStatus', 'learnerPage'] : ['search', 'status', 'page', 'classId']) next.delete(key);
-    window.history.replaceState(null, '', `${pathname}${next.size ? `?${next}` : ''}`);
+    replaceUrlQuery(pathname, next);
   }, [resetFilters, context.source, embedded, pathname, params]);
   return <TeachingLearnersCatalog context={context} routeClassId={routeClassId} embedded={embedded} embeddedClass={embeddedClass} onChanged={onChanged} resetFilters={resetFilters} key={context.source} />;
 }
@@ -109,9 +111,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   const pathname = usePathname();
   const params = useSearchParams();
   const { scope } = context;
-  const replaceFilters = useCallback((next: URLSearchParams) => {
-    window.history.replaceState(null, '', `${pathname}${next.size ? `?${next}` : ''}`);
-  }, [pathname]);
+  const replaceFilters = useCallback((next: URLSearchParams) => replaceUrlQuery(pathname, next), [pathname]);
   const searchKey = embedded ? 'learnerSearch' : 'search';
   const statusKey = embedded ? 'learnerStatus' : 'status';
   const pageKey = embedded ? 'learnerPage' : 'page';
@@ -210,9 +210,8 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
   const [accountTarget, setAccountTarget] = useState<{ learner: ManagedLearner; action: TeachingLearnerAccountAction; returnFocusId?: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeTone, setNoticeTone] = useState<AdminNoticeTone>('success');
-  const alive = useRef(true);
-  const removeRequest = useRef<AbortController | null>(null);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; removeRequest.current?.abort(); }; }, []);
+  const alive = useMountedRef();
+  const removeRequest = useAbortController();
   const active = () => alive.current && isCurrent();
   const writableClasses = classes.filter(classRow => classRow.cloudWorkspaceId === workspaceId
     && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, classRow.id)
@@ -253,9 +252,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
 
   async function confirmRemoveFromClass() {
     if (!removeTarget || !session.token || !workspaceId || removing) return;
-    const controller = new AbortController();
-    removeRequest.current?.abort();
-    removeRequest.current = controller;
+    const controller = removeRequest.nextSignal();
     setRemoving(true);
     try {
       await removeClassLearner(resolveAdminApiBaseUrl(), session.token, removeTarget.classRow.id, removeTarget.learner.id, {
@@ -274,10 +271,10 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       if (!controller.signal.aborted && active()) {
         setRemoveTarget(null);
         setNoticeTone('error');
-        setNotice(teachingErrorMessage(failure instanceof Error ? failure.message : '移出班级失败，请重试。', isPlatformAdmin));
+        setNotice(teachingErrorMessage(getErrorMessage(failure, '移出班级失败，请重试。'), isPlatformAdmin));
       }
     } finally {
-      if (removeRequest.current === controller) removeRequest.current = null;
+      if (removeRequest.controllerRef.current === controller) removeRequest.controllerRef.current = null;
       if (!controller.signal.aborted && active()) setRemoving(false);
     }
   }
@@ -331,7 +328,7 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       const blob = await downloadTeachingClassAccounts(resolveAdminApiBaseUrl(), session.token, routeClassId, exportTargets.map(learner => learner.id),
         { workspaceId, signal: controller.signal });
       if (!controller.signal.aborted && active()) {
-        saveFile(blob, '班级学员账号.xlsx');
+        downloadBlob(blob, '班级学员账号.xlsx');
         setNoticeTone('success');
         setNotice(`已下载 ${exportTargets.length} 名学员的账号信息。`);
       }
@@ -371,7 +368,17 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {!embedded ? <TeachingClassSelect value={classFilter} classes={classes} label="按班级筛选" allLabel="所有班级" showCode={false}
           className="w-[clamp(8rem,17cqi,14rem)]" onValueChange={value => updateFilters({ classId: value })} /> : null}
-        <Select value={statusFilter} onValueChange={value => updateFilters({ [statusKey]: value })}><SelectTrigger aria-label="学员账号状态" className="w-28"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有状态</SelectItem><SelectItem value="active">有效</SelectItem><SelectItem value="disabled">已停用</SelectItem></SelectContent></Select>
+        <AdminSelectField
+          ariaLabel="学员账号状态"
+          className="w-28"
+          value={statusFilter}
+          onValueChange={(value) => updateFilters({ [statusKey]: value })}
+          options={[
+            { value: 'all', label: '所有状态' },
+            { value: 'active', label: '有效' },
+            { value: 'disabled', label: '已停用' },
+          ]}
+        />
       </div>
     </div>;
   const pageCheckbox = canSelect ? <Checkbox aria-label="全选本页可操作学员" title="全选本页可操作学员" checked={pageChecked}
@@ -526,30 +533,23 @@ function TeachingLearnersContent({ context, routeClassId, embedded, embeddedClas
       } : undefined}
       onClose={() => setDetailTarget(null)}
     /> : null}
-    {passwordTarget && session.token && workspaceId ? <AdminDialog
+    {passwordTarget && session.token && workspaceId ? <PasswordViewDialog
       open
-      size="standard"
-      title="查看密码"
       returnFocusId={passwordTarget.returnFocusId}
-      onOpenChange={open => { if (!open) setPasswordTarget(null); }}
-      footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}
-    >
-      <AccountPasswordRecord
-        automatic
-        hideHeaderClose
-        kind="learner"
-        id={passwordTarget.learner.id}
-        token={session.token}
-        workspaceId={workspaceId}
-        onResetPassword={writableWorkspace && passwordTarget.learner.accountActions?.allowedActions.resetPassword ? () => {
-          const target = passwordTarget.learner;
-          const focusId = passwordTarget.returnFocusId;
+      onClose={() => setPasswordTarget(null)}
+      recordProps={{
+        kind: 'learner',
+        id: passwordTarget.learner.id,
+        token: session.token,
+        workspaceId,
+        onResetPassword: writableWorkspace && passwordTarget.learner.accountActions?.allowedActions.resetPassword ? () => {
+          const { learner: target, returnFocusId: focusId } = passwordTarget;
           setPasswordTarget(null);
           setAccountTarget({ learner: target, action: 'resetPassword', returnFocusId: focusId });
-        } : undefined}
-        onClose={() => setPasswordTarget(null)}
-      />
-    </AdminDialog> : null}
+        } : undefined,
+        onClose: () => setPasswordTarget(null),
+      }}
+    /> : null}
     {renameTarget && session.token && workspaceId ? <TeachingLearnerRenameDialog
       key={renameTarget.learner.id}
       learner={renameTarget.learner}

@@ -9,6 +9,7 @@ import { canUseRangePermission } from '@/lib/admin-modules';
 import { cloudRegionLabel } from '@/lib/cloud-region-label';
 import { startVisibilityPolling } from '@/lib/visibility-polling';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { getErrorMessage } from '@/lib/ui-utils';
 import {
   fetchCloudAccountContexts, fetchCustomImageCatalogScope, fetchImageImportJobs,
   fetchPlatformContainerImages, fetchPlatformImageTags, fetchPlatformImages, fetchPublicImageCatalogScope,
@@ -29,8 +30,9 @@ import { AdminDataTable, AdminDataTableRevalidationNotice, AdminDataTableState }
 import { AdminListToolbar, AdminListViewTabs } from './shared/admin-list-toolbar';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useMountedRef, useTabbedPagination } from './shared/use-async-helpers';
 import { deferAdminScreen } from './shared/defer-admin-screen';
-import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { AdminPaginationControls } from './admin-pagination';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { useAdminSession } from './use-admin-session';
 import { cloudProviderLabel, useCloudWorkspace } from './cloud-workspace-provider';
@@ -40,7 +42,7 @@ import {
   buildCollectedImageIdSet, canCreateInstanceFromAsset, getPlatformAssetCreator,
   matchesPlatformAssetSearch, matchesSnapshotSearch, normalizeKeyword, replacePlatformAsset,
   shouldShowImageImportJob, upsertPlatformAsset, type ActiveTab, type ImageCenterMineSnapshot,
-  type TabErrorMap, type TabPageMap,
+  type TabErrorMap,
 } from './image-center/image-center-helpers';
 import { ImageCenterDialogs } from './image-center/image-center-dialogs';
 import { ImageAssetRows, ImageContainerRows, ImageScopeRows } from './image-center/image-center-table-rows';
@@ -50,6 +52,12 @@ import { useImageCenterActions } from './image-center/use-image-center-actions';
 
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then((m) => m.PackedImageTasksDialog));
 const AcrImageCatalogView = deferAdminScreen(() => import('./acr-image-catalog').then((m) => m.AcrImageCatalogView));
+
+const IMAGE_TABS = ['platform', 'mine', 'custom', 'public'] as const;
+const EMPTY_TAB_FLAGS: Record<ActiveTab, boolean> = { platform: false, mine: false, custom: false, public: false };
+const EMPTY_TAB_VERSIONS: Record<ActiveTab, number> = { platform: 0, mine: 0, custom: 0, public: 0 };
+const IMAGE_CACHE_PREFIXES = ['image-center:', 'platform-images:', 'platform-container-images:'] as const;
+const omitTab = (tab: ActiveTab) => (cur: TabErrorMap): TabErrorMap => (cur[tab] ? (({ [tab]: _, ...rest }) => rest)(cur) : cur);
 
 type ImageCenterScreenProps = { apiBaseUrl?: string };
 
@@ -104,80 +112,57 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   const [editingGlanceAsset, setEditingGlanceAsset] = useState<PlatformImageAsset | null>(null);
   const [imageExportsDialogOpen, setImageExportsDialogOpen] = useState(false);
   const [imageExportTargetAsset, setImageExportTargetAsset] = useState<PlatformImageAsset | null>(null);
-  const [acrSelected, setAcrSelected] = useState(false);
-  const [acrActionHost, setAcrActionHost] = useState<HTMLDivElement | null>(null);
+  const [acrSelected, setAcrSelected] = useState(false), [acrActionHost, setAcrActionHost] = useState<HTMLDivElement | null>(null);
   const showAcr = acrSelected && activeTab !== 'platform' && activeTab !== 'mine' && provider === 'alibaba_cloud' && canManageCloud;
 
   const screenCache = useAdminScreenCache();
-  const invalidateAcrMatches = useCallback(() => {
-    screenCache?.invalidate(apiBaseUrl, session.token, 'platform-container-images:');
-  }, [apiBaseUrl, screenCache, session.token]);
+  const invalidateAcrMatches = useCallback(() => { screenCache?.invalidate(apiBaseUrl, session.token, 'platform-container-images:'); }, [apiBaseUrl, screenCache, session.token]);
+  const readCached = <T,>(key: string) => screenCache?.read<T>(apiBaseUrl, session.token, key);
+  const cachedPlatform = readCached<PlatformImageAssetListPayload>(`platform-images:platform${resourceSuffix}`);
+  const cachedMine = readCached<ImageCenterMineSnapshot>(`image-center:mine${resourceSuffix}`);
+  const cachedCustom = readCached<ImageCatalogScopePayload>(`image-center:custom${resourceSuffix}`);
+  const cachedPublic = readCached<ImageCatalogScopePayload>(`image-center:public${resourceSuffix}`);
+  const cachedActiveTab = { platform: cachedPlatform, mine: cachedMine, custom: cachedCustom, public: cachedPublic }[activeTab];
 
-  const cachedPlatform = screenCache?.read<PlatformImageAssetListPayload>(apiBaseUrl, session.token, `platform-images:platform${resourceSuffix}`);
-  const cachedMine = screenCache?.read<ImageCenterMineSnapshot>(apiBaseUrl, session.token, `image-center:mine${resourceSuffix}`);
-  const cachedCustom = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, `image-center:custom${resourceSuffix}`);
-  const cachedPublic = screenCache?.read<ImageCatalogScopePayload>(apiBaseUrl, session.token, `image-center:public${resourceSuffix}`);
-  const cachedActiveTab = activeTab === 'platform' ? cachedPlatform : activeTab === 'mine' ? cachedMine : activeTab === 'custom' ? cachedCustom : cachedPublic;
-
-  const [searchName, setSearchName] = useState('');
-  const [packTasksOpen, setPackTasksOpen] = useState(false);
+  const [searchName, setSearchName] = useState(''), [packTasksOpen, setPackTasksOpen] = useState(false);
   const [platformAssets, setPlatformAssets] = useState<PlatformImageAsset[]>(() => cachedPlatform?.data.items ?? []);
   const [platformContainers, setPlatformContainers] = useState<PlatformContainerImage[]>([]);
-  const [containersLoaded, setContainersLoaded] = useState(false);
-  const [containerError, setContainerError] = useState('');
-  const [containerAttempt, setContainerAttempt] = useState(0);
+  const [containersLoaded, setContainersLoaded] = useState(false), [containerError, setContainerError] = useState(''), [containerAttempt, setContainerAttempt] = useState(0);
   const [myAssets, setMyAssets] = useState<PlatformImageAsset[]>(() => cachedMine?.data.assets ?? []);
-  const [platformImageTags, setAvailablePlatformImageTags] = useState<PlatformImageTag[]>(
-    () => screenCache?.read<PlatformImageTag[]>(apiBaseUrl, session.token, `${metadataKey}:tags`)?.data ?? [],
-  );
-  const mountedRef = useRef(true);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const [platformImageTags, setAvailablePlatformImageTags] = useState<PlatformImageTag[]>(() => readCached<PlatformImageTag[]>(`${metadataKey}:tags`)?.data ?? []);
+  const mountedRef = useMountedRef();
 
-  const [platformTypeFilter, setPlatformTypeFilter] = useState('');
-  const [platformCreatedByFilter, setPlatformCreatedByFilter] = useState('');
-  const [platformTagFilter, setPlatformTagFilter] = useState('');
-  const [myTagFilter, setMyTagFilter] = useState('');
+  const [platformTypeFilter, setPlatformTypeFilter] = useState(''), [platformCreatedByFilter, setPlatformCreatedByFilter] = useState('');
+  const [platformTagFilter, setPlatformTagFilter] = useState(''), [myTagFilter, setMyTagFilter] = useState('');
   const [regionFilters, setRegionFilters] = useState<Partial<Record<ActiveTab, string>>>({});
   const [publicScope, setPublicScope] = useState<ImageCatalogScopePayload | null>(() => cachedPublic?.data ?? null);
   const [customScope, setCustomScope] = useState<ImageCatalogScopePayload | null>(() => cachedCustom?.data ?? null);
   const [loadedTabs, setLoadedTabs] = useState<Record<ActiveTab, boolean>>(() => ({
     platform: Boolean(cachedPlatform), mine: Boolean(cachedMine), custom: Boolean(cachedCustom), public: Boolean(cachedPublic),
   }));
-  const [tabErrors, setTabErrors] = useState<TabErrorMap>({});
-  const [revalidationErrors, setRevalidationErrors] = useState<TabErrorMap>({});
-  const [actionErrorMessage, setActionErrorMessage] = useState('');
-  const [metadataErrorMessage, setMetadataErrorMessage] = useState('');
-  const [metadataAttempt, setMetadataAttempt] = useState(0);
+  const [tabErrors, setTabErrors] = useState<TabErrorMap>({}), [revalidationErrors, setRevalidationErrors] = useState<TabErrorMap>({});
+  const [actionErrorMessage, setActionErrorMessage] = useState(''), [metadataErrorMessage, setMetadataErrorMessage] = useState(''), [metadataAttempt, setMetadataAttempt] = useState(0);
   useEffect(() => { if (isPageActive) setActionErrorMessage(''); }, [isPageActive]);
 
   const [isLoading, setIsLoading] = useState(() => !cachedActiveTab);
-  const [refreshingTabs, setRefreshingTabs] = useState<Record<ActiveTab, boolean>>({ platform: false, mine: false, custom: false, public: false });
-  const [tableContentVersions, setTableContentVersions] = useState<Record<ActiveTab, number>>({ platform: 0, mine: 0, custom: 0, public: 0 });
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [pendingActionKeys, setPendingActionKeys] = useState<string[]>([]);
-  const [tabPages, setTabPages] = useState<TabPageMap>({ platform: 1, mine: 1, custom: 1, public: 1 });
-  const [cloudContexts, setCloudContexts] = useState<CloudAccountContext[]>(
-    () => screenCache?.read<CloudAccountContext[]>(apiBaseUrl, session.token, `${metadataKey}:contexts`)?.data ?? [],
-  );
-  const [imageImportJobs, setImageImportJobs] = useState<ImageImportJob[]>(
-    () => screenCache?.read<ImageImportJob[]>(apiBaseUrl, session.token, `${metadataKey}:jobs`)?.data ?? cachedMine?.data.jobs ?? [],
-  );
+  const [refreshingTabs, setRefreshingTabs] = useState<Record<ActiveTab, boolean>>(EMPTY_TAB_FLAGS);
+  const [tableContentVersions, setTableContentVersions] = useState<Record<ActiveTab, number>>(EMPTY_TAB_VERSIONS);
+  const [loadAttempt, setLoadAttempt] = useState(0), [pendingActionKeys, setPendingActionKeys] = useState<string[]>([]);
+  const [cloudContexts, setCloudContexts] = useState<CloudAccountContext[]>(() => readCached<CloudAccountContext[]>(`${metadataKey}:contexts`)?.data ?? []);
+  const [imageImportJobs, setImageImportJobs] = useState<ImageImportJob[]>(() => readCached<ImageImportJob[]>(`${metadataKey}:jobs`)?.data ?? cachedMine?.data.jobs ?? []);
   const [importJobsReady, setImportJobsReady] = useState(false);
   const canCheckImportStatus = !canReadPrivateImages || importJobsReady;
 
   const reqVersions = useRef({ platform: 0, mine: 0, tags: 0, jobs: 0, public: 0, custom: 0 });
   const loadedTabsRef = useRef(loadedTabs);
-  const { pageSize, setPageSize } = useAdminPageSize();
 
   const beginAction = (key: string) => {
-    screenCache?.invalidate(apiBaseUrl, session.token, 'image-center:');
-    screenCache?.invalidate(apiBaseUrl, session.token, 'platform-images:');
-    screenCache?.invalidate(apiBaseUrl, session.token, 'platform-container-images:');
+    IMAGE_CACHE_PREFIXES.forEach((prefix) => screenCache?.invalidate(apiBaseUrl, session.token, prefix));
     setPendingActionKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
   };
   const endAction = (key: string) => setPendingActionKeys((prev) => prev.filter((item) => item !== key));
-  const clearTabError = (tab: ActiveTab) => setTabErrors((cur) => (cur[tab] ? (({ [tab]: _, ...rest }) => rest)(cur) : cur));
-  const clearRevalidationError = (tab: ActiveTab) => setRevalidationErrors((cur) => (cur[tab] ? (({ [tab]: _, ...rest }) => rest)(cur) : cur));
+  const clearTabError = (tab: ActiveTab) => setTabErrors(omitTab(tab));
+  const clearRevalidationError = (tab: ActiveTab) => setRevalidationErrors(omitTab(tab));
   const markTabLoaded = (tab: ActiveTab) => {
     if (loadedTabsRef.current[tab]) return;
     loadedTabsRef.current = { ...loadedTabsRef.current, [tab]: true };
@@ -186,11 +171,10 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
   const setTabRefreshing = (tab: ActiveTab, val: boolean) => setRefreshingTabs((cur) => (cur[tab] === val ? cur : { ...cur, [tab]: val }));
   const markTableUpdated = (tab: ActiveTab) => setTableContentVersions((cur) => ({ ...cur, [tab]: cur[tab] + 1 }));
   const reportTabLoadError = (tab: ActiveTab, error: unknown, fallback: string) => {
-    const msg = error instanceof Error ? error.message : fallback;
+    const msg = getErrorMessage(error, fallback);
     if (loadedTabsRef.current[tab]) setRevalidationErrors((cur) => ({ ...cur, [tab]: msg }));
     else setTabErrors((cur) => ({ ...cur, [tab]: msg }));
   };
-  const setPage = (tab: ActiveTab, page: number) => setTabPages((prev) => ({ ...prev, [tab]: page }));
   const discardAssetListRequests = () => {
     reqVersions.current.platform += 1;
     reqVersions.current.mine += 1;
@@ -334,10 +318,8 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     if (!session.token) {
       setPlatformAssets([]); setPlatformContainers([]); setContainersLoaded(false); setMyAssets([]); setAvailablePlatformImageTags([]);
       setPlatformTypeFilter(''); setPlatformCreatedByFilter(''); setPlatformTagFilter(''); setPublicScope(null); setCustomScope(null);
-      const reset = { platform: false, mine: false, custom: false, public: false };
-      loadedTabsRef.current = reset; setLoadedTabs(reset); setTabErrors({}); setRevalidationErrors({});
-      setRefreshingTabs({ platform: false, mine: false, custom: false, public: false });
-      setTableContentVersions({ platform: 0, mine: 0, custom: 0, public: 0 }); setIsLoading(false);
+      loadedTabsRef.current = { ...EMPTY_TAB_FLAGS }; setLoadedTabs(EMPTY_TAB_FLAGS); setTabErrors({}); setRevalidationErrors({});
+      setRefreshingTabs(EMPTY_TAB_FLAGS); setTableContentVersions(EMPTY_TAB_VERSIONS); setIsLoading(false);
       return;
     }
     const cacheKey = activeTab === 'platform' ? `platform-images:platform${resourceSuffix}` : `image-center:${activeTab}${resourceSuffix}`;
@@ -428,16 +410,19 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
     [activeTab, kw, publicScope?.snapshots, regionFilter]);
 
   const activeItemsCount = activeTab === 'platform' ? filteredPlatformAssets.length + filteredPlatformContainers.length : activeTab === 'mine' ? filteredMyAssets.length : activeTab === 'custom' ? filteredCustomSnapshots.length : filteredPublicSnapshots.length;
-  useEffect(() => { setPage(activeTab, 1); }, [activeTab, myTagFilter, platformCreatedByFilter, platformTagFilter, platformTypeFilter, searchName]);
-  const activePagination = getPagination(activeItemsCount, tabPages[activeTab], pageSize);
-
   const wantsVm = activeTab === 'platform' && platformTypeFilter !== 'container';
   const wantsContainers = activeTab === 'platform' && platformTypeFilter !== 'vm' && !platformTagFilter && !regionFilter;
   const vmPending = wantsVm && !loadedTabs.platform && !tabErrors.platform;
   const containersPending = wantsContainers && !containersLoaded && !containerError;
   const platformPending = vmPending || containersPending;
   const platformError = (wantsVm && tabErrors.platform) || (wantsContainers && containerError) || '';
-  useEffect(() => { if (!platformPending && tabPages[activeTab] !== activePagination.page) setPage(activeTab, activePagination.page); }, [activePagination.page, activeTab, tabPages, platformPending]);
+  const { setViewPage: setPage, setActivePage, pageSize, setPageSize, pagination: activePagination } = useTabbedPagination(
+    IMAGE_TABS,
+    activeTab,
+    activeItemsCount,
+    { clampEnabled: !platformPending },
+  );
+  useEffect(() => { setActivePage(1); }, [activeTab, myTagFilter, platformCreatedByFilter, platformTagFilter, platformTypeFilter, searchName, setActivePage]);
 
   const pagedPlatformAssets = filteredPlatformAssets.slice(activePagination.startIndex, activePagination.endIndex);
   const pagedPlatformContainers = filteredPlatformContainers.slice(Math.max(0, activePagination.startIndex - filteredPlatformAssets.length), Math.max(0, activePagination.endIndex - filteredPlatformAssets.length));
@@ -586,8 +571,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
                 footer={!isActiveTabLoading && !platformPending && !activeTabError && activeItemsCount ? (
                   <AdminPaginationControls
                     navigationOnly={Boolean(platformError)} label={`${activeTabTitle} 分页`} pageSize={pageSize} pagination={activePagination}
-                    onPageSelect={(p) => setPage(activeTab, p)}
-                    onPageSizeChange={(n) => { setPageSize(n); setTabPages({ platform: 1, mine: 1, custom: 1, public: 1 }); }}
+                    onPageSelect={setActivePage} onPageSizeChange={setPageSize}
                   />
                 ) : null}
               >
@@ -671,22 +655,7 @@ const CloudImageCenterScreen = React.memo(function CloudImageCenterScreen({
         <ImageCenterDialogs
           isPageActive={isPageActive} apiBaseUrl={apiBaseUrl} token={session.token} provider={provider} providerName={providerName} objectStorageName={objectStorageName}
           canManageCloud={canManageCloud} canImportImages={canImportImages} pendingActionKeys={pendingActionKeys} actionErrorMessage={actionErrorMessage} platformImageTags={platformImageTags}
-          collectDraft={actions.collectDraft} collectSubmitting={actions.collectSubmitting} onCollectDraftChange={actions.setCollectDraft} onCollectSubmit={() => void actions.handleCollectSnapshot()}
-          tagManagerOpen={actions.tagManagerOpen} deletingTag={actions.deletingTag} tagManagerError={actions.tagManagerError}
-          onSelectDeleteTag={(tag) => { actions.setTagManagerError(''); actions.setDeletingTag(tag); }}
-          onCancelDeleteTag={() => { actions.setDeletingTag(null); actions.setTagManagerError(''); }}
-          onConfirmDeleteTag={() => void actions.handleDeleteTag()}
-          onCloseTagManager={() => { actions.setTagManagerOpen(false); actions.setDeletingTag(null); actions.setTagManagerError(''); }}
-          imageImportDraft={upload.imageImportDraft} imageImportProgress={upload.imageImportProgress} imageImportProgressLabel={upload.imageImportProgressLabel} imageImportErrorMessage={upload.imageImportErrorMessage}
-          onUpdateImportDraft={upload.updateImportDraft} onCloseImportDialog={upload.closeImportDialog} onSubmitImport={() => void upload.handleSubmitImageImport()}
-          renamingAsset={actions.renamingAsset} renameDraft={actions.renameDraft} onRenameDraftChange={actions.setRenameDraft}
-          onCloseRename={() => { actions.setRenamingAsset(null); actions.setRenameDraft(''); setActionErrorMessage(''); }}
-          onSaveRename={actions.handleRenamePlatformAsset}
-          confirmState={actions.confirmState} onConfirmStateChange={actions.setConfirmState}
-          onUnpublishPlatform={(a) => actions.handleVisibility(a, false)}
-          onRemovePlatform={actions.handleRemovePlatformAsset}
-          onRemoveContainer={actions.handleRemoveContainerAsset}
-          onDeleteCustom={actions.handleDeleteCustomSnapshot}
+          actions={actions} upload={upload} onClearActionError={() => setActionErrorMessage('')}
           editingGlanceAsset={editingGlanceAsset} onCloseGlance={() => setEditingGlanceAsset(null)}
           onSavedGlance={(u) => { syncAssetAcrossViews(u); upload.setImageImportSuccessMessage(`已更新“${u.displayName}”的 Glance 硬件属性。`); }}
           imageExportsDialogOpen={imageExportsDialogOpen} imageExportTargetAsset={imageExportTargetAsset}

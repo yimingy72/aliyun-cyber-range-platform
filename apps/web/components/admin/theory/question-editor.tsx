@@ -17,14 +17,8 @@ import { blankSubquestion, PracticalSubquestions } from './question-editor-pract
 import { PracticalSourceField, parseDisplayPorts } from './practical-image-field';
 import { QuestionWpField, readWpFile } from './question-wp';
 import {
-  Choice,
-  questionsPath,
-  ErrorMessage,
-  Field,
-  returnPath,
-  useTheoryMutation,
-  useTheoryRead,
-  useTheoryRequest,
+  Choice, questionsPath, ErrorMessage, Field, returnPath,
+  useDraftSnapshot, useTheoryMutation, useTheoryRead, useTheoryRequest,
 } from './workspace';
 import layout from './content-catalog.module.css';
 
@@ -86,60 +80,34 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
   const options = judgment ? judgmentOptions : draft.options;
   const correctOptionIds = judgment ? (draft.judgmentAnswer ? [draft.judgmentAnswer] : []) : draft.choiceAnswers;
   const [localError, setLocalError] = useState('');
-  const snapshotQuestionDraft = (value: typeof draft) => JSON.stringify({
-    title: value.title,
-    prompt: value.prompt,
-    type: value.type,
-    options: value.type === 'true_false' ? [] : value.options,
-    choiceAnswers: value.type === 'true_false' ? [] : value.choiceAnswers,
-    judgmentAnswer: value.type === 'true_false' ? value.judgmentAnswer ?? null : null,
-    tags: value.tags,
-    defaultPoints: value.defaultPoints,
-    subquestions: value.subquestions,
-    attachmentIds: value.attachments.map(file => file.id),
-    imageId: value.image?.id ?? null,
-    reselectImage: value.reselectImage,
-    templateVersionId: value.template?.versionId ?? null,
-    visibleNodes: value.visibleNodes,
-    ports: value.ports,
-    wpFilename: value.wpFilename,
-    learnerExplanation: value.learnerExplanation,
-    teacherWp: value.teacherWp,
+  const currentSnapshot = JSON.stringify({
+    title: draft.title, prompt: draft.prompt, type: draft.type,
+    options: judgment ? [] : draft.options, choiceAnswers: judgment ? [] : draft.choiceAnswers,
+    judgmentAnswer: judgment ? draft.judgmentAnswer ?? null : null,
+    tags: draft.tags, defaultPoints: draft.defaultPoints, subquestions: draft.subquestions,
+    attachmentIds: draft.attachments.map(file => file.id), imageId: draft.image?.id ?? null,
+    reselectImage: draft.reselectImage, templateVersionId: draft.template?.versionId ?? null,
+    visibleNodes: draft.visibleNodes, ports: draft.ports, wpFilename: draft.wpFilename,
+    learnerExplanation: draft.learnerExplanation, teacherWp: draft.teacherWp,
   });
-  const initialSnapshotRef = useRef<string | null>(null);
-  const currentSnapshot = snapshotQuestionDraft(draft);
-  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
   const readonly = Boolean(question && (!question.allowedActions.edit || !api.canOpen(`${questionsPath}/new`)));
-  const isDirty = !readonly && currentSnapshot !== initialSnapshotRef.current;
-  const leave = useUnsavedChanges({
-    when: () => isDirty,
-    onClose: onDismiss ?? (() => router.push(back)),
-    pending: mutation.busy || upload.busy || wpUpload.busy,
-  });
-  const update = (values: Partial<typeof draft>) => {
-    setLocalError('');
-    setDraft((current) => ({ ...current, ...values }));
-  };
+  const pending = mutation.busy || upload.busy || wpUpload.busy;
+  const locked = readonly || pending;
+  const { isDirty, markSaved } = useDraftSnapshot(currentSnapshot, !readonly);
+  const leave = useUnsavedChanges({ when: () => isDirty, onClose: onDismiss ?? (() => router.push(back)), pending });
+  const update = (values: Partial<typeof draft>) => { setLocalError(''); setDraft((current) => ({ ...current, ...values })); };
   function setType(type: Question['type']) {
     update({ type, ...(type === 'single_choice' ? { choiceAnswers: draft.choiceAnswers.slice(0, 1) } : {}) });
-    setLocalError('');
   }
   function chooseAnswer(id: string, checked: boolean) {
-    setLocalError('');
     if (judgment) update({ judgmentAnswer: id });
     else if (draft.type === 'single_choice') update({ choiceAnswers: [id] });
     else update({ choiceAnswers: checked ? [...draft.choiceAnswers, id] : draft.choiceAnswers.filter(item => item !== id) });
   }
   function save() {
-    if (readonly || mutation.busy || upload.busy || wpUpload.busy) return;
-    if (!practical && !correctOptionIds.length) {
-      setLocalError('请选择正确答案。');
-      return;
-    }
-    if (practical && !draft.image && !draft.template && !draft.attachments.length) {
-      setLocalError('请选择实操环境或上传至少一份题目附件。');
-      return;
-    }
+    if (locked) return;
+    if (!practical && !correctOptionIds.length) { setLocalError('请选择正确答案。'); return; }
+    if (practical && !draft.image && !draft.template && !draft.attachments.length) { setLocalError('请选择实操环境或上传至少一份题目附件。'); return; }
     const ports = parseDisplayPorts(draft.image ? draft.ports : '');
     const visibleNodes: TeachingNodePorts[] = [];
     for (const node of draft.visibleNodes) {
@@ -154,88 +122,52 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
     setLocalError('');
     const url = `${contentApi}/questions${question ? `/${encodeURIComponent(question.id)}` : ''}`;
     void mutation.run(
-      () =>
-        api.request<Question>(url, question ? 'PATCH' : 'POST', {
-          ...(practical && { title: draft.title }), prompt: draft.prompt, type: draft.type,
-          ...(!practical && (draft.learnerExplanation || question?.learnerExplanation) && { learnerExplanation: draft.learnerExplanation }),
-          ...(question ? { description: question.description, knowledgeType: question.knowledgeType, explanation: question.explanation } : {}),
-          ...(practical ? {
-            subquestions: draft.subquestions.map((sub, index) => ({ ...sub, prompt: sub.prompt || `Flag ${index + 1}`, points: Number(sub.points) })),
-            attachmentIds: draft.attachments.map(file => file.id),
-            ...((draft.image || question?.image) && { imageAssetId: draft.image?.id ?? null, ports }),
-            ...(draft.reselectImage && { reselectImage: true }),
-            ...((draft.template || question?.template) && { templateVersionId: draft.template?.versionId ?? null, visibleNodes }),
-            ...(draft.wpFilename ? { teacherWpFile: { name: draft.wpFilename, content: draft.teacherWp } } : {}),
-          } : { options, correctOptionIds, defaultPoints: Number(draft.defaultPoints) }),
-          tags: draft.tags,
-          expectedVersion: question?.version,
-        }),
+      () => api.request<Question>(url, question ? 'PATCH' : 'POST', {
+        ...(practical && { title: draft.title }), prompt: draft.prompt, type: draft.type,
+        ...(!practical && (draft.learnerExplanation || question?.learnerExplanation) && { learnerExplanation: draft.learnerExplanation }),
+        ...(question ? { description: question.description, knowledgeType: question.knowledgeType, explanation: question.explanation } : {}),
+        ...(practical ? {
+          subquestions: draft.subquestions.map((sub, index) => ({ ...sub, prompt: sub.prompt || `Flag ${index + 1}`, points: Number(sub.points) })),
+          attachmentIds: draft.attachments.map(file => file.id),
+          ...((draft.image || question?.image) && { imageAssetId: draft.image?.id ?? null, ports }),
+          ...(draft.reselectImage && { reselectImage: true }),
+          ...((draft.template || question?.template) && { templateVersionId: draft.template?.versionId ?? null, visibleNodes }),
+          ...(draft.wpFilename ? { teacherWpFile: { name: draft.wpFilename, content: draft.teacherWp } } : {}),
+        } : { options, correctOptionIds, defaultPoints: Number(draft.defaultPoints) }),
+        tags: draft.tags, expectedVersion: question?.version,
+      }),
       () => {
-        initialSnapshotRef.current = snapshotQuestionDraft(draft);
-        if (onSaved) {
-          onSaved();
-          return;
-        }
+        markSaved(currentSnapshot);
+        if (onSaved) { onSaved(); return; }
         router.push(question ? back : `${questionsPath}?view=mine-questions${practical ? '&category=practical' : ''}`);
       },
     );
   }
-  const tags = <QuestionTagPicker value={draft.tags} onChange={tags => update({ tags })} disabled={readonly || mutation.busy || upload.busy || wpUpload.busy} />;
+  const tags = <QuestionTagPicker value={draft.tags} onChange={tags => update({ tags })} disabled={locked} />;
   const author = question && (readonly || question.createdByUserId !== api.profile?.id) ? question.creator.displayName : undefined;
   return (
-    <TeachingConfigSheet returnFocusId={returnFocusId ?? (question ? undefined : 'teaching-library-create-question')} onClose={leave.close} pending={mutation.busy || upload.busy || wpUpload.busy}
+    <TeachingConfigSheet returnFocusId={returnFocusId ?? (question ? undefined : 'teaching-library-create-question')} onClose={leave.close} pending={pending}
       className={practical ? layout.practicalDialog : undefined}
-      title={readonly ? practical ? question!.title : '理论题详情' : `${question ? '编辑' : '新建'}${practical ? '实操题' : '理论题'}`}
+      title={readonly ? (practical ? question!.title : '理论题详情') : `${question ? '编辑' : '新建'}${practical ? '实操题' : '理论题'}`}
       headerActions={author && <span className={layout.formAuthor} title={`创建人 · ${author}`}>创建人 · {author}</span>}
-      footer={
-        <>
-          {isDirty && <span className={layout.draftState} role="status">有未保存的修改</span>}
-          <Button variant="outline" disabled={mutation.busy || upload.busy || wpUpload.busy} onClick={leave.close}>
-            {readonly ? '关闭' : '取消'}
-          </Button>
-          {!readonly && (
-            <Button form={formId} type="submit" disabled={mutation.busy || upload.busy || wpUpload.busy}>
-              {mutation.busy ? '正在保存…' : '保存题目'}
-            </Button>
-          )}
-        </>
-      }
+      footer={<>
+        {isDirty && <span className={layout.draftState} role="status">有未保存的修改</span>}
+        <Button variant="outline" disabled={pending} onClick={leave.close}>{readonly ? '关闭' : '取消'}</Button>
+        {!readonly && <Button form={formId} type="submit" disabled={pending}>{mutation.busy ? '正在保存…' : '保存题目'}</Button>}
+      </>}
     >
-      <form
-        id={formId}
-        onSubmit={(event) => {
-          event.preventDefault();
-          save();
-        }}
-      >
-        <fieldset className={`${layout.questionForm} ${practical ? layout.practicalForm : ''}`} disabled={readonly || mutation.busy || upload.busy || wpUpload.busy}>
+      <form id={formId} onSubmit={(event) => { event.preventDefault(); save(); }}>
+        <fieldset className={`${layout.questionForm} ${practical ? layout.practicalForm : ''}`} disabled={locked}>
           {practical && !readonly && <Field label="题名">
-            <Input
-              required
-              maxLength={160}
-              value={draft.title}
-              onChange={(event) => update({ title: event.target.value })}
-            />
+            <Input required maxLength={160} value={draft.title} onChange={(e) => update({ title: e.target.value })} />
           </Field>}
           <Field label="题干">
-            <Textarea
-              required
-              rows={practical ? 3 : 4}
-              value={draft.prompt}
-              onChange={(event) => update({ prompt: event.target.value })}
-            />
+            <Textarea required rows={practical ? 3 : 4} value={draft.prompt} onChange={(e) => update({ prompt: e.target.value })} />
           </Field>
           {!practical && <div className={layout.theoryMetadata}>
-            <Field label="题型">
-              <Choice
-                label="题型"
-                value={draft.type}
-                values={kinds}
-                onChange={(value) => setType(value as Question['type'])}
-              />
-            </Field>
+            <Field label="题型"><Choice label="题型" value={draft.type} values={kinds} onChange={(value) => setType(value as Question['type'])} /></Field>
             <Field label="默认分值"><Input required type="number" min=".01" max="10000" step=".01" value={draft.defaultPoints}
-              onChange={event => update({ defaultPoints: event.target.value })} /></Field>
+              onChange={e => update({ defaultPoints: e.target.value })} /></Field>
             {tags}
           </div>}
           {practical && <div className={layout.practicalMetadata}>
@@ -251,7 +183,15 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
                 void upload.run(() => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data), attachment => update({ attachments: [...draft.attachments, attachment] }));
               }} />
               {draft.attachments.map(file => <div key={file.id} className="flex min-w-0 items-center gap-1 text-sm"><span className="min-w-0 truncate" title={file.name}>{file.name}</span>
-                <Button type="button" size="sm" variant="ghost" aria-label={`移除附件 ${file.name}`} onClick={() => update({attachments:draft.attachments.filter(item => item.id !== file.id)})}>移除</Button></div>)}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`移除附件 ${file.name}`}
+                  onClick={() => update({ attachments: draft.attachments.filter((item) => item.id !== file.id) })}
+                >
+                  移除
+                </Button></div>)}
               {upload.busy && <span role="status">正在上传…</span>}<ErrorMessage message={upload.error} />
             </div>}
           </div>}
@@ -259,56 +199,26 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
             <legend className="mb-2 font-semibold">选项与正确答案</legend>
             {options.map((option, index) => (
               <div key={`${draft.type}:${option.id}`} className={layout.answerOption}>
-                <input
-                  type={draft.type === 'multiple_choice' ? 'checkbox' : 'radio'}
-                  name={`${formId}-correct-answer`}
-                  aria-label={judgment ? option.text : `正确答案 ${index + 1}`}
-                  checked={correctOptionIds.includes(option.id)}
-                  id={`${formId}-answer-${option.id}`}
-                  onChange={event => chooseAnswer(option.id, event.target.checked)}
-                />
+                <input type={draft.type === 'multiple_choice' ? 'checkbox' : 'radio'} name={`${formId}-correct-answer`}
+                  aria-label={judgment ? option.text : `正确答案 ${index + 1}`} checked={correctOptionIds.includes(option.id)}
+                  id={`${formId}-answer-${option.id}`} onChange={e => chooseAnswer(option.id, e.target.checked)} />
                 {!judgment && <label className={layout.optionLetter} htmlFor={`${formId}-answer-${option.id}`}>{String.fromCharCode(65 + index)}</label>}
-                {judgment ? <label htmlFor={`${formId}-answer-${option.id}`}>{option.text}</label> : <Input
-                  aria-label={`选项 ${index + 1}`}
-                  required
-                  value={option.text}
-                  onChange={(event) =>
-                    update({
-                      options: draft.options.map((item) =>
-                        item.id === option.id ? { ...item, text: event.target.value } : item,
-                      ),
-                    })
-                  }
-                />}
-                {!readonly && draft.type !== 'true_false' && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={draft.options.length <= 2}
-                    onClick={() =>
-                      update({
-                        options: draft.options.filter((item) => item.id !== option.id),
-                        choiceAnswers: draft.choiceAnswers.filter((id) => id !== option.id),
-                      })
-                    }
-                  >
-                    移除
-                  </Button>
+                {judgment ? <label htmlFor={`${formId}-answer-${option.id}`}>{option.text}</label> : (
+                  <Input aria-label={`选项 ${index + 1}`} required value={option.text}
+                    onChange={(e) => update({ options: draft.options.map((item) => item.id === option.id ? { ...item, text: e.target.value } : item) })} />
+                )}
+                {!readonly && !judgment && (
+                  <Button type="button" size="sm" variant="ghost" disabled={draft.options.length <= 2}
+                    onClick={() => update({
+                      options: draft.options.filter((item) => item.id !== option.id),
+                      choiceAnswers: draft.choiceAnswers.filter((id) => id !== option.id),
+                    })}>移除</Button>
                 )}
               </div>
             ))}
-            {!readonly && draft.type !== 'true_false' && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="justify-self-start"
-                disabled={draft.options.length >= 20}
-                onClick={() => update({ options: [...draft.options, { id: createClientUuid(), text: '' }] })}
-              >
-                添加选项
-              </Button>
+            {!readonly && !judgment && (
+              <Button type="button" size="sm" variant="outline" className="justify-self-start" disabled={draft.options.length >= 20}
+                onClick={() => update({ options: [...draft.options, { id: createClientUuid(), text: '' }] })}>添加选项</Button>
             )}
           </fieldset>}
 

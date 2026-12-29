@@ -20,7 +20,7 @@ import {
   type TemplateNode,
 } from '../../../lib/scenario-graph';
 import { AdminNotice } from '../shared/admin-notice';
-import { ContainerPropertyFields, RouterPropertyFields, SwitchPropertyFields } from './property-panel-node-sections';
+import { ContainerPropertyFields, PROTOCOL_OPTIONS, RouterPropertyFields, SwitchPropertyFields } from './property-panel-node-sections';
 import {
   getPortRangePlaceholder,
   NetworkRuleListEditor,
@@ -104,7 +104,7 @@ function EcsCustomPasswordField({ value, isOpenStack = false, onChange }: { valu
 function sgRuleFields(nicIndex: number): NetworkRuleFieldSpec<ScenarioGraphSecurityGroupRule>[] {
   return [
     { label: '方向', kind: 'select', ariaLabel: (r) => `安全方向 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.direction, setValue: (x, v) => ({ ...x, direction: v as ScenarioGraphSecurityGroupRule['direction'] }), options: [{ label: 'ingress', value: 'ingress' }, { label: 'egress', value: 'egress' }] },
-    { label: '协议', kind: 'select', ariaLabel: (r) => `安全协议 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.protocol, setValue: (x, v) => ({ ...x, protocol: v }), options: [{ label: 'tcp', value: 'tcp' }, { label: 'udp', value: 'udp' }, { label: 'icmp', value: 'icmp' }, { label: 'all', value: 'all' }] },
+    { label: '协议', kind: 'select', ariaLabel: (r) => `安全协议 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.protocol, setValue: (x, v) => ({ ...x, protocol: v }), options: PROTOCOL_OPTIONS },
     { label: '端口范围', kind: 'text', ariaLabel: (r) => `安全端口 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.portRange, setValue: (x, v) => ({ ...x, portRange: v }), placeholder: (x) => getPortRangePlaceholder(x.protocol) },
     { label: '安全策略', kind: 'select', ariaLabel: (r) => `安全策略 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.policy, setValue: (x, v) => ({ ...x, policy: v as ScenarioGraphSecurityGroupRule['policy'] }), options: [{ label: 'accept', value: 'accept' }, { label: 'drop', value: 'drop' }] },
     { label: '安全优先级', kind: 'number', ariaLabel: (r) => `安全优先级 ${nicIndex + 1}-${r + 1}`, getValue: (x) => x.priority, setValue: (x, v) => ({ ...x, priority: Number(v) || 1 }) },

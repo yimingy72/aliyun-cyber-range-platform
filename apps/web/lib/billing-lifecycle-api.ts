@@ -1,4 +1,4 @@
-import { apiRequest } from './api-client';
+import { apiRequest, type QueryParams } from './api-client';
 
 export type BillingRange = { startAt: string; endAt: string };
 export type BillingRequestContext = { apiBaseUrl: string; token: string; workspaceId: string | null; principalKey?: string };
@@ -115,59 +115,118 @@ const generations = new Map<string,number>();
 let cacheSequence = 0;
 export function billingSessionScope(token: string) {
   try {
-    const encoded=token.split('.')[1];if(!encoded)return token;
-    const claims=JSON.parse(atob(encoded.replaceAll('-','+').replaceAll('_','/'))) as Record<string,unknown>;
-    if(!claims.sub||!claims.sid)return token;
-    return JSON.stringify(Object.keys(claims).filter(key=>!['exp','iat','nbf','jti'].includes(key)).sort().map(key=>[key,claims[key]]));
-  } catch { return token; }
+    const encoded = token.split('.')[1];
+    if (!encoded) return token;
+    const claims = JSON.parse(atob(encoded.replaceAll('-', '+').replaceAll('_', '/'))) as Record<string, unknown>;
+    if (!claims.sub || !claims.sid) return token;
+    return JSON.stringify(
+      Object.keys(claims)
+        .filter((key) => !['exp', 'iat', 'nbf', 'jti'].includes(key))
+        .sort()
+        .map((key) => [key, claims[key]]),
+    );
+  } catch {
+    return token;
+  }
 }
-const cacheKey = (context: BillingRequestContext, data: unknown) => JSON.stringify([context.apiBaseUrl,billingSessionScope(context.token),context.workspaceId,context.principalKey,data]);
-const trim = (cache: Map<string,unknown>) => { if (cache.size > 64) { const key=cache.keys().next().value!;cache.delete(key);generations.delete(key); } };
-export function readCachedBillingEntries(context: BillingRequestContext, query: BillingEntriesQuery) { return entriesCache.get(cacheKey(context,query))?.value; }
-export function readCachedBillingDetail(context: BillingRequestContext, id: string, range: BillingRange) { return detailsCache.get(cacheKey(context,[id,range.startAt,range.endAt]))?.value; }
-export function clearBillingReadCache() { entriesCache.clear(); detailsCache.clear(); generations.clear(); }
 
-export async function fetchBillingEntries(context: BillingRequestContext, query: BillingEntriesQuery, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
-  const key = cacheKey(context, query), cached = entriesCache.get(key);
+const cacheKey = (context: BillingRequestContext, data: unknown) =>
+  JSON.stringify([context.apiBaseUrl, billingSessionScope(context.token), context.workspaceId, context.principalKey, data]);
+
+const trim = (cache: Map<string, unknown>) => {
+  if (cache.size > 64) {
+    const key = cache.keys().next().value!;
+    cache.delete(key);
+    generations.delete(key);
+  }
+};
+
+export function readCachedBillingEntries(context: BillingRequestContext, query: BillingEntriesQuery) {
+  return entriesCache.get(cacheKey(context, query))?.value;
+}
+
+export function readCachedBillingDetail(context: BillingRequestContext, id: string, range: BillingRange) {
+  return detailsCache.get(cacheKey(context, [id, range.startAt, range.endAt]))?.value;
+}
+
+export function clearBillingReadCache() {
+  entriesCache.clear();
+  detailsCache.clear();
+  generations.clear();
+}
+
+async function cachedBillingFetch<T>(
+  cache: Map<string, { at: number; value: T }>,
+  context: BillingRequestContext,
+  keyData: unknown,
+  path: string,
+  query: QueryParams,
+  signal?: AbortSignal,
+  options: { refresh?: boolean } = {},
+): Promise<T> {
+  const key = cacheKey(context, keyData);
+  const cached = cache.get(key);
   if (!options.refresh && cached && Date.now() - cached.at < 30_000) return cached.value;
   const generation = ++cacheSequence;
   generations.set(key, generation);
   try {
-    const value = await apiRequest<BillingEntriesResult>(context.apiBaseUrl, context.token, '/admin/billing/entries', {
-      query: {
-        startAt: query.startAt,
-        endAt: query.endAt,
-        view: query.view,
-        userId: query.view === 'user' ? query.userId : undefined,
-        page: query.page,
-        pageSize: query.pageSize,
-        groupBy: query.groupBy,
-        billStatus: query.billStatus,
-      },
+    const value = await apiRequest<T>(context.apiBaseUrl, context.token, path, {
+      query,
       workspaceId: context.workspaceId,
       headers: options.refresh ? { 'cache-control': 'no-cache' } : undefined,
       cache: 'no-store',
       signal,
     });
-    if (!signal?.aborted && generations.get(key) === generation) { entriesCache.set(key, { at: Date.now(), value }); trim(entriesCache); }
+    if (!signal?.aborted && generations.get(key) === generation) {
+      cache.set(key, { at: Date.now(), value });
+      trim(cache);
+    }
     return value;
-  } finally { if (generations.get(key) === generation) generations.delete(key); }
+  } finally {
+    if (generations.get(key) === generation) generations.delete(key);
+  }
 }
 
-export async function fetchBillingEntryDetail(context: BillingRequestContext, entryId: string, range: BillingRange, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
-  const key = cacheKey(context, [entryId, range.startAt, range.endAt]), cached = detailsCache.get(key);
-  if (!options.refresh && cached && Date.now() - cached.at < 30_000) return cached.value;
-  const generation = ++cacheSequence;
-  generations.set(key, generation);
-  try {
-    const value = await apiRequest<BillingEntryDetail>(context.apiBaseUrl, context.token, `/admin/billing/entries/${encodeURIComponent(entryId)}`, {
-      query: { startAt: range.startAt, endAt: range.endAt },
-      workspaceId: context.workspaceId,
-      headers: options.refresh ? { 'cache-control': 'no-cache' } : undefined,
-      cache: 'no-store',
-      signal,
-    });
-    if (!signal?.aborted && generations.get(key) === generation) { detailsCache.set(key, { at: Date.now(), value }); trim(detailsCache); }
-    return value;
-  } finally { if (generations.get(key) === generation) generations.delete(key); }
+export function fetchBillingEntries(
+  context: BillingRequestContext,
+  query: BillingEntriesQuery,
+  signal?: AbortSignal,
+  options: { refresh?: boolean } = {},
+) {
+  return cachedBillingFetch(
+    entriesCache,
+    context,
+    query,
+    '/admin/billing/entries',
+    {
+      startAt: query.startAt,
+      endAt: query.endAt,
+      view: query.view,
+      userId: query.view === 'user' ? query.userId : undefined,
+      page: query.page,
+      pageSize: query.pageSize,
+      groupBy: query.groupBy,
+      billStatus: query.billStatus,
+    },
+    signal,
+    options,
+  );
+}
+
+export function fetchBillingEntryDetail(
+  context: BillingRequestContext,
+  entryId: string,
+  range: BillingRange,
+  signal?: AbortSignal,
+  options: { refresh?: boolean } = {},
+) {
+  return cachedBillingFetch(
+    detailsCache,
+    context,
+    [entryId, range.startAt, range.endAt],
+    `/admin/billing/entries/${encodeURIComponent(entryId)}`,
+    { startAt: range.startAt, endAt: range.endAt },
+    signal,
+    options,
+  );
 }

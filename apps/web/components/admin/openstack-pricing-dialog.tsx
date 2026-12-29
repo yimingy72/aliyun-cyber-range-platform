@@ -5,6 +5,7 @@ import { Plus, RefreshCw } from 'lucide-react';
 import { createOpenStackPricingVersion, fetchOpenStackFlavors, fetchOpenStackPricing } from '@/lib/admin-api';
 import { formatAdminDateTime } from '@/lib/admin-screen';
 import { sortOpenStackFlavors } from '@/lib/openstack-flavors';
+import { getErrorMessage } from '@/lib/ui-utils';
 import type {
   CloudAccountContext,
   OpenStackDiscoveryPayload,
@@ -14,10 +15,10 @@ import type {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
-import { AdminSelectField } from './shared/admin-select-field';
+import { AdminTextField, LabeledSelectField } from './shared/form-fields';
+import { useLatestRef, useMountedRef } from './shared/use-async-helpers';
 
 type PricingDraft = {
   currency: string;
@@ -36,20 +37,30 @@ type PricingDraft = {
   flavorPrices: Record<string, string>;
 };
 
+const BASE_PRICE_FIELDS = [
+  { key: 'defaultVcpuHourlyPrice', id: 'pricing-default-vcpu', label: '默认每 vCPU 单价（元/小时）', required: true },
+  { key: 'defaultMemoryGbHourlyPrice', id: 'pricing-default-mem', label: '默认每 GB 内存单价（元/小时）', required: true },
+  { key: 'cinderGbHourlyPrice', id: 'pricing-cinder', label: 'Cinder 云盘单价（元/GB·小时）', required: true },
+  { key: 'floatingIpHourlyPrice', id: 'pricing-fip', label: 'Floating IP 单价（元/小时）', required: true },
+  { key: 'swiftGbMonthlyPrice', id: 'pricing-swift', label: 'Swift 对象存储单价（元/GB·月）', required: true },
+] as const;
+
+const QUOTA_PRICE_FIELDS = [
+  { key: 'containerCpuHourlyPrice', id: 'pricing-ctr-cpu', label: '容器每核 CPU 单价（元/小时）' },
+  { key: 'containerMemoryGbHourlyPrice', id: 'pricing-ctr-mem', label: '容器每 GB 内存单价（元/小时）' },
+] as const;
+
 function createDraftFromVersion(
   version: OpenStackPricingVersion | null,
   flavors: OpenStackDiscoveryPayload['flavors'],
 ): PricingDraft {
-  const sortedFlavors = sortOpenStackFlavors(Array.isArray(flavors) ? flavors : []);
   const flavorPrices: Record<string, string> = {};
-  for (const flavor of sortedFlavors) {
+  for (const flavor of sortOpenStackFlavors(Array.isArray(flavors) ? flavors : [])) {
     flavorPrices[flavor.name] = version?.flavorPricesJson?.[flavor.name] ?? '';
   }
   if (version?.flavorPricesJson) {
     for (const [key, value] of Object.entries(version.flavorPricesJson)) {
-      if (!(key in flavorPrices)) {
-        flavorPrices[key] = value;
-      }
+      if (!(key in flavorPrices)) flavorPrices[key] = value;
     }
   }
   return {
@@ -95,18 +106,9 @@ export function OpenStackPricingDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [showHistory, setShowHistory] = useState(false);
-  const tokenRef = useRef(token);
-  tokenRef.current = token;
+  const tokenRef = useLatestRef(token);
+  const mountedRef = useMountedRef();
   const loadSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      loadSeqRef.current += 1;
-    };
-  }, []);
 
   async function loadAll() {
     const seq = ++loadSeqRef.current;
@@ -126,8 +128,9 @@ export function OpenStackPricingDialog({
       setFlavors(sortedFlavors);
       setDraft(createDraftFromVersion(pricingRes.currentVersion, sortedFlavors));
     } catch (failure) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setError(failure instanceof Error ? failure.message : '加载 OpenStack 单价配置失败。');
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setError(getErrorMessage(failure, '加载 OpenStack 单价配置失败。'));
+      }
     } finally {
       if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
@@ -155,25 +158,24 @@ export function OpenStackPricingDialog({
           flavorPricesJson[name.trim()] = price.trim();
         }
       }
-      const effectiveAtTrimmed = draft.effectiveAt.trim();
-      const effectiveAtIso = effectiveAtTrimmed ? new Date(effectiveAtTrimmed).toISOString() : undefined;
+      const numOrZero = (value: string) => value.trim() || '0';
       await createOpenStackPricingVersion(
         apiBaseUrl,
         tokenRef.current,
         {
           currency: draft.currency.trim() || 'CNY',
-          effectiveAt: effectiveAtIso,
+          effectiveAt: draft.effectiveAt.trim() ? new Date(draft.effectiveAt.trim()).toISOString() : undefined,
           note: draft.note.trim() || undefined,
           flavorPricesJson,
-          defaultVcpuHourlyPrice: draft.defaultVcpuHourlyPrice.trim() || '0',
-          defaultMemoryGbHourlyPrice: draft.defaultMemoryGbHourlyPrice.trim() || '0',
-          cinderGbHourlyPrice: draft.cinderGbHourlyPrice.trim() || '0',
-          floatingIpHourlyPrice: draft.floatingIpHourlyPrice.trim() || '0',
-          swiftGbMonthlyPrice: draft.swiftGbMonthlyPrice.trim() || '0',
+          defaultVcpuHourlyPrice: numOrZero(draft.defaultVcpuHourlyPrice),
+          defaultMemoryGbHourlyPrice: numOrZero(draft.defaultMemoryGbHourlyPrice),
+          cinderGbHourlyPrice: numOrZero(draft.cinderGbHourlyPrice),
+          floatingIpHourlyPrice: numOrZero(draft.floatingIpHourlyPrice),
+          swiftGbMonthlyPrice: numOrZero(draft.swiftGbMonthlyPrice),
           containerPricingMode: draft.containerPricingMode,
-          containerCpuHourlyPrice: draft.containerCpuHourlyPrice.trim() || '0',
-          containerMemoryGbHourlyPrice: draft.containerMemoryGbHourlyPrice.trim() || '0',
-          containerHostHourlyPrice: draft.containerHostHourlyPrice.trim() || '0',
+          containerCpuHourlyPrice: numOrZero(draft.containerCpuHourlyPrice),
+          containerMemoryGbHourlyPrice: numOrZero(draft.containerMemoryGbHourlyPrice),
+          containerHostHourlyPrice: numOrZero(draft.containerHostHourlyPrice),
           chargeComputeWhenStopped: draft.chargeComputeWhenStopped,
         },
         workspaceId,
@@ -181,7 +183,7 @@ export function OpenStackPricingDialog({
       onSaved();
       onOpenChange(false);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '保存单价版本失败。');
+      setError(getErrorMessage(failure, '保存单价版本失败。'));
     } finally {
       setSaving(false);
     }
@@ -190,7 +192,7 @@ export function OpenStackPricingDialog({
   function addCustomFlavor() {
     const key = customFlavorName.trim();
     if (!key) return;
-    setDraft(prev => ({
+    setDraft((prev) => ({
       ...prev,
       flavorPrices: { ...prev.flavorPrices, [key]: prev.flavorPrices[key] ?? '' },
     }));
@@ -199,11 +201,11 @@ export function OpenStackPricingDialog({
 
   const flavorOrderMap = new Map(sortOpenStackFlavors(flavors).map((flavor, index) => [flavor.name, index]));
   const flavorNames = Object.keys(draft.flavorPrices).sort((left, right) => {
-    const leftIdx = flavorOrderMap.get(left);
-    const rightIdx = flavorOrderMap.get(right);
-    if (leftIdx !== undefined && rightIdx !== undefined) return leftIdx - rightIdx;
-    if (leftIdx !== undefined) return -1;
-    if (rightIdx !== undefined) return 1;
+    const leftIndex = flavorOrderMap.get(left);
+    const rightIndex = flavorOrderMap.get(right);
+    if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex;
+    if (leftIndex !== undefined) return -1;
+    if (rightIndex !== undefined) return 1;
     return left.localeCompare(right);
   });
 
@@ -215,7 +217,7 @@ export function OpenStackPricingDialog({
       title="OpenStack 内部估算单价配置"
       description="仅对生效时间后的费用生效。"
       pending={saving}
-      onOpenChange={next => {
+      onOpenChange={(next) => {
         if (!next && !saving) onOpenChange(false);
       }}
       footer={
@@ -243,11 +245,24 @@ export function OpenStackPricingDialog({
           </div>
           <div className="flex items-center gap-1.5">
             {data && data.versions.length > 0 ? (
-              <Button type="button" size="sm" variant="ghost" className="px-1.5" onClick={() => setShowHistory(prev => !prev)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="px-1.5"
+                onClick={() => setShowHistory((prev) => !prev)}
+              >
                 {showHistory ? '隐藏历史版本' : `历史版本（${data.versions.length}）`}
               </Button>
             ) : null}
-            <Button type="button" size="icon-sm" variant="ghost" aria-label="刷新单价与规格" disabled={loading} onClick={() => void loadAll()}>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label="刷新单价与规格"
+              disabled={loading}
+              onClick={() => void loadAll()}
+            >
               <RefreshCw aria-hidden="true" className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
             </Button>
           </div>
@@ -255,14 +270,18 @@ export function OpenStackPricingDialog({
 
         {showHistory && data?.versions.length ? (
           <ul className="grid max-h-36 gap-1.5 overflow-y-auto rounded-[var(--radius)] border border-border/70 p-2 text-xs">
-            {data.versions.map(ver => (
-              <li key={ver.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-1 last:border-b-0 last:pb-0">
+            {data.versions.map((ver) => (
+              <li
+                key={ver.id}
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-1 last:border-b-0 last:pb-0"
+              >
                 <div>
                   <strong>v{ver.version}</strong> · 生效时间 {formatAdminDateTime(ver.effectiveAt)}
                   {ver.note ? <span className="ml-2 text-muted-foreground">{ver.note}</span> : null}
                 </div>
                 <span className="font-mono text-muted-foreground">
-                  vCPU ¥{ver.defaultVcpuHourlyPrice}/h · 内存 ¥{ver.defaultMemoryGbHourlyPrice}/GB·h · {ver.containerPricingMode === 'host_share' ? '容器按宿主机分摊' : '容器按配额'}
+                  vCPU ¥{ver.defaultVcpuHourlyPrice}/h · 内存 ¥{ver.defaultMemoryGbHourlyPrice}/GB·h ·{' '}
+                  {ver.containerPricingMode === 'host_share' ? '容器按宿主机分摊' : '容器按配额'}
                 </span>
               </li>
             ))}
@@ -272,123 +291,65 @@ export function OpenStackPricingDialog({
         {loading ? (
           <p className="text-sm text-muted-foreground">正在加载单价配置…</p>
         ) : (
-          <form id="openstack-pricing-form" className="grid gap-3" onSubmit={e => void handleSubmit(e)}>
+          <form id="openstack-pricing-form" className="grid gap-3" onSubmit={(e) => void handleSubmit(e)}>
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-default-vcpu" className="text-xs">默认每 vCPU 单价（元/小时）</Label>
-                <Input
-                  id="pricing-default-vcpu"
+              {BASE_PRICE_FIELDS.map(({ key, id, label, required }) => (
+                <AdminTextField
+                  key={key}
+                  compact
+                  id={id}
+                  label={label}
                   type="number"
                   step="0.0001"
                   min="0"
-                  required
-                  value={draft.defaultVcpuHourlyPrice}
-                  onChange={e => setDraft(prev => ({ ...prev, defaultVcpuHourlyPrice: e.target.value }))}
+                  required={required}
+                  value={draft[key]}
+                  onChange={(val) => setDraft((prev) => ({ ...prev, [key]: val }))}
                 />
-              </div>
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-default-mem" className="text-xs">默认每 GB 内存单价（元/小时）</Label>
-                <Input
-                  id="pricing-default-mem"
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  required
-                  value={draft.defaultMemoryGbHourlyPrice}
-                  onChange={e => setDraft(prev => ({ ...prev, defaultMemoryGbHourlyPrice: e.target.value }))}
-                />
-              </div>
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-cinder" className="text-xs">Cinder 云盘单价（元/GB·小时）</Label>
-                <Input
-                  id="pricing-cinder"
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  required
-                  value={draft.cinderGbHourlyPrice}
-                  onChange={e => setDraft(prev => ({ ...prev, cinderGbHourlyPrice: e.target.value }))}
-                />
-              </div>
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-fip" className="text-xs">Floating IP 单价（元/小时）</Label>
-                <Input
-                  id="pricing-fip"
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  required
-                  value={draft.floatingIpHourlyPrice}
-                  onChange={e => setDraft(prev => ({ ...prev, floatingIpHourlyPrice: e.target.value }))}
-                />
-              </div>
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-swift" className="text-xs">Swift 对象存储单价（元/GB·月）</Label>
-                <Input
-                  id="pricing-swift"
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  required
-                  value={draft.swiftGbMonthlyPrice}
-                  onChange={e => setDraft(prev => ({ ...prev, swiftGbMonthlyPrice: e.target.value }))}
-                />
-              </div>
-              <div className="grid min-w-0 gap-1">
-                <Label htmlFor="pricing-container-mode" className="text-xs">容器计价模式</Label>
-                <AdminSelectField
-                  id="pricing-container-mode"
-                  ariaLabel="容器计价模式"
-                  value={draft.containerPricingMode}
-                  options={[
-                    { label: '按容器宿主机分摊', value: 'host_share' },
-                    { label: '按容器配额计费', value: 'quota' },
-                  ]}
-                  onValueChange={value =>
-                    setDraft(prev => ({
-                      ...prev,
-                      containerPricingMode: value === 'quota' ? 'quota' : 'host_share',
-                    }))
-                  }
-                />
-              </div>
+              ))}
+              <LabeledSelectField
+                compact
+                id="pricing-container-mode"
+                label="容器计价模式"
+                ariaLabel="容器计价模式"
+                value={draft.containerPricingMode}
+                options={[
+                  { label: '按容器宿主机分摊', value: 'host_share' },
+                  { label: '按容器配额计费', value: 'quota' },
+                ]}
+                onValueChange={(value) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    containerPricingMode: value === 'quota' ? 'quota' : 'host_share',
+                  }))
+                }
+              />
               {draft.containerPricingMode === 'host_share' ? (
-                <div className="grid gap-1 sm:col-span-2">
-                  <Label htmlFor="pricing-ctr-host" className="text-xs">容器宿主机单价（元/小时）</Label>
-                  <Input
-                    id="pricing-ctr-host"
+                <AdminTextField
+                  compact
+                  id="pricing-ctr-host"
+                  label="容器宿主机单价（元/小时）"
+                  className="sm:col-span-2"
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  value={draft.containerHostHourlyPrice}
+                  onChange={(val) => setDraft((prev) => ({ ...prev, containerHostHourlyPrice: val }))}
+                />
+              ) : (
+                QUOTA_PRICE_FIELDS.map(({ key, id, label }) => (
+                  <AdminTextField
+                    key={key}
+                    compact
+                    id={id}
+                    label={label}
                     type="number"
                     step="0.0001"
                     min="0"
-                    value={draft.containerHostHourlyPrice}
-                    onChange={e => setDraft(prev => ({ ...prev, containerHostHourlyPrice: e.target.value }))}
+                    value={draft[key]}
+                    onChange={(val) => setDraft((prev) => ({ ...prev, [key]: val }))}
                   />
-                </div>
-              ) : (
-                <>
-                  <div className="grid gap-1">
-                    <Label htmlFor="pricing-ctr-cpu" className="text-xs">容器每核 CPU 单价（元/小时）</Label>
-                    <Input
-                      id="pricing-ctr-cpu"
-                      type="number"
-                      step="0.0001"
-                      min="0"
-                      value={draft.containerCpuHourlyPrice}
-                      onChange={e => setDraft(prev => ({ ...prev, containerCpuHourlyPrice: e.target.value }))}
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <Label htmlFor="pricing-ctr-mem" className="text-xs">容器每 GB 内存单价（元/小时）</Label>
-                    <Input
-                      id="pricing-ctr-mem"
-                      type="number"
-                      step="0.0001"
-                      min="0"
-                      value={draft.containerMemoryGbHourlyPrice}
-                      onChange={e => setDraft(prev => ({ ...prev, containerMemoryGbHourlyPrice: e.target.value }))}
-                    />
-                  </div>
-                </>
+                ))
               )}
             </div>
 
@@ -401,7 +362,7 @@ export function OpenStackPricingDialog({
                     className="h-8 w-40 text-xs"
                     placeholder="自定义 Flavor 名称"
                     value={customFlavorName}
-                    onChange={e => setCustomFlavorName(e.target.value)}
+                    onChange={(e) => setCustomFlavorName(e.target.value)}
                   />
                   <Button type="button" size="sm" variant="outline" onClick={addCustomFlavor}>
                     <Plus aria-hidden="true" className="size-3.5" />
@@ -411,28 +372,30 @@ export function OpenStackPricingDialog({
               </div>
               {flavorNames.length > 0 ? (
                 <div className="grid max-h-40 gap-2 overflow-y-auto sm:grid-cols-2">
-                  {flavorNames.map(name => {
-                    const meta = flavors.find(f => f.name === name);
+                  {flavorNames.map((name) => {
+                    const meta = flavors.find((flavor) => flavor.name === name);
+                    const suffix =
+                      meta && Number.isFinite(meta.ram)
+                        ? ` (${meta.vcpus}C/${Math.max(1, Math.round(meta.ram / 1024))}G)`
+                        : '';
                     return (
-                      <div key={name} className="grid gap-1">
-                        <Label htmlFor={`flavor-price-${name}`} className="font-mono text-xs">
-                          {name}{meta && Number.isFinite(meta.ram) ? ` (${meta.vcpus}C/${Math.max(1, Math.round(meta.ram / 1024))}G)` : ''}
-                        </Label>
-                        <Input
-                          id={`flavor-price-${name}`}
-                          type="number"
-                          step="0.0001"
-                          min="0"
-                          placeholder="留空按默认换算"
-                          value={draft.flavorPrices[name] ?? ''}
-                          onChange={e =>
-                            setDraft(prev => ({
-                              ...prev,
-                              flavorPrices: { ...prev.flavorPrices, [name]: e.target.value },
-                            }))
-                          }
-                        />
-                      </div>
+                      <AdminTextField
+                        key={name}
+                        compact
+                        id={`flavor-price-${name}`}
+                        label={`${name}${suffix}`}
+                        type="number"
+                        step="0.0001"
+                        min="0"
+                        placeholder="留空按默认换算"
+                        value={draft.flavorPrices[name] ?? ''}
+                        onChange={(val) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            flavorPrices: { ...prev.flavorPrices, [name]: val },
+                          }))
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -442,31 +405,29 @@ export function OpenStackPricingDialog({
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-effective-at" className="text-xs">生效时间（留空立即生效）</Label>
-                <Input
-                  id="pricing-effective-at"
-                  type="datetime-local"
-                  value={draft.effectiveAt}
-                  onChange={e => setDraft(prev => ({ ...prev, effectiveAt: e.target.value }))}
-                />
-              </div>
-              <div className="grid gap-1">
-                <Label htmlFor="pricing-note" className="text-xs">调价说明（可选）</Label>
-                <Input
-                  id="pricing-note"
-                  placeholder="例如：2026 秋季学期内部核算单价"
-                  value={draft.note}
-                  onChange={e => setDraft(prev => ({ ...prev, note: e.target.value }))}
-                />
-              </div>
+              <AdminTextField
+                compact
+                id="pricing-effective-at"
+                label="生效时间（留空立即生效）"
+                type="datetime-local"
+                value={draft.effectiveAt}
+                onChange={(effectiveAt) => setDraft((prev) => ({ ...prev, effectiveAt }))}
+              />
+              <AdminTextField
+                compact
+                id="pricing-note"
+                label="调价说明（可选）"
+                placeholder="例如：2026 秋季学期内部核算单价"
+                value={draft.note}
+                onChange={(note) => setDraft((prev) => ({ ...prev, note }))}
+              />
             </div>
 
             <label className="flex items-center gap-2 text-xs">
               <input
                 type="checkbox"
                 checked={draft.chargeComputeWhenStopped}
-                onChange={e => setDraft(prev => ({ ...prev, chargeComputeWhenStopped: e.target.checked }))}
+                onChange={(e) => setDraft((prev) => ({ ...prev, chargeComputeWhenStopped: e.target.checked }))}
               />
               <span>停机（os-stop）期间继续计费（搁置不计费）</span>
             </label>

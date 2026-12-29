@@ -11,14 +11,14 @@ import { TableRow } from '@/components/ui/table';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { teachingClassHref } from '@/lib/platform-management-navigation';
 import { bindClassTeacher, fetchTeachingTeacherAccounts, hasTeachingPermission, unbindClassTeacher, type TeachingClass, type TeachingTeacherAccount } from '@/lib/teaching-api';
+import { replaceUrlQuery } from '@/lib/ui-utils';
 import { ADMIN_PAGE_SIZE_OPTIONS, AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
-import { AccountPasswordRecord } from './account-password-record';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn } from './shared/admin-data-table';
-import { AdminDialog } from './shared/admin-dialog';
 import { AdminListSearch } from './shared/admin-list-toolbar';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
+import { PasswordViewDialog } from './shared/password-view-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
 import { TeachingInlineClassPopover } from './teaching-inline-class-popover';
 import { useTeachingClassCatalog } from './use-teaching-class-catalog';
@@ -67,7 +67,7 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
     }
     if (nextPage > 1) next.set('page', String(nextPage));
     else next.delete('page');
-    window.history.replaceState(null, '', `/admin/teaching/teachers${next.size ? `?${next}` : ''}`);
+    replaceUrlQuery('/admin/teaching/teachers', next);
   }, [params]);
   const [action, setAction] = useState<TeacherAccountAction | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<{ teacher: TeachingTeacherAccount; returnFocusId: string } | null>(null);
@@ -160,52 +160,39 @@ function TeacherAccounts({ context }: { context: ReturnType<typeof useTeachingWo
         </>}
       </>}</AdminDataTable>
     </AdminPaginatedList>
-    {passwordTarget && session.token && workspaceId && allowed ? <AdminDialog
-      open
-      size="standard"
-      title="查看密码"
-      returnFocusId={passwordTarget.returnFocusId}
-      onOpenChange={open => { if (!open) setPasswordTarget(null); }}
-      footer={<Button type="button" variant="outline" onClick={() => setPasswordTarget(null)}>关闭</Button>}
-    >
-      <AccountPasswordRecord
-        automatic
-        hideHeaderClose
-        kind="teacher-account"
-        id={passwordTarget.teacher.id}
-        token={session.token}
-        workspaceId={workspaceId}
-        onResetPassword={writable && passwordTarget.teacher.actions.reset ? () => {
-          const target = passwordTarget.teacher;
-          setPasswordTarget(null);
-          setAction({ kind: 'password', teacher: target });
-        } : undefined}
+    {passwordTarget && session.token && workspaceId && allowed ? (
+      <PasswordViewDialog
+        open
+        returnFocusId={passwordTarget.returnFocusId}
+        recordProps={{
+          kind: 'teacher-account',
+          id: passwordTarget.teacher.id,
+          token: session.token,
+          workspaceId,
+          onResetPassword: writable && passwordTarget.teacher.actions.reset ? () => {
+            const target = passwordTarget.teacher;
+            setPasswordTarget(null);
+            setAction({ kind: 'password', teacher: target });
+          } : undefined,
+        }}
         onClose={() => setPasswordTarget(null)}
       />
-    </AdminDialog> : null}
-    {action && session.token && workspaceId && allowed ? <TeacherAccountDialog
-      key={action.kind === 'create' ? 'create' : action.kind === 'receipt' ? `receipt:${action.operationId}` : `${action.kind}:${action.teacher.id}`}
-      action={action}
-      token={session.token}
-      workspaceId={workspaceId}
-      writable={writable}
-      onClose={() => setAction(null)}
-      onUpdate={() => void reload()}
-      onNotice={setNotice}
-    /> : null}
+    ) : null}
+    {action && session.token && workspaceId && allowed ? (
+      <TeacherAccountDialog
+        key={action.kind === 'create' ? 'create' : action.kind === 'receipt' ? `receipt:${action.operationId}` : `${action.kind}:${action.teacher.id}`}
+        action={action} token={session.token} workspaceId={workspaceId} writable={writable}
+        onClose={() => setAction(null)} onUpdate={() => void reload()} onNotice={setNotice}
+      />
+    ) : null}
   </section></div>;
 }
 
 function TeacherRow({ name, username, classes, availableClasses, canManageClasses, canRemoveClass, canAddClass, onAddClass, onRemoveClass, classHref, status, actions, columns: tableColumns }: {
-  name?: string; username?: string; classes?: TeachingTeacherAccount['classes'];
-  availableClasses?: TeachingClass[];
-  canManageClasses?: boolean;
-  canRemoveClass?: (id: string) => boolean;
-  canAddClass?: (id: string) => boolean;
-  onAddClass?: (id: string) => Promise<void>;
-  onRemoveClass?: (id: string) => Promise<void>;
-  classHref?: (id: string) => string | undefined; status: string;
-  actions: React.ReactNode; columns: readonly AdminDataColumn[];
+  name?: string; username?: string; classes?: TeachingTeacherAccount['classes']; availableClasses?: TeachingClass[];
+  canManageClasses?: boolean; canRemoveClass?: (id: string) => boolean; canAddClass?: (id: string) => boolean;
+  onAddClass?: (id: string) => Promise<void>; onRemoveClass?: (id: string) => Promise<void>;
+  classHref?: (id: string) => string | undefined; status: string; actions: React.ReactNode; columns: readonly AdminDataColumn[];
 }) {
   const tone = status === '已启用' ? 'success' : status === '已禁用' ? 'neutral' : 'warning';
   const badge = <span className={`admin-pill admin-pill-${tone}`}>{status}</span>;
@@ -213,27 +200,16 @@ function TeacherRow({ name, username, classes, availableClasses, canManageClasse
     {column.id === 'name' && <>
       <AdminDataTableText>{name || '—'}</AdminDataTableText>
       <div className="mt-0.5 grid min-w-0 max-w-full justify-items-start gap-1 @min-[45rem]:hidden">
-        {username && username !== name && (
-          <span className="block max-w-full truncate font-mono text-xs text-muted-foreground" title={username}>
-            {username}
-          </span>
-        )}
+        {username && username !== name && <span className="block max-w-full truncate font-mono text-xs text-muted-foreground" title={username}>{username}</span>}
         {badge}
       </div>
     </>}
     {column.id === 'username' && <AdminDataTableText className="font-mono">{username || '—'}</AdminDataTableText>}
     {column.id === 'classes' && (classes !== undefined ? <TeachingInlineClassPopover
-      entityName={name || username || '教师'}
-      kind="teacher"
-      classes={classes}
-      availableClasses={availableClasses ?? []}
-      canManage={Boolean(canManageClasses && onAddClass && onRemoveClass)}
-      canRemoveClass={canRemoveClass}
-      canAddClass={canAddClass}
-      classHref={classHref}
-      emptyLabel="—"
-      onAdd={id => onAddClass ? onAddClass(id) : Promise.resolve()}
-      onRemove={id => onRemoveClass ? onRemoveClass(id) : Promise.resolve()}
+      entityName={name || username || '教师'} kind="teacher" classes={classes} availableClasses={availableClasses ?? []}
+      canManage={Boolean(canManageClasses && onAddClass && onRemoveClass)} canRemoveClass={canRemoveClass} canAddClass={canAddClass}
+      classHref={classHref} emptyLabel="—"
+      onAdd={id => onAddClass ? onAddClass(id) : Promise.resolve()} onRemove={id => onRemoveClass ? onRemoveClass(id) : Promise.resolve()}
     /> : '—')}
     {column.id === 'status' && badge}
     {column.id === 'actions' && actions}

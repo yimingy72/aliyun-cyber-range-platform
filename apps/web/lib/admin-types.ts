@@ -55,6 +55,7 @@ export type {
   PlatformImageView,
   PlatformPortMappingResourceType,
   RangeInstanceChangePreview,
+  RangeNodeDnsVerification,
   RangeNodeResetPreview,
   RangeTemplateView,
   RegisterOpenStackContainerImageInput,

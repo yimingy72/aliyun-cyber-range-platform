@@ -8,11 +8,13 @@ import type {
   OpenStackContainerRegistryType, OpenStackDiscoveryPayload, OpenStackEndpointOverrideKey, OpenStackProviderConfig,
   OpenStackRegistryTestResult, OpenStackTargetAccessMode, SaveCloudAccountInput,
 } from '@/lib/admin-types';
+import { getErrorMessage, toSafeHttpUrl } from '@/lib/ui-utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { AdminNotice } from '../shared/admin-notice';
 import { AdminSelectField } from '../shared/admin-select-field';
+import { AdminTextField, LabeledSelectField } from '../shared/form-fields';
 
 export type OpenStackFormState = {
   displayName: string;
@@ -74,6 +76,23 @@ const ENDPOINT_OVERRIDE_FIELDS: ReadonlyArray<{ key: OpenStackEndpointOverrideKe
   { key: 'objectStore', label: 'Object Store (Swift)', placeholder: 'https://swift.internal:8080/v1' },
 ];
 
+const ADVANCED_TEXT_FIELDS = [
+  { key: 'novncPublicBaseUrl', id: 'openstack-novnc-base', label: 'noVNC 公网基地址（可选）', placeholder: 'https://novnc.example.com:6080' },
+  { key: 'novncUpstreamUrl', id: 'openstack-novnc-upstream', label: 'noVNC 代理上游地址（可选）', placeholder: 'https://10.211.55.50:6080' },
+  { key: 'swiftPublicBaseUrl', id: 'openstack-swift-public-base', label: 'Swift 公网基地址覆盖（可选）', placeholder: 'https://swift.example.com:8080' },
+  { key: 'dnsNameservers', id: 'openstack-dns-servers', label: '默认 DNS 服务器（逗号分隔）', placeholder: '223.5.5.5, 114.114.114.114' },
+] as const;
+
+const POOL_TEXT_FIELDS = [
+  { key: 'managementNetworkId', id: 'openstack-pool-mgmt-net', label: '管理网 ID', placeholder: '留空自动探测 cr-chost-mgmt-net' },
+  { key: 'managementSubnetId', id: 'openstack-pool-mgmt-subnet', label: '管理子网 ID', placeholder: '留空自动探测 cr-chost-mgmt-subnet' },
+  { key: 'managementSecurityGroupId', id: 'openstack-pool-mgmt-sg', label: '管理安全组 ID', placeholder: '留空自动探测 cr-chost-mgmt-sg' },
+  { key: 'goldenImageId', id: 'openstack-pool-golden-image', label: '容器宿主机金镜像 ID', placeholder: '留空自动探测 container-host 镜像' },
+  { key: 'registryPullHost', id: 'openstack-pool-registry-host', label: 'Registry 拉取地址', placeholder: 'platform.example.com:8443', hideWhenRegistryUrl: true },
+  { key: 'bootstrapEndpointUrl', id: 'openstack-pool-bootstrap-url', label: '平台引导回调地址', placeholder: 'https://platform.example.com/api/internal/openstack/container-hosts/bootstrap-tls' },
+  { key: 'platformSourceCidrs', id: 'openstack-pool-source-cidrs', label: '平台出口源 IP 白名单（逗号分隔 CIDR）', placeholder: '203.0.113.10/32', className: 'sm:col-span-2' },
+] as const;
+
 const OPENSTACK_UUID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i;
 const isOpenStackUuid = (value: string) => OPENSTACK_UUID_RE.test(value.trim());
 const splitList = (raw: string) => raw.split(/[\n,，\s]+/).map((item) => item.trim()).filter(Boolean);
@@ -85,18 +104,6 @@ function pickTrimmed<T extends Record<string, unknown>, K extends keyof T>(obj: 
     if (typeof val === 'string' && val.trim()) out[key] = val.trim();
   }
   return out;
-}
-
-function toSafeHttpUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
 }
 
 export function createEmptyOpenStackForm(context?: CloudAccountContext | null, displayName = ''): OpenStackFormState {
@@ -212,28 +219,36 @@ export function buildOpenStackSaveInput(state: OpenStackFormState, cloudWorkspac
   };
 }
 
-function TextField({
-  id, name, label, value, onChange, disabled, placeholder, required, type, autoComplete, compact, className, inputRef,
+function DiscoverableField({
+  id, name, label, disabled, placeholder, emptyOptionLabel, options, value, inputValue, onSelect, onInput,
 }: {
-  id: string; name?: string; label: string; value: string; onChange: (val: string) => void; disabled?: boolean;
-  placeholder?: string; required?: boolean; type?: string; autoComplete?: string; compact?: boolean; className?: string;
-  inputRef?: RefObject<HTMLInputElement | null>;
+  id: string; name: string; label: string; disabled: boolean; placeholder: string; emptyOptionLabel: string;
+  options: Array<{ label: string; value: string }>; value: string; inputValue?: string;
+  onSelect: (value: string) => void; onInput: (value: string) => void;
 }) {
   return (
-    <div className={`grid min-w-0 ${compact ? 'gap-1' : 'gap-1.5'} ${className ?? ''}`}>
+    <div className="grid min-w-0 gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      {options.length > 0 ? (
+        <AdminSelectField id={id} ariaLabel={label} disabled={disabled} emptyOptionLabel={emptyOptionLabel}
+          value={value} options={options} onValueChange={onSelect} />
+      ) : (
+        <Input id={id} name={name} disabled={disabled} placeholder={placeholder}
+          value={inputValue ?? value} onChange={(e) => onInput(e.target.value)} />
+      )}
+    </div>
+  );
+}
+
+function PemTextarea({ id, label, value, disabled, compact, className, onChange }: {
+  id: string; label: string; value: string; disabled: boolean; compact?: boolean; className?: string; onChange: (value: string) => void;
+}) {
+  return (
+    <div className={`grid ${compact ? 'gap-1' : 'gap-1.5'} ${className ?? ''}`}>
       <Label htmlFor={id} className={compact ? 'text-xs' : undefined}>{label}</Label>
-      <Input
-        ref={inputRef}
-        id={id}
-        name={name}
-        type={type}
-        autoComplete={autoComplete}
-        required={required}
-        disabled={disabled}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <textarea id={id} rows={2} disabled={disabled} placeholder="-----BEGIN CERTIFICATE-----"
+        className="w-full rounded-[var(--radius)] border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+        value={value} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
 }
@@ -280,7 +295,7 @@ export function OpenStackAccountFormFields({
         containerRegistry: payload, ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
       }));
     } catch (failure) {
-      setRegistryTestError(failure instanceof Error ? failure.message : '容器镜像仓库连通性测试失败。');
+      setRegistryTestError(getErrorMessage(failure, '容器镜像仓库连通性测试失败。'));
     } finally {
       setTestingRegistry(false);
     }
@@ -324,7 +339,7 @@ export function OpenStackAccountFormFields({
       onChange(nextState);
     } catch (failure) {
       setTestResult(null);
-      setTestError(failure instanceof Error ? failure.message : 'OpenStack 连通性测试失败。');
+      setTestError(getErrorMessage(failure, 'OpenStack 连通性测试失败。'));
     } finally {
       setTesting(false);
     }
@@ -345,32 +360,44 @@ export function OpenStackAccountFormFields({
     }
   };
 
+  const identityFields = [
+    { key: 'accessKeyId', id: 'openstack-access-id', label: isAppCred ? '应用凭据 ID' : '用户名', autoComplete: 'off', required: true },
+    { key: 'accessKeySecret', id: 'openstack-access-secret', label: isAppCred ? '应用凭据密钥' : '密码', type: 'password', autoComplete: 'new-password', required: true },
+    { key: 'projectId', id: 'openstack-project-id', label: 'Project ID', placeholder: isAppCred ? '留空自动从凭据解析' : 'Project ID（与名称二选一）' },
+    { key: 'projectName', id: 'openstack-project-name', label: 'Project Name', placeholder: '例如：cyber-range' },
+    { key: 'userDomainName', id: 'openstack-user-domain', label: 'User Domain', placeholder: 'Default' },
+    { key: 'projectDomainName', id: 'openstack-project-domain', label: 'Project Domain', placeholder: 'Default' },
+  ] as const;
+
+  const registryFields = [
+    { key: 'url', id: 'openstack-registry-url', label: '仓库地址', placeholder: 'https://harbor.example.internal' },
+    { key: 'pullHost', id: 'openstack-registry-pull-host', label: '宿主机拉取地址', placeholder: '可选，默认同仓库地址' },
+    { key: 'project', id: 'openstack-registry-project', label: '默认项目名', placeholder: '如 cyber-range' },
+    { key: 'username', id: 'openstack-registry-username', label: '用户名', autoComplete: 'off', placeholder: '如 robot$cyber-range 或 admin' },
+    {
+      key: 'password',
+      id: 'openstack-registry-password',
+      label: '密码',
+      type: 'password',
+      autoComplete: 'new-password',
+      placeholder: state.containerRegistry.hasPassword ? '已配置，留空保持不变' : '仓库访问密码 / Robot Token',
+    },
+  ] as const;
+
   return (
     <div className="grid gap-3">
       <div className="grid gap-3 sm:grid-cols-2">
-        <TextField id="openstack-auth-url" name="authUrl" label="Keystone v3 认证地址（Auth URL）" inputRef={firstInputRef}
+        <AdminTextField id="openstack-auth-url" name="authUrl" label="Keystone v3 认证地址（Auth URL）" inputRef={firstInputRef}
           required disabled={busy} placeholder="https://keystone.example.com:5000/v3" className="sm:col-span-2"
           value={state.authUrl} onChange={(authUrl) => patch({ authUrl })} />
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="openstack-auth-type">认证方式</Label>
-          <AdminSelectField id="openstack-auth-type" ariaLabel="认证方式" disabled={busy} value={state.authType}
-            options={[{ label: '应用凭据', value: 'application_credential' }, { label: '用户名密码', value: 'password' }]}
-            onValueChange={(v) => patch({ authType: v === 'password' ? 'password' : 'application_credential', accessKeyId: '', accessKeySecret: '' })} />
-        </div>
-        <TextField id="openstack-display-name" name="displayName" label="账号显示名称（可选）" disabled={busy}
+        <LabeledSelectField id="openstack-auth-type" label="认证方式" ariaLabel="认证方式" disabled={busy} value={state.authType}
+          options={[{ label: '应用凭据', value: 'application_credential' }, { label: '用户名密码', value: 'password' }]}
+          onValueChange={(v) => patch({ authType: v === 'password' ? 'password' : 'application_credential', accessKeyId: '', accessKeySecret: '' })} />
+        <AdminTextField id="openstack-display-name" name="displayName" label="账号显示名称（可选）" disabled={busy}
           placeholder="例如：实验室 OpenStack 集群" value={state.displayName} onChange={(displayName) => patch({ displayName })} />
-        <TextField id="openstack-access-id" name="accessKeyId" label={isAppCred ? '应用凭据 ID' : '用户名'} autoComplete="off"
-          required disabled={busy} value={state.accessKeyId} onChange={(accessKeyId) => patch({ accessKeyId })} />
-        <TextField id="openstack-access-secret" name="accessKeySecret" label={isAppCred ? '应用凭据密钥' : '密码'} type="password"
-          autoComplete="new-password" required disabled={busy} value={state.accessKeySecret} onChange={(accessKeySecret) => patch({ accessKeySecret })} />
-        <TextField id="openstack-project-id" name="projectId" label="Project ID" disabled={busy}
-          placeholder={isAppCred ? '留空自动从凭据解析' : 'Project ID（与名称二选一）'} value={state.projectId} onChange={(projectId) => patch({ projectId })} />
-        <TextField id="openstack-project-name" name="projectName" label="Project Name" disabled={busy}
-          placeholder="例如：cyber-range" value={state.projectName} onChange={(projectName) => patch({ projectName })} />
-        <TextField id="openstack-user-domain" name="userDomainName" label="User Domain" disabled={busy}
-          placeholder="Default" value={state.userDomainName} onChange={(userDomainName) => patch({ userDomainName })} />
-        <TextField id="openstack-project-domain" name="projectDomainName" label="Project Domain" disabled={busy}
-          placeholder="Default" value={state.projectDomainName} onChange={(projectDomainName) => patch({ projectDomainName })} />
+        {identityFields.map(({ key, ...field }) => (
+          <AdminTextField key={key} name={key} disabled={busy} value={state[key]} onChange={(val) => patch({ [key]: val })} {...field} />
+        ))}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -389,42 +416,19 @@ export function OpenStackAccountFormFields({
       {clockSkewWarning ? <AdminNotice tone="warning" role="alert">时钟偏差警告：{clockSkewWarning}</AdminNotice> : null}
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="openstack-region">Region</Label>
-          {regions.length > 0 ? (
-            <AdminSelectField id="openstack-region" ariaLabel="Region" disabled={busy} emptyOptionLabel="请选择区域"
-              value={state.regionId} options={regions.map((item) => ({ label: item.id, value: item.id }))}
-              onValueChange={(v) => handleRegionChange(v)} />
-          ) : (
-            <Input id="openstack-region" name="regionId" disabled={busy} placeholder="例如：RegionOne"
-              value={state.regionId} onChange={(e) => handleRegionChange(e.target.value, true)} />
-          )}
-        </div>
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="openstack-az">Availability Zone</Label>
-          {availabilityZones.length > 0 ? (
-            <AdminSelectField id="openstack-az" ariaLabel="Availability Zone" disabled={busy} emptyOptionLabel="请选择可用区"
-              value={state.zoneId} options={availabilityZones.map((az) => ({ label: `${az.zoneName}${az.available ? '' : '（不可用）'}`, value: az.zoneName }))}
-              onValueChange={(zoneId) => patch({ zoneId })} />
-          ) : (
-            <Input id="openstack-az" name="zoneId" disabled={busy} placeholder="例如：nova"
-              value={state.zoneId} onChange={(e) => patch({ zoneId: e.target.value })} />
-          )}
-        </div>
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="openstack-ext-net">External Network</Label>
-          {externalNetworks.length > 0 ? (
-            <AdminSelectField id="openstack-ext-net" ariaLabel="External Network" disabled={busy} emptyOptionLabel="请选择外部网络"
-              value={state.externalNetworkId} options={externalNetworks.map((net) => ({ label: net.name || net.id, value: net.id }))}
-              onValueChange={(v) => patch({ externalNetworkId: v, externalNetworkName: externalNetworks.find((n) => n.id === v)?.name ?? '' })} />
-          ) : (
-            <Input id="openstack-ext-net" name="externalNetworkName" disabled={busy} placeholder="外部网络名称或 UUID"
-              value={state.externalNetworkId || state.externalNetworkName}
-              onChange={(e) => patch(isOpenStackUuid(e.target.value)
-                ? { externalNetworkId: e.target.value.trim(), externalNetworkName: '' }
-                : { externalNetworkName: e.target.value, externalNetworkId: '' })} />
-          )}
-        </div>
+        <DiscoverableField id="openstack-region" name="regionId" label="Region" disabled={busy} placeholder="例如：RegionOne"
+          emptyOptionLabel="请选择区域" value={state.regionId} options={regions.map((item) => ({ label: item.id, value: item.id }))}
+          onSelect={(v) => handleRegionChange(v)} onInput={(v) => handleRegionChange(v, true)} />
+        <DiscoverableField id="openstack-az" name="zoneId" label="Availability Zone" disabled={busy} placeholder="例如：nova"
+          emptyOptionLabel="请选择可用区" value={state.zoneId}
+          options={availabilityZones.map((az) => ({ label: `${az.zoneName}${az.available ? '' : '（不可用）'}`, value: az.zoneName }))}
+          onSelect={(zoneId) => patch({ zoneId })} onInput={(zoneId) => patch({ zoneId })} />
+        <DiscoverableField id="openstack-ext-net" name="externalNetworkName" label="External Network" disabled={busy}
+          placeholder="外部网络名称或 UUID" emptyOptionLabel="请选择外部网络" value={state.externalNetworkId}
+          inputValue={state.externalNetworkId || state.externalNetworkName}
+          options={externalNetworks.map((net) => ({ label: net.name || net.id, value: net.id }))}
+          onSelect={(v) => patch({ externalNetworkId: v, externalNetworkName: externalNetworks.find((n) => n.id === v)?.name ?? '' })}
+          onInput={(v) => patch(isOpenStackUuid(v) ? { externalNetworkId: v.trim(), externalNetworkName: '' } : { externalNetworkName: v, externalNetworkId: '' })} />
       </div>
 
       <div className="rounded-[var(--radius)] border border-border/80 bg-muted/20 p-3">
@@ -437,25 +441,16 @@ export function OpenStackAccountFormFields({
           ) : null}
         </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
-          <div className="grid min-w-0 gap-1">
-            <Label htmlFor="openstack-registry-type" className="text-xs">仓库类型</Label>
-            <AdminSelectField id="openstack-registry-type" ariaLabel="仓库类型" disabled={regBusy} value={state.containerRegistry.type}
-              options={[{ label: 'Harbor', value: 'harbor' }, { label: '通用 OCI Registry', value: 'oci_registry' }]}
-              onValueChange={(v) => {
-                const nextType: OpenStackContainerRegistryType = v === 'oci_registry' ? 'oci_registry' : 'harbor';
-                patchReg({ type: nextType, project: nextType === 'harbor' && !state.containerRegistry.project.trim() ? 'cyber-range' : state.containerRegistry.project });
-              }} />
-          </div>
-          <TextField compact id="openstack-registry-url" name="containerRegistry.url" label="仓库地址" disabled={regBusy}
-            placeholder="https://harbor.example.internal" value={state.containerRegistry.url} onChange={(url) => patchReg({ url })} />
-          <TextField compact id="openstack-registry-pull-host" name="containerRegistry.pullHost" label="宿主机拉取地址" disabled={regBusy}
-            placeholder="可选，默认同仓库地址" value={state.containerRegistry.pullHost} onChange={(pullHost) => patchReg({ pullHost })} />
-          <TextField compact id="openstack-registry-project" name="containerRegistry.project" label="默认项目名" disabled={regBusy}
-            placeholder="如 cyber-range" value={state.containerRegistry.project} onChange={(project) => patchReg({ project })} />
-          <TextField compact id="openstack-registry-username" name="containerRegistry.username" label="用户名" autoComplete="off" disabled={regBusy}
-            placeholder="如 robot$cyber-range 或 admin" value={state.containerRegistry.username} onChange={(username) => patchReg({ username })} />
-          <TextField compact id="openstack-registry-password" name="containerRegistry.password" label="密码" type="password" autoComplete="new-password" disabled={regBusy}
-            placeholder={state.containerRegistry.hasPassword ? '已配置，留空保持不变' : '仓库访问密码 / Robot Token'} value={state.containerRegistry.password} onChange={(password) => patchReg({ password })} />
+          <LabeledSelectField compact id="openstack-registry-type" label="仓库类型" ariaLabel="仓库类型" disabled={regBusy} value={state.containerRegistry.type}
+            options={[{ label: 'Harbor', value: 'harbor' }, { label: '通用 OCI Registry', value: 'oci_registry' }]}
+            onValueChange={(v) => {
+              const nextType: OpenStackContainerRegistryType = v === 'oci_registry' ? 'oci_registry' : 'harbor';
+              patchReg({ type: nextType, project: nextType === 'harbor' && !state.containerRegistry.project.trim() ? 'cyber-range' : state.containerRegistry.project });
+            }} />
+          {registryFields.map(({ key, ...field }) => (
+            <AdminTextField key={key} compact name={`containerRegistry.${key}`} disabled={regBusy}
+              value={state.containerRegistry[key]} onChange={(val) => patchReg({ [key]: val })} {...field} />
+          ))}
         </div>
 
         <div className="mt-2.5 border-t border-border/50 pt-2">
@@ -466,12 +461,8 @@ export function OpenStackAccountFormFields({
           </button>
           {showRegistryCa ? (
             <div className="mt-2 grid gap-2">
-              <div className="grid gap-1">
-                <Label htmlFor="openstack-registry-ca-cert" className="text-xs">仓库 CA 证书 PEM（可选）</Label>
-                <textarea id="openstack-registry-ca-cert" rows={2} disabled={regBusy} placeholder="-----BEGIN CERTIFICATE-----"
-                  className="w-full rounded-[var(--radius)] border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
-                  value={state.containerRegistry.caCertPem} onChange={(e) => patchReg({ caCertPem: e.target.value })} />
-              </div>
+              <PemTextarea id="openstack-registry-ca-cert" label="仓库 CA 证书 PEM（可选）" compact disabled={regBusy}
+                value={state.containerRegistry.caCertPem} onChange={(caCertPem) => patchReg({ caCertPem })} />
               <label className="flex items-center gap-2 text-xs">
                 <input id="openstack-registry-insecure" type="checkbox" checked={state.containerRegistry.insecureSkipVerify}
                   disabled={regBusy} onChange={(e) => patchReg({ insecureSkipVerify: e.target.checked })} />
@@ -500,36 +491,23 @@ export function OpenStackAccountFormFields({
 
         {showAdvanced ? (
           <div className="grid gap-3 border-t border-border/60 p-3 sm:grid-cols-2">
-            <div className={`grid gap-1.5 ${state.targetAccessMode === 'platform_port_mapping' ? '' : 'sm:col-span-2'}`}>
-              <Label htmlFor="openstack-target-access-mode">靶机外部访问模式</Label>
-              <AdminSelectField id="openstack-target-access-mode" ariaLabel="靶机外部访问模式" disabled={busy} value={state.targetAccessMode}
-                options={[{ label: '直连浮动 IP', value: 'direct_fip' }, { label: '平台统一端口映射', value: 'platform_port_mapping' }]}
-                onValueChange={(v) => patch({ targetAccessMode: v === 'platform_port_mapping' ? 'platform_port_mapping' : 'direct_fip' })} />
-            </div>
+            <LabeledSelectField id="openstack-target-access-mode" label="靶机外部访问模式" ariaLabel="靶机外部访问模式" disabled={busy}
+              className={state.targetAccessMode === 'platform_port_mapping' ? '' : 'sm:col-span-2'} value={state.targetAccessMode}
+              options={[{ label: '直连浮动 IP', value: 'direct_fip' }, { label: '平台统一端口映射', value: 'platform_port_mapping' }]}
+              onValueChange={(v) => patch({ targetAccessMode: v === 'platform_port_mapping' ? 'platform_port_mapping' : 'direct_fip' })} />
             {state.targetAccessMode === 'platform_port_mapping' ? (
-              <TextField id="openstack-platform-ingress-host" name="platformIngressHost" label="平台对外访问主机（IP / 域名）" disabled={busy}
+              <AdminTextField id="openstack-platform-ingress-host" name="platformIngressHost" label="平台对外访问主机（IP / 域名）" disabled={busy}
                 placeholder="留空默认使用平台主地址" value={state.platformIngressHost} onChange={(platformIngressHost) => patch({ platformIngressHost })} />
             ) : null}
-            <div className="grid gap-1.5">
-              <Label htmlFor="openstack-endpoint-interface">接口类型（Endpoint Interface）</Label>
-              <AdminSelectField id="openstack-endpoint-interface" ariaLabel="接口类型" disabled={busy} value={state.endpointInterface}
-                options={[{ label: 'public', value: 'public' }, { label: 'internal', value: 'internal' }]}
-                onValueChange={(v) => patch({ endpointInterface: v === 'internal' ? 'internal' : 'public' })} />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="openstack-power-stop-mode">停机模式（Power Stop Mode）</Label>
-              <AdminSelectField id="openstack-power-stop-mode" ariaLabel="停机模式" disabled={busy} value={state.powerStopMode}
-                options={[{ label: 'os-stop（保留槽位，快速开机）', value: 'os-stop' }, { label: 'shelve（搁置，释放宿主机资源）', value: 'shelve' }]}
-                onValueChange={(v) => patch({ powerStopMode: v === 'shelve' ? 'shelve' : 'os-stop' })} />
-            </div>
-            <TextField id="openstack-novnc-base" name="novncPublicBaseUrl" label="noVNC 公网基地址（可选）" disabled={busy}
-              placeholder="https://novnc.example.com:6080" value={state.novncPublicBaseUrl} onChange={(novncPublicBaseUrl) => patch({ novncPublicBaseUrl })} />
-            <TextField id="openstack-novnc-upstream" name="novncUpstreamUrl" label="noVNC 代理上游地址（可选）" disabled={busy}
-              placeholder="https://10.211.55.50:6080" value={state.novncUpstreamUrl} onChange={(novncUpstreamUrl) => patch({ novncUpstreamUrl })} />
-            <TextField id="openstack-swift-public-base" name="swiftPublicBaseUrl" label="Swift 公网基地址覆盖（可选）" disabled={busy}
-              placeholder="https://swift.example.com:8080" value={state.swiftPublicBaseUrl} onChange={(swiftPublicBaseUrl) => patch({ swiftPublicBaseUrl })} />
-            <TextField id="openstack-dns-servers" name="dnsNameservers" label="默认 DNS 服务器（逗号分隔）" disabled={busy}
-              placeholder="223.5.5.5, 114.114.114.114" value={state.dnsNameservers} onChange={(dnsNameservers) => patch({ dnsNameservers })} />
+            <LabeledSelectField id="openstack-endpoint-interface" label="接口类型（Endpoint Interface）" ariaLabel="接口类型" disabled={busy} value={state.endpointInterface}
+              options={[{ label: 'public', value: 'public' }, { label: 'internal', value: 'internal' }]}
+              onValueChange={(v) => patch({ endpointInterface: v === 'internal' ? 'internal' : 'public' })} />
+            <LabeledSelectField id="openstack-power-stop-mode" label="停机模式（Power Stop Mode）" ariaLabel="停机模式" disabled={busy} value={state.powerStopMode}
+              options={[{ label: 'os-stop（保留槽位，快速开机）', value: 'os-stop' }, { label: 'shelve（搁置，释放宿主机资源）', value: 'shelve' }]}
+              onValueChange={(v) => patch({ powerStopMode: v === 'shelve' ? 'shelve' : 'os-stop' })} />
+            {ADVANCED_TEXT_FIELDS.map(({ key, ...field }) => (
+              <AdminTextField key={key} name={key} disabled={busy} value={state[key]} onChange={(val) => patch({ [key]: val })} {...field} />
+            ))}
 
             <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
               {([
@@ -545,32 +523,21 @@ export function OpenStackAccountFormFields({
               ))}
             </div>
 
-            <div className="grid gap-1.5 sm:col-span-2">
-              <Label htmlFor="openstack-ca-cert">自定义 CA 证书 PEM（可选）</Label>
-              <textarea id="openstack-ca-cert" rows={2} disabled={busy} placeholder="-----BEGIN CERTIFICATE-----"
-                className="w-full rounded-[var(--radius)] border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
-                value={state.caCert} onChange={(e) => patch({ caCert: e.target.value })} />
-            </div>
+            <PemTextarea id="openstack-ca-cert" label="自定义 CA 证书 PEM（可选）" className="sm:col-span-2" disabled={busy}
+              value={state.caCert} onChange={(caCert) => patch({ caCert })} />
 
             <div className="grid gap-2 border-t border-border/60 pt-3 sm:col-span-2">
               <span className="text-xs font-medium text-muted-foreground">容器宿主机与远程对接（可选）</span>
               <div className="grid gap-2 sm:grid-cols-2">
-                <TextField compact id="openstack-pool-mgmt-net" name="containerHostPool.managementNetworkId" label="管理网 ID" disabled={busy}
-                  placeholder="留空自动探测 cr-chost-mgmt-net" value={state.containerHostPool.managementNetworkId} onChange={(managementNetworkId) => patchPool({ managementNetworkId })} />
-                <TextField compact id="openstack-pool-mgmt-subnet" name="containerHostPool.managementSubnetId" label="管理子网 ID" disabled={busy}
-                  placeholder="留空自动探测 cr-chost-mgmt-subnet" value={state.containerHostPool.managementSubnetId} onChange={(managementSubnetId) => patchPool({ managementSubnetId })} />
-                <TextField compact id="openstack-pool-mgmt-sg" name="containerHostPool.managementSecurityGroupId" label="管理安全组 ID" disabled={busy}
-                  placeholder="留空自动探测 cr-chost-mgmt-sg" value={state.containerHostPool.managementSecurityGroupId} onChange={(managementSecurityGroupId) => patchPool({ managementSecurityGroupId })} />
-                <TextField compact id="openstack-pool-golden-image" name="containerHostPool.goldenImageId" label="容器宿主机金镜像 ID" disabled={busy}
-                  placeholder="留空自动探测 container-host 镜像" value={state.containerHostPool.goldenImageId} onChange={(goldenImageId) => patchPool({ goldenImageId })} />
-                {!state.containerRegistry.url.trim() ? (
-                  <TextField compact id="openstack-pool-registry-host" name="containerHostPool.registryPullHost" label="Registry 拉取地址" disabled={busy}
-                    placeholder="platform.example.com:8443" value={state.containerHostPool.registryPullHost} onChange={(registryPullHost) => patchPool({ registryPullHost })} />
-                ) : null}
-                <TextField compact id="openstack-pool-bootstrap-url" name="containerHostPool.bootstrapEndpointUrl" label="平台引导回调地址" disabled={busy}
-                  placeholder="https://platform.example.com/api/internal/openstack/container-hosts/bootstrap-tls" value={state.containerHostPool.bootstrapEndpointUrl} onChange={(bootstrapEndpointUrl) => patchPool({ bootstrapEndpointUrl })} />
-                <TextField compact id="openstack-pool-source-cidrs" name="containerHostPool.platformSourceCidrs" label="平台出口源 IP 白名单（逗号分隔 CIDR）" disabled={busy}
-                  placeholder="203.0.113.10/32" className="sm:col-span-2" value={state.containerHostPool.platformSourceCidrs} onChange={(platformSourceCidrs) => patchPool({ platformSourceCidrs })} />
+                {POOL_TEXT_FIELDS.map(({ key, ...field }) => {
+                  if ('hideWhenRegistryUrl' in field && field.hideWhenRegistryUrl && state.containerRegistry.url.trim()) return null;
+                  const { id, label, placeholder } = field;
+                  return (
+                    <AdminTextField key={key} compact id={id} name={`containerHostPool.${key}`} label={label} placeholder={placeholder}
+                      className={'className' in field ? field.className : undefined} disabled={busy}
+                      value={state.containerHostPool[key]} onChange={(val) => patchPool({ [key]: val })} />
+                  );
+                })}
                 <label className="flex items-center gap-2 text-xs sm:col-span-2">
                   <input id="openstack-pool-external-mode" type="checkbox" checked={state.containerHostPool.externalPlatformMode} disabled={busy}
                     onChange={(e) => patchPool({ externalPlatformMode: e.target.checked, externalPlatformModeExplicit: true })} />
@@ -583,7 +550,7 @@ export function OpenStackAccountFormFields({
               <span className="text-xs font-medium text-muted-foreground">按服务端点覆盖（Endpoint Overrides，可选）</span>
               <div className="grid gap-2 sm:grid-cols-2">
                 {ENDPOINT_OVERRIDE_FIELDS.map((field) => (
-                  <TextField key={field.key} compact id={`openstack-override-${field.key}`} label={field.label} disabled={busy}
+                  <AdminTextField key={field.key} compact id={`openstack-override-${field.key}`} label={field.label} disabled={busy}
                     placeholder={field.placeholder} value={state.endpointOverrides[field.key]}
                     onChange={(val) => patch({ endpointOverrides: { ...state.endpointOverrides, [field.key]: val } })} />
                 ))}

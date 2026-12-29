@@ -1,17 +1,16 @@
 'use client';
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Pencil, RefreshCw, RotateCcw, Terminal } from 'lucide-react';
+import { Pencil, RefreshCw, RotateCcw, Terminal } from 'lucide-react';
 import type { McpToolGroupId, McpToolOperationType, McpToolStateItem } from '@aliyun-cyber-range/platform-api-client';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { adminMinuteFormatter } from '@/lib/admin-screen';
+import { formatAdminMinute } from '@/lib/admin-screen';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
-import { useClipboardCopy } from '@/lib/ui-utils';
+import { getErrorMessage, useClipboardCopy } from '@/lib/ui-utils';
 import {
   buildMcpCliCommands,
   buildMcpClientJson,
@@ -31,10 +30,13 @@ import { AdminListSearch } from './shared/admin-list-toolbar';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
+import { AdminSelectField } from './shared/admin-select-field';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { AdminRoutePlaceholder } from './shared/content-activity';
+import { CopyActionButton } from './shared/form-fields';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useLatestRef } from './shared/use-async-helpers';
 import styles from './mcp-management-screen.module.css';
 
 const operationTypeMeta: Record<McpToolOperationType, { label: string; variant: 'secondary' | 'outline' | 'destructive' }> = {
@@ -59,11 +61,18 @@ const readonlyColumns: readonly AdminDataColumn[] = [
   { id: 'status', label: '状态', priority: 'primary', width: '12%', minWidth: '6rem' },
 ];
 
-function formatUpdatedAt(value: string | null) {
-  if (!value) return '未修改';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '未修改' : adminMinuteFormatter.format(date);
-}
+const TYPE_OPTIONS = [
+  { value: 'all', label: '全部类型' },
+  { value: 'read', label: '只读' },
+  { value: 'write', label: '写入' },
+  { value: 'destructive', label: '高危' },
+] as const;
+
+const STATUS_OPTIONS = [
+  { value: 'all', label: '全部状态' },
+  { value: 'enabled', label: '已启用' },
+  { value: 'disabled', label: '已禁用' },
+] as const;
 
 function ToggleSwitch({
   checked,
@@ -106,50 +115,61 @@ export function McpManagementScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
-
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [promptDraft, setPromptDraft] = useState('');
   const [connectTab, setConnectTab] = useState<'cli' | 'json'>('cli');
   const { copiedKey: copiedId, copy } = useClipboardCopy(2000);
-
   const [search, setSearch] = useState('');
-  const [groupFilter, setGroupFilter] = useState<string>('all');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
 
   const canManage = data?.canManage === true;
   const endpointUrl = useMemo(() => resolveMcpEndpointUrl(data?.mcpPublicUrl), [data?.mcpPublicUrl]);
-  const renderedPrompt = useMemo(() => {
-    if (!data) return '';
-    return buildRenderedAgentPrompt(data.agentPrompt, {
-      mcpUrl: endpointUrl,
-      roleLabel: data.roleLabel,
-      usableToolCount: data.summary.usableTools,
-    });
-  }, [data, endpointUrl]);
+  const renderedPrompt = useMemo(
+    () =>
+      data
+        ? buildRenderedAgentPrompt(data.agentPrompt, {
+            mcpUrl: endpointUrl,
+            roleLabel: data.roleLabel,
+            usableToolCount: data.summary.usableTools,
+          })
+        : '',
+    [data, endpointUrl],
+  );
   const cliCommands = useMemo(() => buildMcpCliCommands(endpointUrl), [endpointUrl]);
   const clientJson = useMemo(() => buildMcpClientJson(endpointUrl), [endpointUrl]);
 
   const filteredTools = useMemo(() => {
-    const items = data?.tools ?? [];
     const keyword = search.trim().toLowerCase();
-    return items.filter((tool) => {
+    return (data?.tools ?? []).filter((tool) => {
       if (groupFilter !== 'all' && tool.group !== groupFilter) return false;
       if (typeFilter !== 'all' && tool.operationType !== typeFilter) return false;
       if (canManage && statusFilter === 'enabled' && !tool.enabled) return false;
       if (canManage && statusFilter === 'disabled' && tool.enabled) return false;
-      if (keyword) {
-        const haystack = `${tool.name} ${tool.title} ${tool.description} ${tool.groupLabel} ${tool.roleLabels.join(' ')}`.toLowerCase();
-        if (!haystack.includes(keyword)) return false;
+      if (
+        keyword
+        && !`${tool.name} ${tool.title} ${tool.description} ${tool.groupLabel} ${tool.roleLabels.join(' ')}`
+          .toLowerCase()
+          .includes(keyword)
+      ) {
+        return false;
       }
       return true;
     });
   }, [data?.tools, search, groupFilter, typeFilter, statusFilter, canManage]);
 
-  const handleCopy = useCallback(async (id: string, value: string, label: string) => {
-    if (await copy(value, id)) { setActionError(null); setNotice(`已复制${label}。`); }
-    else setActionError('复制失败，请手动选中复制。');
-  }, [copy]);
+  const handleCopy = useCallback(
+    async (id: string, value: string, label: string) => {
+      if (await copy(value, id)) {
+        setActionError(null);
+        setNotice(`已复制${label}。`);
+      } else {
+        setActionError('复制失败，请手动选中复制。');
+      }
+    },
+    [copy],
+  );
 
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
@@ -163,8 +183,7 @@ export function McpManagementScreen() {
   }, [isRefreshing, reload]);
 
   const mutationSeqRef = useRef(0);
-  const tokenRef = useRef(session.token);
-  tokenRef.current = session.token;
+  const tokenRef = useLatestRef(session.token);
 
   const applyMutation = useCallback(
     async (key: string, payload: UpdateMcpConfigInput, successMessage: string): Promise<McpManagementConfigView | null> => {
@@ -180,84 +199,16 @@ export function McpManagementScreen() {
         setNotice(successMessage);
         return updated;
       } catch (err) {
-        if (mutationSeqRef.current === seq) {
-          setActionError(err instanceof Error ? err.message : '保存 MCP 配置失败。');
-        }
+        if (mutationSeqRef.current === seq) setActionError(getErrorMessage(err, '保存 MCP 配置失败。'));
         return null;
       } finally {
-        if (mutationSeqRef.current === seq) {
-          setPendingKey(null);
-        }
+        if (mutationSeqRef.current === seq) setPendingKey(null);
       }
     },
-    [setData],
+    [setData, tokenRef],
   );
 
-  function handleServerSwitchRequest(nextEnabled: boolean) {
-    if (!canManage) return;
-    if (!nextEnabled) {
-      setConfirmDisableOpen(true);
-      return;
-    }
-    void applyMutation('server', { enabled: true }, '已开启 MCP Server，外部 Agent 可立即连接使用。');
-  }
-
-  async function confirmDisableServer() {
-    const updated = await applyMutation('server', { enabled: false }, '已关闭 MCP Server，外部 Agent 工具调用已拦截。');
-    if (updated) {
-      setConfirmDisableOpen(false);
-    }
-  }
-
-  function startEditPrompt() {
-    if (!data || !canManage) return;
-    setPromptDraft(data.agentPrompt);
-    setEditingPrompt(true);
-  }
-
-  async function savePrompt() {
-    const updated = await applyMutation('prompt', { agentPrompt: promptDraft }, '已保存给 Agent 的一句话配置。');
-    if (updated) {
-      setEditingPrompt(false);
-    }
-  }
-
-  async function resetPrompt() {
-    const updated = await applyMutation('prompt-reset', { resetAgentPrompt: true }, '已恢复默认的一句话配置。');
-    if (updated) {
-      setPromptDraft(updated.agentPrompt);
-      setEditingPrompt(false);
-    }
-  }
-
-  function toggleTool(tool: McpToolStateItem, nextEnabled: boolean) {
-    void applyMutation(
-      `tool:${tool.name}`,
-      { toolToggle: { name: tool.name, enabled: nextEnabled } },
-      `${nextEnabled ? '已启用' : '已禁用'}工具「${tool.title}」。`,
-    );
-  }
-
-  function toggleGroup(groupId: McpToolGroupId, nextEnabled: boolean) {
-    const groupLabel = data?.groups.find((item) => item.id === groupId)?.label ?? groupId;
-    void applyMutation(
-      `group:${groupId}`,
-      { groupToggle: { group: groupId, enabled: nextEnabled } },
-      `${nextEnabled ? '已启用' : '已禁用'}分组「${groupLabel}」全部工具。`,
-    );
-  }
-
-  function applyPreset(action: 'enable_all' | 'read_only_only') {
-    void applyMutation(
-      `preset:${action}`,
-      { presetAction: action },
-      action === 'enable_all' ? '已启用全部 MCP 工具。' : '已切换为仅保留只读工具。',
-    );
-  }
-
-  if (!ready) {
-    return <AdminRoutePlaceholder label="正在加载 MCP 管理" />;
-  }
+  if (!ready) return <AdminRoutePlaceholder label="正在加载 MCP 管理" />;
 
   const serviceStatusLabel = !data
     ? '状态加载中'
@@ -266,7 +217,6 @@ export function McpManagementScreen() {
       : data.serviceStatus.reachable && data.serviceStatus.ok
         ? 'MCP 服务运行中'
         : 'MCP 进程未连接';
-
   const statusDotClass = !data
     ? styles.statusDot
     : !data.enabled
@@ -287,6 +237,17 @@ export function McpManagementScreen() {
 
   const selectedGroupMeta = groupFilter !== 'all' ? data?.groups.find((group) => group.id === groupFilter) : undefined;
   const activeColumns = canManage ? adminColumns : readonlyColumns;
+  const promptBusy = pendingKey === 'prompt' || pendingKey === 'prompt-reset';
+
+  const groupOptions = data
+    ? [
+        { value: 'all', label: `全部分组（${data.tools.length}）` },
+        ...data.groups.map((group) => ({
+          value: group.id,
+          label: `${group.label}（${canManage ? `${group.enabledCount}/${group.totalCount}` : group.totalCount}）`,
+        })),
+      ]
+    : [];
 
   return (
     <div className={`admin-screen admin-pagination-screen ${styles.screen}`} data-testid="mcp-management-screen">
@@ -303,16 +264,17 @@ export function McpManagementScreen() {
                     checked={data.enabled}
                     disabled={pendingKey === 'server'}
                     label="全局 MCP Server 开关"
-                    onToggle={handleServerSwitchRequest}
+                    onToggle={(next) => {
+                      if (!next) {
+                        setConfirmDisableOpen(true);
+                        return;
+                      }
+                      void applyMutation('server', { enabled: true }, '已开启 MCP Server，外部 Agent 可立即连接使用。');
+                    }}
                   />
                 </div>
               ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isRefreshing}
-                onClick={() => void handleRefresh()}
-              >
+              <Button size="sm" variant="outline" disabled={isRefreshing} onClick={() => void handleRefresh()}>
                 <RefreshCw aria-hidden="true" className="size-3.5" />
                 刷新
               </Button>
@@ -337,11 +299,7 @@ export function McpManagementScreen() {
 
         {data ? (
           <>
-            {!canManage && !data.enabled ? (
-              <AdminNotice tone="warning">
-                管理员已关闭 MCP Server，暂不可用。
-              </AdminNotice>
-            ) : null}
+            {!canManage && !data.enabled ? <AdminNotice tone="warning">管理员已关闭 MCP Server，暂不可用。</AdminNotice> : null}
 
             <div className={styles.statusBar} data-testid="mcp-status-bar">
               <div className={styles.statusCluster}>
@@ -353,21 +311,18 @@ export function McpManagementScreen() {
                   <code className={styles.endpointCode} title={endpointUrl}>
                     {endpointUrl}
                   </code>
-                  <Button
-                    size="sm"
-                    variant="outline"
+                  <CopyActionButton
+                    copied={copiedId === 'endpoint'}
+                    label="复制地址"
                     onClick={() => void handleCopy('endpoint', endpointUrl, ' MCP 接入地址')}
-                  >
-                    {copiedId === 'endpoint' ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
-                    {copiedId === 'endpoint' ? '已复制' : '复制地址'}
-                  </Button>
+                  />
                 </div>
               </div>
               <div className={styles.metaCluster}>
                 <span>当前角色：{data.roleLabel}</span>
                 {canManage ? (
                   <span>
-                    最近更新：{formatUpdatedAt(data.updatedAt)}
+                    最近更新：{formatAdminMinute(data.updatedAt, '未修改')}
                     {data.updatedByUsername ? ` · ${data.updatedByUsername}` : ''}
                   </span>
                 ) : null}
@@ -379,16 +334,21 @@ export function McpManagementScreen() {
                 <div className={styles.panelHeader}>
                   <h2 className={styles.panelTitle}>给 Agent 的一句话</h2>
                   <div className={styles.panelActions}>
-                    <Button
-                      size="sm"
+                    <CopyActionButton
+                      copied={copiedId === 'prompt'}
                       variant={editingPrompt ? 'outline' : 'default'}
+                      label="一键复制"
                       onClick={() => void handleCopy('prompt', renderedPrompt, '给 Agent 的一句话')}
-                    >
-                      {copiedId === 'prompt' ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
-                      {copiedId === 'prompt' ? '已复制' : '一键复制'}
-                    </Button>
+                    />
                     {canManage && !editingPrompt ? (
-                      <Button size="sm" variant="outline" onClick={startEditPrompt}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setPromptDraft(data.agentPrompt);
+                          setEditingPrompt(true);
+                        }}
+                      >
                         <Pencil aria-hidden="true" className="size-3.5" />
                         编辑
                       </Button>
@@ -402,7 +362,7 @@ export function McpManagementScreen() {
                       aria-label="编辑给 Agent 的一句话"
                       rows={4}
                       value={promptDraft}
-                      onChange={(event) => setPromptDraft(event.target.value)}
+                      onChange={(e) => setPromptDraft(e.target.value)}
                     />
                     <p className={styles.promptHint}>
                       支持占位符 <code>{'{{mcpUrl}}'}</code>，复制时自动填入当前站点 MCP 地址。
@@ -410,26 +370,32 @@ export function McpManagementScreen() {
                     <div className={styles.panelActions}>
                       <Button
                         size="sm"
-                        disabled={pendingKey === 'prompt' || pendingKey === 'prompt-reset'}
-                        onClick={() => void savePrompt()}
+                        disabled={promptBusy}
+                        onClick={() =>
+                          void applyMutation('prompt', { agentPrompt: promptDraft }, '已保存给 Agent 的一句话配置。').then((u) => {
+                            if (u) setEditingPrompt(false);
+                          })
+                        }
                       >
                         保存
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={pendingKey === 'prompt' || pendingKey === 'prompt-reset'}
-                        onClick={() => void resetPrompt()}
+                        disabled={promptBusy}
+                        onClick={() =>
+                          void applyMutation('prompt-reset', { resetAgentPrompt: true }, '已恢复默认的一句话配置。').then((u) => {
+                            if (u) {
+                              setPromptDraft(u.agentPrompt);
+                              setEditingPrompt(false);
+                            }
+                          })
+                        }
                       >
                         <RotateCcw aria-hidden="true" className="size-3.5" />
                         恢复默认
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={pendingKey === 'prompt' || pendingKey === 'prompt-reset'}
-                        onClick={() => setEditingPrompt(false)}
-                      >
+                      <Button size="sm" variant="ghost" disabled={promptBusy} onClick={() => setEditingPrompt(false)}>
                         取消
                       </Button>
                     </div>
@@ -446,22 +412,20 @@ export function McpManagementScreen() {
                   <h2 className={styles.panelTitle}>快捷接入配置</h2>
                   <div className={styles.panelActions}>
                     <div className={styles.segmented} role="group" aria-label="接入配置格式">
-                      <button
-                        type="button"
-                        className={styles.segmentedButton}
-                        aria-pressed={connectTab === 'cli'}
-                        onClick={() => setConnectTab('cli')}
-                      >
-                        一键命令
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.segmentedButton}
-                        aria-pressed={connectTab === 'json'}
-                        onClick={() => setConnectTab('json')}
-                      >
-                        客户端 JSON
-                      </button>
+                      {([
+                        ['cli', '一键命令'],
+                        ['json', '客户端 JSON'],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={styles.segmentedButton}
+                          aria-pressed={connectTab === key}
+                          onClick={() => setConnectTab(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -476,29 +440,23 @@ export function McpManagementScreen() {
                             {item.label}
                           </span>
                           <code className={styles.cliCode}>{item.command}</code>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label={`复制 ${item.label} 命令`}
+                          <CopyActionButton
+                            copied={copiedId === `cli-${item.id}`}
+                            label="复制"
+                            ariaLabel={`复制 ${item.label} 命令`}
                             onClick={() => void handleCopy(`cli-${item.id}`, item.command, ` ${item.label} 命令`)}
-                          >
-                            {copiedId === `cli-${item.id}` ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
-                            {copiedId === `cli-${item.id}` ? '已复制' : '复制'}
-                          </Button>
+                          />
                         </div>
                       ))}
                     </div>
                   ) : (
                     <div className={styles.jsonContainer}>
-                      <Button
-                        size="sm"
-                        variant="outline"
+                      <CopyActionButton
+                        copied={copiedId === 'client-json'}
+                        label="复制 JSON"
                         className={styles.jsonCopyButton}
                         onClick={() => void handleCopy('client-json', clientJson, '客户端 JSON 配置')}
-                      >
-                        {copiedId === 'client-json' ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
-                        {copiedId === 'client-json' ? '已复制' : '复制 JSON'}
-                      </Button>
+                      />
                       <pre className={styles.jsonBlock} data-testid="mcp-client-json">
                         {clientJson}
                       </pre>
@@ -517,41 +475,28 @@ export function McpManagementScreen() {
                     searchValue={search}
                     onSearchChange={setSearch}
                   />
-                  <Select value={groupFilter} onValueChange={setGroupFilter}>
-                    <SelectTrigger className="w-44" aria-label="按分组筛选">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">全部分组（{data.tools.length}）</SelectItem>
-                      {data.groups.map((group) => (
-                        <SelectItem key={group.id} value={group.id}>
-                          {group.label}（{canManage ? `${group.enabledCount}/${group.totalCount}` : group.totalCount}）
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select value={typeFilter} onValueChange={setTypeFilter}>
-                    <SelectTrigger className="w-32" aria-label="按操作类型筛选">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">全部类型</SelectItem>
-                      <SelectItem value="read">只读</SelectItem>
-                      <SelectItem value="write">写入</SelectItem>
-                      <SelectItem value="destructive">高危</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <AdminSelectField
+                    ariaLabel="按分组筛选"
+                    className="w-44"
+                    value={groupFilter}
+                    options={groupOptions}
+                    onValueChange={setGroupFilter}
+                  />
+                  <AdminSelectField
+                    ariaLabel="按操作类型筛选"
+                    className="w-32"
+                    value={typeFilter}
+                    options={TYPE_OPTIONS}
+                    onValueChange={setTypeFilter}
+                  />
                   {canManage ? (
-                    <Select value={statusFilter} onValueChange={setStatusFilter}>
-                      <SelectTrigger className="w-32" aria-label="按启用状态筛选">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">全部状态</SelectItem>
-                        <SelectItem value="enabled">已启用</SelectItem>
-                        <SelectItem value="disabled">已禁用</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <AdminSelectField
+                      ariaLabel="按启用状态筛选"
+                      className="w-32"
+                      value={statusFilter}
+                      options={STATUS_OPTIONS}
+                      onValueChange={setStatusFilter}
+                    />
                   ) : null}
                 </div>
 
@@ -563,7 +508,13 @@ export function McpManagementScreen() {
                           size="sm"
                           variant="outline"
                           disabled={pendingKey !== null}
-                          onClick={() => toggleGroup(selectedGroupMeta.id, true)}
+                          onClick={() =>
+                            void applyMutation(
+                              `group:${selectedGroupMeta.id}`,
+                              { groupToggle: { group: selectedGroupMeta.id as McpToolGroupId, enabled: true } },
+                              `已启用分组「${selectedGroupMeta.label}」全部工具。`,
+                            )
+                          }
                         >
                           启用本组
                         </Button>
@@ -571,7 +522,13 @@ export function McpManagementScreen() {
                           size="sm"
                           variant="outline"
                           disabled={pendingKey !== null}
-                          onClick={() => toggleGroup(selectedGroupMeta.id, false)}
+                          onClick={() =>
+                            void applyMutation(
+                              `group:${selectedGroupMeta.id}`,
+                              { groupToggle: { group: selectedGroupMeta.id as McpToolGroupId, enabled: false } },
+                              `已禁用分组「${selectedGroupMeta.label}」全部工具。`,
+                            )
+                          }
                         >
                           禁用本组
                         </Button>
@@ -581,7 +538,9 @@ export function McpManagementScreen() {
                       size="sm"
                       variant="outline"
                       disabled={pendingKey !== null}
-                      onClick={() => applyPreset('enable_all')}
+                      onClick={() =>
+                        void applyMutation('preset:enable_all', { presetAction: 'enable_all' }, '已启用全部 MCP 工具。')
+                      }
                     >
                       全部启用
                     </Button>
@@ -589,7 +548,13 @@ export function McpManagementScreen() {
                       size="sm"
                       variant="outline"
                       disabled={pendingKey !== null}
-                      onClick={() => applyPreset('read_only_only')}
+                      onClick={() =>
+                        void applyMutation(
+                          'preset:read_only_only',
+                          { presetAction: 'read_only_only' },
+                          '已切换为仅保留只读工具。',
+                        )
+                      }
                     >
                       仅保留只读
                     </Button>
@@ -598,7 +563,11 @@ export function McpManagementScreen() {
               </div>
 
               <AdminPaginatedList scrollKey="workbench:mcp-tools" rowsReady={Boolean(data)}>
-                <AdminDataTable label={canManage ? 'MCP 工具列表' : '当前账号可用 MCP 功能'} columns={activeColumns} isRefreshing={isRefreshing}>
+                <AdminDataTable
+                  label={canManage ? 'MCP 工具列表' : '当前账号可用 MCP 功能'}
+                  columns={activeColumns}
+                  isRefreshing={isRefreshing}
+                >
                   {(tableColumns, visible) =>
                     filteredTools.length === 0 ? (
                       <AdminDataTableState
@@ -612,7 +581,7 @@ export function McpManagementScreen() {
                         }
                       />
                     ) : (
-                      filteredTools.map((tool) => {
+                      filteredTools.map((tool: McpToolStateItem) => {
                         const opMeta = operationTypeMeta[tool.operationType];
                         return (
                           <TableRow key={tool.name} data-tool-name={tool.name}>
@@ -652,7 +621,13 @@ export function McpManagementScreen() {
                                     checked={tool.enabled}
                                     disabled={Boolean(pendingKey)}
                                     label={`${tool.enabled ? '禁用' : '启用'} ${tool.title}`}
-                                    onToggle={(next) => toggleTool(tool, next)}
+                                    onToggle={(next) =>
+                                      void applyMutation(
+                                        `tool:${tool.name}`,
+                                        { toolToggle: { name: tool.name, enabled: next } },
+                                        `${next ? '已启用' : '已禁用'}工具「${tool.title}」。`,
+                                      )
+                                    }
                                   />
                                 ) : null}
                               </AdminDataTableCell>
@@ -682,7 +657,11 @@ export function McpManagementScreen() {
             confirmLabel="确认关闭"
             pending={pendingKey === 'server'}
             onOpenChange={setConfirmDisableOpen}
-            onConfirm={() => void confirmDisableServer()}
+            onConfirm={() =>
+              void applyMutation('server', { enabled: false }, '已关闭 MCP Server，外部 Agent 工具调用已拦截。').then((u) => {
+                if (u) setConfirmDisableOpen(false);
+              })
+            }
           />
         ) : null}
       </section>

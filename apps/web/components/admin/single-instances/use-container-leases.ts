@@ -3,60 +3,42 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import {
-  fetchOpenStackContainerImages,
-  issueOpenStackContainerProxySession,
-  launchOpenStackSingleContainer,
-  resolveSameOriginContainerProxyUrl,
-  runOpenStackContainerAction,
-  snapshotOpenStackContainer,
+  fetchOpenStackContainerImages, issueOpenStackContainerProxySession, launchOpenStackSingleContainer,
+  resolveSameOriginContainerProxyUrl, runOpenStackContainerAction, snapshotOpenStackContainer,
 } from '@/lib/admin-api';
 import type { OpenStackContainerImage, OpenStackContainerLease } from '@/lib/admin-types';
+import { getErrorMessage } from '@/lib/ui-utils';
 import {
-  buildDefaultContainerCreateForm,
-  parseContainerEnvLines,
-  readContainerLeaseName,
-  sanitizeContainerSnapshotRepoSlug,
-  type ContainerCreateFormState,
-  type ListMode,
+  buildDefaultContainerCreateForm, parseContainerEnvLines, readContainerLeaseName, sanitizeContainerSnapshotRepoSlug,
+  type ContainerCreateFormState, type ListMode,
 } from './single-instance-helpers';
 
-export function useContainerLeases({
-  apiBaseUrl,
-  token,
-  isPageActive,
-  isCreateOpen,
-  supportsSingleContainers,
-  createInstanceKind,
-  canProvision,
-  listMode,
-  isCurrentLaunch,
-  invalidateCache,
-  onCreatedLease,
-  onSetListModeActive,
-  onRefreshRows,
-  onCloseCreate,
-  onNotice,
-  onError,
-  onListError,
-}: {
-  apiBaseUrl: string;
-  token: string | null;
-  isPageActive: boolean;
-  isCreateOpen: boolean;
-  supportsSingleContainers: boolean;
-  createInstanceKind: 'vm' | 'container';
-  canProvision: boolean;
-  listMode: ListMode;
-  isCurrentLaunch: () => boolean;
-  invalidateCache: () => void;
-  onCreatedLease: (lease: OpenStackContainerLease) => void;
-  onSetListModeActive: () => void;
-  onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>;
-  onCloseCreate: () => void;
-  onNotice: (msg: string) => void;
-  onError: (msg: string | null) => void;
-  onListError: (msg: string) => void;
+export function useContainerLeases(p: {
+  apiBaseUrl: string; token: string | null; isPageActive: boolean; isCreateOpen: boolean; supportsSingleContainers: boolean;
+  createInstanceKind: 'vm' | 'container'; canProvision: boolean; listMode: ListMode; isCurrentLaunch: () => boolean;
+  invalidateCache: () => void; onCreatedLease: (lease: OpenStackContainerLease) => void; onSetListModeActive: () => void;
+  onRefreshRows: (token: string, mode: ListMode) => Promise<unknown>; onCloseCreate: () => void;
+  onNotice: (msg: string) => void; onError: (msg: string | null) => void; onListError: (msg: string) => void;
 }) {
+  const {
+    apiBaseUrl,
+    token,
+    isPageActive,
+    isCreateOpen,
+    supportsSingleContainers,
+    createInstanceKind,
+    canProvision,
+    listMode,
+    isCurrentLaunch,
+    invalidateCache,
+    onCreatedLease,
+    onSetListModeActive,
+    onRefreshRows,
+    onCloseCreate,
+    onNotice,
+    onError,
+    onListError,
+  } = p;
   const [containerImages, setContainerImages] = useState<OpenStackContainerImage[]>([]);
   const [containerCreateForm, setContainerCreateForm] = useState<ContainerCreateFormState>(() => buildDefaultContainerCreateForm());
   const [containerCreateBusy, setContainerCreateBusy] = useState(false);
@@ -124,31 +106,31 @@ export function useContainerLeases({
     } finally { if (isCurrentLaunch()) setContainerCreateBusy(false); }
   }
 
-  async function handleOpenContainerProxy(lease: OpenStackContainerLease) {
+  async function withContainerBusy(lease: OpenStackContainerLease, fallback: string, fn: (tok: string) => Promise<void>) {
     if (!token) return;
     setContainerBusyId(lease.instanceId); onError(null);
-    try {
-      const ps = await issueOpenStackContainerProxySession(apiBaseUrl, token, lease.instanceId);
-      const url = resolveSameOriginContainerProxyUrl(ps.proxyPath);
-      if (!url) { onError('返回的容器访问路径无效，请联系管理员检查配置。'); return; }
-      window.open(url, '_blank', 'noopener,noreferrer');
-    } catch (failure: unknown) { if (isCurrentLaunch()) onError(failure instanceof Error ? failure.message : '建立容器 HTTP 反代会话失败。'); }
+    try { await fn(token); }
+    catch (failure: unknown) { if (isCurrentLaunch()) onError(getErrorMessage(failure, fallback)); }
     finally { if (isCurrentLaunch()) setContainerBusyId(null); }
   }
 
-  async function handleContainerAction(lease: OpenStackContainerLease, action: 'start' | 'stop' | 'reset' | 'destroy') {
-    if (!token) return;
-    setContainerBusyId(lease.instanceId); onError(null);
-    try {
-      await runOpenStackContainerAction(apiBaseUrl, token, lease.instanceId, action);
+  const handleOpenContainerProxy = (lease: OpenStackContainerLease) =>
+    withContainerBusy(lease, '建立容器 HTTP 反代会话失败。', async (tok) => {
+      const ps = await issueOpenStackContainerProxySession(apiBaseUrl, tok, lease.instanceId);
+      const url = resolveSameOriginContainerProxyUrl(ps.proxyPath);
+      if (!url) { onError('返回的容器访问路径无效，请联系管理员检查配置。'); return; }
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+
+  const handleContainerAction = (lease: OpenStackContainerLease, action: 'start' | 'stop' | 'reset' | 'destroy') =>
+    withContainerBusy(lease, '容器实例操作失败。', async (tok) => {
+      await runOpenStackContainerAction(apiBaseUrl, tok, lease.instanceId, action);
       if (!isCurrentLaunch()) return;
       onNotice(`容器实例“${readContainerLeaseName(lease)}”${{ start: '已启动', stop: '已停止', reset: '已重置', destroy: '已销毁' }[action]}。`);
       if (action === 'destroy') setContainerDestroyTarget(null);
       invalidateCache();
-      await onRefreshRows(token, listMode);
-    } catch (failure: unknown) { if (isCurrentLaunch()) onError(failure instanceof Error ? failure.message : '容器实例操作失败。'); }
-    finally { if (isCurrentLaunch()) setContainerBusyId(null); }
-  }
+      await onRefreshRows(tok, listMode);
+    });
 
   async function handleContainerSnapshotSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

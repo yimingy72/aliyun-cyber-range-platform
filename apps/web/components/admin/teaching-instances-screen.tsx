@@ -9,11 +9,12 @@ import type { ClassHostRights } from './class-host-access';
 import type { InstanceNode } from './managed-range-nodes';
 import type { TeachingTopologyView } from './teaching-runtime-topology';
 import { AdminRouteLink } from './shared/admin-route-link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { parseAdminReturnTo } from '@/lib/admin-modules';
+import { replaceUrlQuery } from '@/lib/ui-utils';
 import { TableRow } from '@/components/ui/table';
 import { AdminPaginationControls, ADMIN_PAGE_SIZE_OPTIONS, getPagination, useAdminPageSize } from './admin-pagination';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -24,6 +25,7 @@ import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController } from './shared/use-async-helpers';
 import { TeachingConfigSheet } from './teaching-config-sheet';
 import { TeachingInstanceReboot, type RebootReceipt } from './teaching-instance-reboot';
 import styles from './teaching-instances-screen.module.css';
@@ -138,26 +140,14 @@ function InstanceActivity({ mode, endpoint, request, isPlatformAdmin, canControl
 }
 
 function instanceColumns(mode: Mode): readonly AdminDataColumn[] {
-  if (mode === 'single') {
-    return [
-      { id: 'name', label: '实例名称', priority: 'primary', width: '14%', minWidth: '8rem' },
-      { id: 'className', label: '班级', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
-      { id: 'username', label: '学员', priority: 'secondary', width: '11%', minWidth: '7rem' },
-      { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '12%', minWidth: '7rem' },
-      { id: 'questionName', label: '题目', priority: 'detail', width: '12%', minWidth: '7rem' },
-      { id: 'connection', label: 'IP 地址', priority: 'secondary', width: '10%', minWidth: '7.5rem', align: 'left' },
-      { id: 'deadline', label: '使用截止', priority: 'secondary', width: '12%', minWidth: '8.5rem', align: 'left' },
-      { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
-      { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '5.5rem' },
-    ];
-  }
+  const single = mode === 'single';
   return [
-    { id: 'name', label: '编排名称', priority: 'primary', width: '16%', minWidth: '8rem' },
+    { id: 'name', label: single ? '实例名称' : '编排名称', priority: 'primary', width: single ? '14%' : '16%', minWidth: '8rem' },
     { id: 'className', label: '班级', priority: 'tertiary', width: '14%', minWidth: '7.5rem' },
-    { id: 'username', label: '学员', priority: 'secondary', width: '12%', minWidth: '7rem' },
+    { id: 'username', label: '学员', priority: 'secondary', width: single ? '11%' : '12%', minWidth: '7rem' },
     { id: 'taskName', label: '班级任务', priority: 'tertiary', width: '12%', minWidth: '7rem' },
-    { id: 'questionName', label: '题目', priority: 'detail', width: '13%', minWidth: '7rem' },
-    { id: 'connection', label: '节点数', priority: 'secondary', width: '6%', minWidth: '4.5rem', align: 'left' },
+    { id: 'questionName', label: '题目', priority: 'detail', width: single ? '12%' : '13%', minWidth: '7rem' },
+    { id: 'connection', label: single ? 'IP 地址' : '节点数', priority: 'secondary', width: single ? '10%' : '6%', minWidth: single ? '7.5rem' : '4.5rem', align: 'left' },
     { id: 'deadline', label: '使用截止', priority: 'secondary', width: '12%', minWidth: '8.5rem', align: 'left' },
     { id: 'status', label: '状态', priority: 'primary', width: '8%', minWidth: '5.5rem' },
     { id: 'actions', label: '操作', priority: 'primary', width: '7%', minWidth: '5.5rem' },
@@ -231,19 +221,20 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const selectedClass = classes.find(row => row.id === classId);
   const taskId = query.get('taskId') ?? '';
   const [bulkTask, setBulkTask] = useState<string | null>(null);
+  const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
+  const supportsTimingSchedule = supportsTimingByProvider && context.workspace?.capabilities?.powerControl !== false;
+  const supportsExpiryUpdate = supportsTimingByProvider && context.workspace?.capabilities?.expiryUpdate !== false;
   const bulkActions: TeachingBulkAction[] = [];
   if (taskId && classId && readable && context.writableWorkspace && view === 'current') {
     if (api.allowed('teaching.instance.release', classId)) bulkActions.push('release');
-    if (mode === 'single' && api.allowed('teaching.instance.power', classId)) bulkActions.push('economical_stop', 'resume');
-    if (mode === 'single' && api.allowed('teaching.instance.reboot', classId)) bulkActions.push('reboot');
-    const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
-    const supportsTimingSchedule = supportsTimingByProvider && context.workspace?.capabilities?.powerControl !== false;
-    const supportsExpiryUpdate = supportsTimingByProvider && context.workspace?.capabilities?.expiryUpdate !== false;
-    if (mode === 'single' && (supportsTimingSchedule || supportsExpiryUpdate)) {
+    if (mode === 'single') {
+      if (api.allowed('teaching.instance.power', classId)) bulkActions.push('economical_stop', 'resume');
+      if (api.allowed('teaching.instance.reboot', classId)) bulkActions.push('reboot');
       if (supportsTimingSchedule && api.allowed('teaching.instance.schedule', classId)) bulkActions.push('schedule_stop', 'schedule_resume', 'cancel_schedule');
       if (supportsExpiryUpdate && api.allowed('teaching.instance.expiry', classId)) bulkActions.push('expiry');
+    } else if (api.allowed('teaching.instance.node_power', classId)) {
+      bulkActions.push('start', 'stop', 'node_reboot');
     }
-    if (mode === 'range' && api.allowed('teaching.instance.node_power', classId)) bulkActions.push('start', 'stop', 'node_reboot');
   }
   const [searchReset, setSearchReset] = useState(0);
   const [selection, setSelection] = useState<{ id: string; triggerId: string; version?: string } | null>(null);
@@ -253,22 +244,31 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
   const [message, setMessage] = useState('');
   const [exporting, setExporting] = useState<'list' | 'credentials' | null>(null);
   const [exportError, setExportError] = useState<{ kind: 'list' | 'credentials'; message: string } | null>(null);
-  const exportRequest = useRef<AbortController | null>(null);
+  const {
+    controllerRef: exportControllerRef,
+    nextSignal: nextExportSignal,
+    abort: abortExport,
+    clear: clearExportController,
+  } = useAbortController();
   const exportQuery = new URLSearchParams(query);
   exportQuery.delete('page');
   exportQuery.delete('pageSize');
   const exportPath = `${endpoint}/task-export?${exportQuery}`;
-  const canExportCredentials = Boolean(taskId && classId && readable && view === 'current' && context.writableWorkspace
-    && api.allowed('teaching.instance.read', classId) && api.allowed('teaching.instance.export_credentials', classId));
+  const canExportCredentials = Boolean(
+    taskId && classId && readable && view === 'current' && context.writableWorkspace
+      && api.allowed('teaching.instance.read', classId)
+      && api.allowed('teaching.instance.export_credentials', classId),
+  );
   useEffect(() => {
     setExportError(null);
     setExporting(null);
-    return () => { exportRequest.current?.abort(); exportRequest.current = null; };
-  }, [exportPath, canExportCredentials]);
+    return () => {
+      abortExport();
+    };
+  }, [exportPath, canExportCredentials, abortExport]);
   async function downloadTaskList(kind: 'list' | 'credentials') {
-    if (exportRequest.current || kind === 'credentials' && !canExportCredentials) return;
-    const controller = new AbortController();
-    exportRequest.current = controller;
+    if (exportControllerRef.current || (kind === 'credentials' && !canExportCredentials)) return;
+    const controller = nextExportSignal();
     setExporting(kind);
     setExportError(null);
     try {
@@ -277,17 +277,27 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
       } else {
         await api.downloadAttachment(exportPath, `${mode === 'single' ? '任务实例' : '任务编排实例'}清单.csv`, controller.signal);
       }
-      if (!controller.signal.aborted) setMessage(kind === 'credentials' ? '已导出靶机凭据。' : '已导出任务实例清单。');
+      if (!controller.signal.aborted) {
+        setMessage(kind === 'credentials' ? '已导出靶机凭据。' : '已导出任务实例清单。');
+      }
     } catch (failure) {
-      if (!controller.signal.aborted) setExportError({ kind, message: teachingErrorMessage(reason(failure), context.isPlatformAdmin) });
+      if (!controller.signal.aborted) {
+        setExportError({ kind, message: teachingErrorMessage(reason(failure), context.isPlatformAdmin) });
+      }
     } finally {
-      if (exportRequest.current === controller) { exportRequest.current = null; setExporting(null); }
+      if (exportControllerRef.current === controller) {
+        clearExportController(controller);
+        setExporting(null);
+      }
     }
   }
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  const {
+    controllerRef: releaseControllerRef,
+    nextSignal: nextReleaseSignal,
+    clear: clearReleaseController,
+  } = useAbortController();
   function change(values: Record<string, string>) {
     const next = new URLSearchParams(query);
     if (back) next.set('returnTo', back);
@@ -297,7 +307,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     }
     setSelection(null);
     setError('');
-    window.history.replaceState(null, '', `${path}?${next}`);
+    replaceUrlQuery(path, next);
   }
   function clearFilters() {
     change(taskScope ? { search: '', status: '' } : { search: '', status: '', classId: '' });
@@ -320,12 +330,16 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
     setActivityRefresh(version => version + 1);
   }
   async function release(row: Instance) {
-    if (request.current || !canRelease(row) || row.version !== selection?.version || error) return;
-    const controller = new AbortController();
-    request.current = controller;
+    if (releaseControllerRef.current || !canRelease(row) || row.version !== selection?.version || error) return;
+    const controller = nextReleaseSignal();
     setBusy(true);
     try {
-      const result = await api.request<{ status: string }>(`${endpoint}/${encodeURIComponent(row.id)}/release`, 'POST', { expectedVersion: row.version }, controller.signal);
+      const result = await api.request<{ status: string }>(
+        `${endpoint}/${encodeURIComponent(row.id)}/release`,
+        'POST',
+        { expectedVersion: row.version },
+        controller.signal,
+      );
       if (!controller.signal.aborted) {
         setMessage(result.status === 'destroyed' ? '实例已回收。' : '回收请求已受理，可在实例详情核对作业进度。');
         setVerifyingRelease(true);
@@ -339,18 +353,18 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
         list.retry();
       }
     } finally {
-      if (!controller.signal.aborted) { request.current = null; setBusy(false); }
+      if (releaseControllerRef.current === controller) {
+        clearReleaseController(controller);
+        setBusy(false);
+      }
     }
   }
   const close = () => { setTiming(null); setSelection(null); setError(''); };
-  const hostRights = selected && view === 'current' && selected.status === 'running' && context.writableWorkspace && Date.parse(selected.deadline) > Date.now()
+  const isLiveSelected = Boolean(selected && selected.status === 'running' && context.writableWorkspace && Date.parse(selected.deadline) > Date.now());
+  const isLiveCurrent = view === 'current' && isLiveSelected;
+  const hostRights = isLiveCurrent && selected
     ? { credentials: api.allowed('teaching.instance.read_credentials', selected.classId), vnc: api.allowed('teaching.instance.open_vnc', selected.classId) } : null;
-  const supportsTimingByProvider = context.workspace?.provider === 'alibaba_cloud' || context.workspace?.provider === 'openstack';
-  const supportsTeachingTiming = supportsTimingByProvider && (
-    context.workspace?.capabilities?.expiryUpdate !== false || context.workspace?.capabilities?.powerControl !== false
-  );
-  const teachingTiming = mode === 'single' && Boolean(selected && selected.status === 'running' && context.writableWorkspace
-    && supportsTeachingTiming && Date.parse(selected.deadline) > Date.now());
+  const teachingTiming = mode === 'single' && isLiveSelected && (supportsExpiryUpdate || supportsTimingSchedule);
   return <div className="admin-screen admin-pagination-screen"><section className="admin-workbench-surface admin-pagination-surface">
     <AdminPageHeader title={title} action={<>{bulkActions.length > 0 && <Button id="teaching-bulk-open" variant="outline" onClick={() => setBulkTask(taskId)}>批量操作</Button>}
       {taskId && classId && readable && api.allowed('teaching.instance.read', classId) && <Button variant="outline" disabled={Boolean(exporting)} onClick={() => void downloadTaskList('list')}>
@@ -448,7 +462,7 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
         : !list.data ? <p role="status">正在加载…</p>
         : !selected ? <AdminNotice tone="info">此实例已不在当前列表，请返回核对当前或历史实例。</AdminNotice>
         : (() => {
-          const extraMetric: [string, React.ReactNode] | null = mode === 'single' && isPlatformPortMappingMode(selected)
+          const extraMetric: [string, ReactNode] | null = mode === 'single' && isPlatformPortMappingMode(selected)
             ? ['平台映射入口', <PlatformMappedEntryCell key="pm" entries={selected.platformPortMappings} showAll emptyText="暂无" />]
             : mode === 'single' && selected.ip
               ? ['IP 地址', <span key="ip" className="font-mono text-xs tabular-nums">{selected.ip}</span>]
@@ -458,6 +472,20 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
           const canRebuild = selection.version === undefined && context.writableWorkspace && api.allowed('teaching.instance.rebuild', selected.classId);
           const canSchedule = teachingTiming && api.allowed('teaching.instance.schedule', selected.classId);
           const canExpiry = teachingTiming && api.allowed('teaching.instance.expiry', selected.classId);
+          const scopeKey = JSON.stringify([context.profile?.id, context.workspace?.id]);
+          const detailFields: Array<{ label: string; value: ReactNode; wrapClass?: string; ddClass?: string }> = [
+            { label: '班级', value: selected.className, ddClass: 'font-medium text-foreground' },
+            { label: '学员', value: selected.username, ddClass: 'font-mono text-xs text-foreground' },
+            extraMetric
+              ? { label: '作答轮次', value: `第 ${selected.round} 轮`, ddClass: 'text-foreground' }
+              : { label: '使用截止', value: dateLabel(selected.deadline), ddClass: 'font-mono text-xs tabular-nums text-foreground' },
+            { label: '班级任务', value: taskLabel(selected), wrapClass: 'sm:col-span-2', ddClass: 'text-foreground' },
+            extraMetric
+              ? { label: '使用截止', value: dateLabel(selected.deadline), ddClass: 'font-mono text-xs tabular-nums text-foreground' }
+              : { label: '作答轮次', value: `第 ${selected.round} 轮`, ddClass: 'text-foreground' },
+            { label: '题目', value: selected.questionName, wrapClass: extraMetric ? 'sm:col-span-2' : 'sm:col-span-3', ddClass: 'text-foreground' },
+            ...(extraMetric ? [{ label: extraMetric[0], value: extraMetric[1], ddClass: 'text-foreground' }] : []),
+          ];
           return <>
             <div className="shrink-0 overflow-hidden rounded-[var(--radius)] border border-border bg-card">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3.5 py-2">
@@ -475,40 +503,12 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
                 ) : null}
               </div>
               <dl className="grid grid-cols-1 gap-x-5 gap-y-2.5 px-3.5 py-3 text-sm sm:grid-cols-3 [&_dd]:min-w-0 [&_dd]:wrap-anywhere [&_dt]:text-xs [&_dt]:text-muted-foreground">
-                <div className="grid gap-0.5">
-                  <dt>班级</dt>
-                  <dd className="font-medium text-foreground">{selected.className}</dd>
-                </div>
-                <div className="grid gap-0.5">
-                  <dt>学员</dt>
-                  <dd className="font-mono text-xs text-foreground">{selected.username}</dd>
-                </div>
-                <div className="grid gap-0.5">
-                  <dt>{extraMetric ? '作答轮次' : '使用截止'}</dt>
-                  <dd className={extraMetric ? 'text-foreground' : 'font-mono text-xs tabular-nums text-foreground'}>
-                    {extraMetric ? `第 ${selected.round} 轮` : dateLabel(selected.deadline)}
-                  </dd>
-                </div>
-                <div className="grid gap-0.5 sm:col-span-2">
-                  <dt>班级任务</dt>
-                  <dd className="text-foreground">{taskLabel(selected)}</dd>
-                </div>
-                <div className="grid gap-0.5">
-                  <dt>{extraMetric ? '使用截止' : '作答轮次'}</dt>
-                  <dd className={extraMetric ? 'font-mono text-xs tabular-nums text-foreground' : 'text-foreground'}>
-                    {extraMetric ? dateLabel(selected.deadline) : `第 ${selected.round} 轮`}
-                  </dd>
-                </div>
-                <div className={extraMetric ? 'grid gap-0.5 sm:col-span-2' : 'grid gap-0.5 sm:col-span-3'}>
-                  <dt>题目</dt>
-                  <dd className="text-foreground">{selected.questionName}</dd>
-                </div>
-                {extraMetric ? (
-                  <div className="grid gap-0.5">
-                    <dt>{extraMetric[0]}</dt>
-                    <dd className="text-foreground">{extraMetric[1]}</dd>
+                {detailFields.map((field) => (
+                  <div key={field.label} className={`grid gap-0.5 ${field.wrapClass ?? ''}`}>
+                    <dt>{field.label}</dt>
+                    <dd className={field.ddClass}>{field.value}</dd>
                   </div>
-                ) : null}
+                ))}
                 {selection.version !== undefined && <div className="grid gap-1 border-t border-border/60 pt-2.5 sm:col-span-3">
                   <dt>最近作业</dt>
                   <dd>{selected.job ? <div className="flex flex-wrap items-center gap-2"><span>{jobTypes[selected.job.type] ?? '实例作业'}</span><StatusBadge status={selected.job.status} /><time className="font-mono text-xs tabular-nums" dateTime={selected.job.updatedAt}>{dateLabel(selected.job.updatedAt)}</time></div> : '暂无作业记录'}</dd>
@@ -516,23 +516,17 @@ function InstanceList({ mode, context }: { mode: Mode; context: ReturnType<typeo
               </dl>
             </div>
             {mode === 'single' && view === 'current' && <TeachingInstanceReboot key={selected.id} request={api.request} instanceId={selected.id}
-              version={selected.version} canReboot={selected.canReboot === true} operation={selected.rebootOperation}
-              scope={JSON.stringify([context.profile?.id, context.workspace?.id])} />}
+              version={selected.version} canReboot={selected.canReboot === true} operation={selected.rebootOperation} scope={scopeKey} />}
             {mode === 'single' && view === 'current' && api.allowed('teaching.instance.power', selected.classId)
               && <TeachingInstancePower key={`power:${selected.id}`} request={api.request} instanceId={selected.id}
-                version={selected.version} action={context.writableWorkspace ? selected.powerAction : null}
-                scope={JSON.stringify([context.profile?.id, context.workspace?.id])} onRefresh={list.retry} />}
+                version={selected.version} action={context.writableWorkspace ? selected.powerAction : null} scope={scopeKey} onRefresh={list.retry} />}
             {selection.version === undefined && <InstanceActivity key={`${selected.id}:${selected.version}:${activityRefresh}`} mode={mode}
               endpoint={`${endpoint}/${encodeURIComponent(selected.id)}`} request={api.request} isPlatformAdmin={context.isPlatformAdmin}
-              scope={JSON.stringify([context.profile?.id, context.workspace?.id])}
-              hostRights={hostRights?.credentials || hostRights?.vnc ? hostRights : undefined} name={selected.name} deadline={selected.deadline}
-              resetDeadline={mode === 'range' && view === 'current' && selected.status === 'running' && context.writableWorkspace &&
-                Date.parse(selected.deadline) > Date.now() && api.allowed('teaching.instance.node_reset', selected.classId) ? selected.deadline : undefined}
-              canEditTopology={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
-                && context.writableWorkspace && api.allowed('teaching.instance.topology_write', selected.classId)}
+              scope={scopeKey} hostRights={hostRights?.credentials || hostRights?.vnc ? hostRights : undefined} name={selected.name} deadline={selected.deadline}
+              resetDeadline={mode === 'range' && isLiveCurrent && api.allowed('teaching.instance.node_reset', selected.classId) ? selected.deadline : undefined}
+              canEditTopology={mode === 'range' && isLiveCurrent && api.allowed('teaching.instance.topology_write', selected.classId)}
               canReadTopology={mode === 'range' && api.allowed('teaching.instance.topology_read', selected.classId)}
-              canControlNodes={mode === 'range' && view === 'current' && selected.status === 'running' && Date.parse(selected.deadline) > Date.now()
-                && context.writableWorkspace && api.allowed('teaching.instance.node_power', selected.classId)} />}
+              canControlNodes={mode === 'range' && isLiveCurrent && api.allowed('teaching.instance.node_power', selected.classId)} />}
             {selection.version === selected.version && canRelease(selected) && <AdminNotice tone="warning">确认回收后，{selected.username} 将失去此实例和其中未保存的数据。</AdminNotice>}
           </>;
         })()}

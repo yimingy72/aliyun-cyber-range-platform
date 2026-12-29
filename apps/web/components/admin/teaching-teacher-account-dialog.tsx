@@ -1,12 +1,16 @@
 'use client';
 import { createClientUuid } from '@/lib/client-uuid';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { operationState, type IdentityOperation } from '@/lib/platform-accounts-api';
-import { fetchTeachingTeacherOperation, retryTeachingTeacherOperation, submitTeachingTeacherAccount, type TeachingTeacherAccount } from '@/lib/teaching-api';
+import {
+  fetchTeachingTeacherOperation, retryTeachingTeacherOperation, submitTeachingTeacherAccount,
+  type TeachingTeacherAccount,
+} from '@/lib/teaching-api';
+import { getErrorMessage } from '@/lib/ui-utils';
 import { IdentityOperationPanel } from './identity-operation-panel';
 import { PasswordResetInputField, validateCustomPassword } from './password-reset-controls';
 import { PasswordResetOperationView, useOperationPolling } from './shared/password-reset-operation-view';
@@ -14,16 +18,19 @@ import { TeachingConfigSheet } from './teaching-config-sheet';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminFormField } from './shared/admin-form-field';
 import { AdminNotice } from './shared/admin-notice';
+import { useAbortController, useLatestRef } from './shared/use-async-helpers';
 
-export type TeacherAccountAction = { kind: 'create' }
+export type TeacherAccountAction =
+  | { kind: 'create' }
   | { kind: 'edit' | 'password' | 'status'; teacher: TeachingTeacherAccount }
   | { kind: 'receipt'; operationId: string; triggerId?: string };
 
 const actionLabels = { create: '新建教师', edit: '重命名', password: '重置密码', status: '修改状态', receipt: '账号操作' };
-const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
+const message = (error: unknown) => getErrorMessage(error, '操作失败，请重试。');
 
 export function TeacherAccountDialog({ action, token, workspaceId, writable, onClose, onUpdate, onNotice }: {
-  action: TeacherAccountAction; token: string; workspaceId: string; writable: boolean; onClose: () => void; onUpdate: () => void; onNotice: (message: string) => void;
+  action: TeacherAccountAction; token: string; workspaceId: string; writable: boolean;
+  onClose: () => void; onUpdate: () => void; onNotice: (message: string) => void;
 }) {
   const teacher = 'teacher' in action ? action.teacher : null;
   const [username, setUsername] = useState('');
@@ -34,20 +41,19 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
   const [busy, setBusy] = useState(false);
   const [frozen, setFrozen] = useState<Parameters<typeof submitTeachingTeacherAccount>[2] | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const request = useRef<AbortController | null>(null);
+  const { controllerRef, nextSignal, abort, clear } = useAbortController();
   const operationId = action.kind === 'receipt' ? action.operationId : null;
   const isPasswordReset = action.kind === 'password';
-  const options = useRef({ token, workspaceId, onUpdate, onNotice, isPasswordReset });
-  options.current = { token, workspaceId, onUpdate, onNotice, isPasswordReset };
-  const load = useCallback(async (id: string) => {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
+  const options = useLatestRef({ token, workspaceId, onUpdate, onNotice, isPasswordReset });
+
+  const runOperationFetch = useCallback(async (task: (signal: AbortSignal, cur: typeof options.current) => Promise<IdentityOperation>) => {
+    if (controllerRef.current) return;
+    const controller = nextSignal();
     setBusy(true);
     setError(null);
     try {
       const current = options.current;
-      const result = await fetchTeachingTeacherOperation(resolveAdminApiBaseUrl(), current.token, id, { workspaceId: current.workspaceId, signal: controller.signal });
+      const result = await task(controller.signal, current);
       if (!controller.signal.aborted) {
         setOperation(result);
         current.onUpdate();
@@ -56,18 +62,26 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
     } catch (failure) {
       if (!controller.signal.aborted) setError(message(failure));
     } finally {
-      if (request.current === controller) request.current = null;
+      clear(controller);
       if (!controller.signal.aborted) setBusy(false);
     }
-  }, []);
+  }, [clear, controllerRef, nextSignal, options]);
+
+  const load = useCallback(
+    (id: string) =>
+      runOperationFetch((signal, cur) =>
+        fetchTeachingTeacherOperation(resolveAdminApiBaseUrl(), cur.token, id, { workspaceId: cur.workspaceId, signal }),
+      ),
+    [runOperationFetch],
+  );
+
   useEffect(() => {
     if (operationId) void load(operationId);
-    return () => { request.current?.abort(); request.current = null; };
-  }, [load, operationId]);
+    return () => abort();
+  }, [load, operationId, abort]);
 
   const passwordError = isPasswordReset ? validateCustomPassword(password) : null;
-  const resetState = isPasswordReset && operation ? operationState(operation) : null;
-  const resetTerminal = resetState?.terminal ?? true;
+  const resetTerminal = isPasswordReset && operation ? operationState(operation).terminal : true;
 
   useOperationPolling(
     isPasswordReset && Boolean(operation) && !resetTerminal && !busy && !operation?.errorCode && !reconciling,
@@ -81,43 +95,28 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
     (failure) => setError(message(failure)),
   );
 
-  async function retryResetOperation() {
-    if (!operation || busy || request.current || !writable || !operation.allowedActions.includes('retry')) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await retryTeachingTeacherOperation(resolveAdminApiBaseUrl(), token, operation.id, { workspaceId, signal: controller.signal });
-      if (!controller.signal.aborted) {
-        setOperation(result);
-        onUpdate();
-        if (operationState(result).tone === 'success') onNotice('密码已重置。');
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(message(failure));
-    } finally {
-      if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
   const wantsName = action.kind === 'create' || action.kind === 'edit';
   const status = teacher?.status === 'active' ? 'disabled' : 'active';
-  const title = action.kind === 'status' ? status === 'disabled' ? '禁用教师账号' : '启用教师账号' : actionLabels[action.kind];
-  const invalid = wantsName && !displayName.trim()
-    || action.kind === 'create' && !/^[a-zA-Z0-9._@-]{1,64}$/.test(username.trim())
+  const title = action.kind === 'status' ? (status === 'disabled' ? '禁用教师账号' : '启用教师账号') : actionLabels[action.kind];
+  const invalid =
+    (wantsName && !displayName.trim())
+    || (action.kind === 'create' && !/^[a-zA-Z0-9._@-]{1,64}$/.test(username.trim()))
     || Boolean(passwordError);
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (request.current || !writable || invalid || action.kind === 'receipt') return;
+    if (controllerRef.current || !writable || invalid || action.kind === 'receipt') return;
     const id = frozen?.operationId ?? createClientUuid();
-    const command = frozen ?? (action.kind === 'create' ? { action: 'create', operationId: id, username: username.trim(), displayName: displayName.trim() }
-      : action.kind === 'edit' ? { action: 'edit', id: action.teacher.id, operationId: id, displayName: displayName.trim(), expectedVersion: action.teacher.version }
-      : action.kind === 'status' ? { action: 'status', id: action.teacher.id, operationId: id, status }
-      : { action: 'password', id: action.teacher.id, operationId: id, ...(password ? { password } : {}) }) satisfies Parameters<typeof submitTeachingTeacherAccount>[2];
-    const controller = new AbortController();
-    request.current = controller;
+    const command = (frozen ?? (
+      action.kind === 'create'
+        ? { action: 'create', operationId: id, username: username.trim(), displayName: displayName.trim() }
+        : action.kind === 'edit'
+          ? { action: 'edit', id: action.teacher.id, operationId: id, displayName: displayName.trim(), expectedVersion: action.teacher.version }
+          : action.kind === 'status'
+            ? { action: 'status', id: action.teacher.id, operationId: id, status }
+            : { action: 'password', id: action.teacher.id, operationId: id, ...(password ? { password } : {}) }
+    )) satisfies Parameters<typeof submitTeachingTeacherAccount>[2];
+    const controller = nextSignal();
     setBusy(true);
     setError(null);
     try {
@@ -134,98 +133,107 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(message(failure));
-        if (!(failure instanceof Error && 'status' in failure && typeof failure.status === 'number' && failure.status >= 400 && failure.status < 500)) setFrozen(command);
+        if (!(failure instanceof Error && 'status' in failure && typeof failure.status === 'number' && failure.status >= 400 && failure.status < 500)) {
+          setFrozen(command);
+        }
         onUpdate();
       }
     } finally {
-      if (request.current === controller) request.current = null;
+      clear(controller);
       if (!controller.signal.aborted) setBusy(false);
     }
   }
 
-  const returnFocusId = action.kind === 'create' ? 'create-teaching-teacher'
-    : action.kind === 'receipt' ? action.triggerId ?? `teacher-receipt-${action.operationId}`
-    : `teacher-more-${action.teacher.id}`;
+  const returnFocusId = action.kind === 'create'
+    ? 'create-teaching-teacher'
+    : action.kind === 'receipt'
+      ? (action.triggerId ?? `teacher-receipt-${action.operationId}`)
+      : `teacher-more-${action.teacher.id}`;
   const isRename = action.kind === 'edit';
   const dialogTitle = isRename ? '重命名' : teacher ? `${title} · ${teacher.displayName || teacher.username}` : title;
-  const dialogFooter = operation || action.kind === 'receipt'
-    ? <Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
-    : <><Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button><Button type="submit" form="teaching-teacher-command"
-      disabled={busy || !writable || invalid}>{busy ? '正在提交…' : frozen ? '重试原操作' : action.kind === 'create' ? '创建账号' : isPasswordReset ? '确认重置' : '确认'}</Button></>;
+  const dialogFooter = operation || action.kind === 'receipt' ? (
+    <Button type="button" variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
+  ) : (
+    <>
+      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
+      <Button type="submit" form="teaching-teacher-command" disabled={busy || !writable || invalid}>
+        {busy ? '正在提交…' : frozen ? '重试原操作' : action.kind === 'create' ? '创建账号' : isPasswordReset ? '确认重置' : '确认'}
+      </Button>
+    </>
+  );
 
   if (isPasswordReset) {
-    const resetBody = operation ? (
-      <PasswordResetOperationView
-        operation={operation}
-        token={token}
-        kind="teacher-operation"
-        workspaceId={workspaceId}
-        writable={writable}
-        busy={busy}
-        error={error}
-        reconciling={reconciling}
-        onReconcilingChange={setReconciling}
-        onRestart={() => { setOperation(null); setError(null); setFrozen(null); }}
-        onRefresh={() => void load(operation.id)}
-        onRetry={() => void retryResetOperation()}
-        onReconcileComplete={(value) => {
-          setReconciling(false);
-          setOperation(value);
-          onUpdate();
-          onNotice('核验结果已提交，请查看重置结果。');
-        }}
-      />
-    ) : (
-      <form id="teaching-teacher-command" className="grid gap-3.5" onSubmit={event => void submit(event)}>
-        <PasswordResetInputField
-          id="teacher-reset-password"
-          value={password}
-          disabled={busy || Boolean(frozen)}
-          error={passwordError}
-          onChange={next => {
-            setPassword(next);
-            if (error) setError(null);
-          }}
-        />
-        {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
-        {frozen ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>
-              查询原操作
-            </Button>
-          </div>
-        ) : null}
-      </form>
-    );
-
     return (
       <AdminDialog
-        open
-        size="standard"
-        title={dialogTitle}
-        closeLabel={`关闭${dialogTitle}`}
-        pending={busy}
-        returnFocusId={returnFocusId}
-        onOpenChange={open => { if (!open) onClose(); }}
-        footer={dialogFooter}
+        open size="standard" title={dialogTitle} closeLabel={`关闭${dialogTitle}`} pending={busy} returnFocusId={returnFocusId}
+        onOpenChange={(open) => { if (!open) onClose(); }} footer={dialogFooter}
       >
-        {resetBody}
+        {operation ? (
+          <PasswordResetOperationView
+            operation={operation} token={token} kind="teacher-operation" workspaceId={workspaceId} writable={writable}
+            busy={busy} error={error} reconciling={reconciling} onReconcilingChange={setReconciling}
+            onRestart={() => { setOperation(null); setError(null); setFrozen(null); }}
+            onRefresh={() => void load(operation.id)}
+            onRetry={() => {
+              if (!writable || !operation.allowedActions.includes('retry')) return;
+              void runOperationFetch((signal, cur) =>
+                retryTeachingTeacherOperation(resolveAdminApiBaseUrl(), cur.token, operation.id, { workspaceId: cur.workspaceId, signal }),
+              );
+            }}
+            onReconcileComplete={(value) => {
+              setReconciling(false);
+              setOperation(value);
+              onUpdate();
+              onNotice('核验结果已提交，请查看重置结果。');
+            }}
+          />
+        ) : (
+          <form id="teaching-teacher-command" className="grid gap-3.5" onSubmit={(e) => void submit(e)}>
+            <PasswordResetInputField
+              id="teacher-reset-password" value={password} disabled={busy || Boolean(frozen)} error={passwordError}
+              onChange={(next) => { setPassword(next); if (error) setError(null); }}
+            />
+            {error ? <AdminNotice tone="error">{error}</AdminNotice> : null}
+            {frozen ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>
+              </div>
+            ) : null}
+          </form>
+        )}
       </AdminDialog>
     );
   }
 
-  const body = operation ? <IdentityOperationPanel operation={operation} token={token} writable={writable} teacherWorkspaceId={workspaceId}
-    onUpdate={value => { setOperation(value); onUpdate(); }} onNotice={onNotice} />
-    : action.kind === 'receipt' ? busy ? <p role="status">正在查询进度…</p> : <AdminNotice tone="error"
-      actions={<Button size="sm" variant="outline" onClick={() => void load(action.operationId)}>重试</Button>}>{error ?? '操作记录不可用。'}</AdminNotice>
-    : <form id="teaching-teacher-command" className={isRename ? 'grid gap-3' : 'grid gap-4'} onSubmit={event => void submit(event)}>
-      {action.kind === 'create' ? <AdminFormField label="用户名" htmlFor="teacher-username">
-        <Input id="teacher-username" required pattern="[a-zA-Z0-9._@\\-]{1,64}" maxLength={64} disabled={busy || Boolean(frozen)} value={username}
-          onChange={event => setUsername(event.currentTarget.value)} autoComplete="off" />
-      </AdminFormField> : null}
-      {wantsName ? <AdminFormField label="教师姓名" htmlFor="teacher-name">
-        <Input id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)} value={displayName} onChange={event => setDisplayName(event.currentTarget.value)} />
-      </AdminFormField> : null}
+  const body = operation ? (
+    <IdentityOperationPanel
+      operation={operation} token={token} writable={writable} teacherWorkspaceId={workspaceId}
+      onUpdate={(value) => { setOperation(value); onUpdate(); }} onNotice={onNotice}
+    />
+  ) : action.kind === 'receipt' ? (
+    busy ? <p role="status">正在查询进度…</p> : (
+      <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => void load(action.operationId)}>重试</Button>}>
+        {error ?? '操作记录不可用。'}
+      </AdminNotice>
+    )
+  ) : (
+    <form id="teaching-teacher-command" className={isRename ? 'grid gap-3' : 'grid gap-4'} onSubmit={(e) => void submit(e)}>
+      {action.kind === 'create' ? (
+        <AdminFormField label="用户名" htmlFor="teacher-username">
+          <Input
+            id="teacher-username" required pattern="[a-zA-Z0-9._@\\-]{1,64}" maxLength={64}
+            disabled={busy || Boolean(frozen)} value={username} onChange={(e) => setUsername(e.currentTarget.value)} autoComplete="off"
+          />
+        </AdminFormField>
+      ) : null}
+      {wantsName ? (
+        <AdminFormField label="教师姓名" htmlFor="teacher-name">
+          <Input
+            id="teacher-name" required maxLength={80} disabled={busy || Boolean(frozen)}
+            value={displayName} onChange={(e) => setDisplayName(e.currentTarget.value)}
+          />
+        </AdminFormField>
+      ) : null}
       {action.kind === 'status' && teacher ? (
         <div className="grid gap-3.5">
           <dl className="admin-dialog-summary">
@@ -234,24 +242,31 @@ export function TeacherAccountDialog({ action, token, workspaceId, writable, onC
               <><dt>教师姓名</dt><dd>{teacher.displayName}</dd></>
             ) : null}
           </dl>
-          {status === 'disabled' ? (
-            <AdminNotice tone="warning">确认禁用该教师账号？原班级关系将保留。</AdminNotice>
-          ) : (
-            <p className="text-sm leading-relaxed text-foreground">确认启用该教师账号？</p>
-          )}
+          {status === 'disabled'
+            ? <AdminNotice tone="warning">确认禁用该教师账号？原班级关系将保留。</AdminNotice>
+            : <p className="text-sm leading-relaxed text-foreground">确认启用该教师账号？</p>}
         </div>
       ) : null}
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
-      {frozen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>}
-    </form>;
+      {frozen && (
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void load(frozen.operationId)}>查询原操作</Button>
+      )}
+    </form>
+  );
 
   if ((isRename || action.kind === 'status') && !operation) {
-    return <AdminDialog open size="compact" title={dialogTitle} closeLabel={isRename ? '关闭重命名' : `关闭${dialogTitle}`} pending={busy} returnFocusId={returnFocusId}
-      onOpenChange={open => { if (!open) onClose(); }} footer={dialogFooter}>
-      {body}
-    </AdminDialog>;
+    return (
+      <AdminDialog
+        open size="compact" title={dialogTitle} closeLabel={isRename ? '关闭重命名' : `关闭${dialogTitle}`}
+        pending={busy} returnFocusId={returnFocusId} onOpenChange={(open) => { if (!open) onClose(); }} footer={dialogFooter}
+      >
+        {body}
+      </AdminDialog>
+    );
   }
-  return <TeachingConfigSheet title={dialogTitle} pending={busy} onClose={onClose} returnFocusId={returnFocusId} footer={dialogFooter}>
-    {body}
-  </TeachingConfigSheet>;
+  return (
+    <TeachingConfigSheet title={dialogTitle} pending={busy} onClose={onClose} returnFocusId={returnFocusId} footer={dialogFooter}>
+      {body}
+    </TeachingConfigSheet>
+  );
 }
