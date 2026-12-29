@@ -1,5 +1,5 @@
 import { PrismaService } from '../src/database/prisma.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 
 // Opt-in isolated PostgreSQL only; never point this variable at a production database.
@@ -7,14 +7,14 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
 (enabled ? describe : describe.skip)('atomic automatic-destroy intake with real PostgreSQL', () => {
   const first = new PrismaService({ datasourceUrl: process.env.NATIVE_BATCH_TEST_DATABASE_URL });
   const second = new PrismaService({ datasourceUrl: process.env.NATIVE_BATCH_TEST_DATABASE_URL });
-  const a = new PrismaAdminRepository(first), b = new PrismaAdminRepository(second);
+  const a = new AdminTransactionsService(first), b = new AdminTransactionsService(second);
   afterAll(async () => { await first.$disconnect(); await second.$disconnect(); });
   async function fixture() {
     const instance = await a.createRangeInstance({ name: 'expiry-transaction-fixture', instanceMode: 'single',
       status: 'creating', expiresAt: '2000-01-01T00:00:00Z' });
-    const job = await a.createProvisionJob({ rangeInstanceId: instance.id, jobType: 'refresh_status', triggeredBy: 'fixture' });
+    const job = await first.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'refresh_status', triggeredBy: 'fixture' } });
     await a.claimProvisionJob(job.id, new Date());
-    await a.updateRangeInstance(instance.id, { lastJobId: job.id });
+    await first.rangeInstance.update({ where: { id: instance.id }, data: { lastJobId: job.id } });
     return { instance, job };
   }
   it('rolls back supersession and new job insertion when the final instance write fails', async () => {
@@ -24,15 +24,15 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
       return query(args);
     } } } });
     try {
-      await expect(new PrismaAdminRepository(failing as unknown as PrismaService)
+      await expect(new AdminTransactionsService(failing as unknown as PrismaService)
         .queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() })).rejects.toThrow('fixture final write failure');
-      expect(await b.getProvisionJobById(f.job.id)).toMatchObject({ status: 'running' });
-      expect(await b.getRangeInstanceById(f.instance.id)).toMatchObject({ status: 'creating', lastJobId: f.job.id });
+      expect(await second.provisionJob.findUnique({ where: { id: f.job.id } })).toMatchObject({ status: 'running' });
+      expect(await second.rangeInstance.findUnique({ where: { id: f.instance.id } })).toMatchObject({ status: 'creating', lastJobId: f.job.id });
       expect(await second.provisionJob.count({ where: { rangeInstanceId: f.instance.id } })).toBe(1);
       const queued = await b.queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() });
       expect(queued).toMatchObject({ jobType: 'destroy', triggeredBy: 'system:auto-expire' });
-      expect(await a.getProvisionJobById(f.job.id)).toMatchObject({ status: 'failed' });
-      expect(await a.getRangeInstanceById(f.instance.id)).toMatchObject({ status: 'pending_destroy', lastJobId: queued!.id });
+      expect(await first.provisionJob.findUnique({ where: { id: f.job.id } })).toMatchObject({ status: 'failed' });
+      expect(await first.rangeInstance.findUnique({ where: { id: f.instance.id } })).toMatchObject({ status: 'pending_destroy', lastJobId: queued!.id });
       expect(await a.queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() })).toBeNull();
       expect(await second.provisionJob.count({ where: { rangeInstanceId: f.instance.id } })).toBe(2);
     } finally { await first.rangeInstance.delete({ where: { id: f.instance.id } }); }
@@ -51,7 +51,7 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
   it('allows only one destroy intake when two connections race', async () => {
     const f = await fixture();
     try {
-      const results = await Promise.all([a, b].map(repository => repository.queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() })));
+      const results = await Promise.all([a, b].map(tx => tx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() })));
       expect(results.filter(Boolean)).toHaveLength(1);
       expect(await second.provisionJob.count({ where: { rangeInstanceId: f.instance.id, jobType: 'destroy' } })).toBe(1);
     } finally { await first.rangeInstance.delete({ where: { id: f.instance.id } }); }
@@ -66,7 +66,6 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
       const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
       enter(backend.pid);
       await gate;
-      // This is the existing commitSingleInstanceClaim order: job -> instance.
       await tx.$queryRaw`SELECT id FROM "RangeInstance" WHERE id = ${f.instance.id} FOR UPDATE`;
       await tx.provisionJob.update({ where: { id: f.job.id }, data: { status: 'succeeded', finishedAt: new Date() } });
     }, { timeout: 10_000 });
@@ -75,7 +74,6 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
     const queued = a.queueExpiredSingleInstanceDestroy({ rangeInstanceId: f.instance.id, now: new Date() });
     const queuedOutcome = queued.then(result => ({ result, error: null }), error => ({ result: null, error }));
     try {
-      // Observe the real lock wait, instead of guessing scheduling with a sleep.
       let waiting = false;
       const deadline = Date.now() + 3_000;
       while (!waiting && Date.now() < deadline) {
@@ -89,7 +87,7 @@ const enabled = Boolean(process.env.NATIVE_BATCH_TEST_DATABASE_URL);
       release();
       expect(await completionOutcome).toEqual({ error: null });
       expect(await queuedOutcome).toMatchObject({ error: null, result: { jobType: 'destroy' } });
-      expect(await a.getProvisionJobById(f.job.id)).toMatchObject({ status: 'succeeded' });
+      expect(await first.provisionJob.findUnique({ where: { id: f.job.id } })).toMatchObject({ status: 'succeeded' });
       expect(await second.provisionJob.count({ where: { rangeInstanceId: f.instance.id, jobType: 'destroy' } })).toBe(1);
     } finally {
       release();

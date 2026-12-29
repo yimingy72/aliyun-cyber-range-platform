@@ -1,7 +1,7 @@
 import { RangeNetworkDiagnosticsService } from '../src/admin/range-network-diagnostics.service';
 import { RangeInstancesService } from '../src/admin/range-instances.service';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 import { signAliyunRpcQuery } from '../src/admin/image-catalog-rpc-signer';
 
 const accountUid = '1234567890123456';
@@ -214,9 +214,9 @@ describe('Range network diagnostics scope and data', () => {
 describe('Range details diagnostic opt-in', () => {
   afterEach(() => jest.restoreAllMocks());
   it('default reads never invoke diagnostics, while opt-in uses only the already authorized instance', async () => {
-    const repository = createMemoryAdminRepository(); const instance = await repository.createRangeInstance({ ownerUserId: user.id, name: 'owned-range' });
+    const { prisma } = createPrismaStub(); const instance = await prisma.rangeInstance.create({ data: { ownerUserId: user.id, name: 'owned-range' } });
     const diagnostics = { get: jest.fn().mockResolvedValue({ status: 'succeeded', instances: [{ nodeId: 'entry', status: 'Running' }] }) };
-    const service = new RangeInstancesService(repository, new RangeTemplatesService(repository), {} as never, {} as never, {} as never, diagnostics as never);
+    const service = new RangeInstancesService(prisma, new RangeTemplatesService(prisma), {} as never, {} as never, {} as never, diagnostics as never);
     await service.getById(instance.id, user); expect(diagnostics.get).not.toHaveBeenCalled();
     await service.getById(instance.id, user, { includeNetworkDiagnostics: true }); expect(diagnostics.get).toHaveBeenCalledTimes(1);
     await expect(service.getById(instance.id, { id: 'bob', role: 'user' }, { includeNetworkDiagnostics: true })).rejects.toThrow(); expect(diagnostics.get).toHaveBeenCalledTimes(1);

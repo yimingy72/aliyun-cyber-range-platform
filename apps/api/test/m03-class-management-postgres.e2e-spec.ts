@@ -1,5 +1,4 @@
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
@@ -520,11 +519,6 @@ const databaseUrl = process.env.M03_TEST_DATABASE_URL;
             if (!identities.get(subject)?.enabled) throw new UnauthorizedException('Fixture identity is disabled');
             return { username: identities.get(subject)!.username };
           },
-        } },
-        { provide: ADMIN_REPOSITORY, useValue: {
-          getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({
-            where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } },
-          }),
         } },
       ],
     }).compile();

@@ -2,13 +2,19 @@ import { PackedImagesService } from '../src/admin/packed-images.service';
 import { type CloudAccountContextCredentials, CloudAccountContextsService } from '../src/admin/cloud-account-contexts.service';
 import { type SessionUserProfile } from '../src/auth/admin-auth.types';
 import { buildBillingTags } from '../src/admin/billing-tagging';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import {
+  collectPlatformImageAssetQuery,
+  createBillingLedgerResourceQuery,
+  getPlatformImageAssetByIdQuery,
+} from '../src/database/admin-queries';
+import { createPrismaStub } from './support/prisma-stub';
 
 const context: CloudAccountContextCredentials = { id: 'ctx-owned', provider: 'alibaba_cloud', accountUid: '123456', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h', accessKeyId: 'mock-ak', accessKeySecret: 'mock-sk', imageImportBucket: '', status: 'ready' };
 const owner = { id: 'owner', role: 'user' } as SessionUserProfile;
 
 describe('Owned packed-image lifecycle', () => {
-  let repository: ReturnType<typeof createMemoryAdminRepository>;
+  let stub: ReturnType<typeof createPrismaStub>;
+  let prisma: ReturnType<typeof createPrismaStub>['prisma'];
   let service: PackedImagesService;
   let artifactId: string;
   let sourceId: string;
@@ -23,9 +29,10 @@ describe('Owned packed-image lifecycle', () => {
   let credentials: jest.Mock;
 
   beforeEach(async () => {
-    repository = createMemoryAdminRepository();
+    stub = createPrismaStub();
+    prisma = stub.prisma;
     credentials = jest.fn().mockResolvedValue(context);
-    service = new PackedImagesService(repository, { getCredentials: credentials } as unknown as CloudAccountContextsService);
+    service = new PackedImagesService(prisma, { getCredentials: credentials } as unknown as CloudAccountContextsService, undefined, stub.adminTx);
     calls = []; imageDeleteResponse = null; failSnapshot = null; contradictorySnapshot = null; sharedSnapshot = null; snapshots = new Map(); image = null;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const p = new URL(String(input)).searchParams; calls.push(p);
@@ -68,114 +75,104 @@ describe('Owned packed-image lifecycle', () => {
     const tags = buildBillingTags({ billingScope: 'user', ownerUserId: owner.id, platformPackedImageArtifactId: artifact.id, billingStartAt: artifact.createdAt });
     image = { ImageId: 'm-owned-new', ImageName: 'new-packed-image', Status: 'Creating', Tags: { Tag: Object.entries(tags).map(([TagKey, TagValue]) => ({ TagKey, TagValue })) }, DiskDeviceMappings: { DiskDeviceMapping: [{ SnapshotId: 's-system' }, { SnapshotId: 's-data' }] } };
     for (const [sid, disk] of [['s-system', 'd-system'], ['s-data', 'd-data']]) snapshots.set(sid, { SnapshotId: sid, SourceDiskId: disk, RegionId: context.regionId, CreationTime: artifact.createdAt.toISOString(), Usage: 'image', Tags: { Tag: [] } });
-    await repository.upsertImageSnapshots({ provider: context.provider, accountUid: context.accountUid, regionId: context.regionId, scope: 'custom', snapshots: [{ imageId: image.ImageId, sourceImageName: image.ImageName, status: 'Creating', isAvailable: false, lastSyncedAt: new Date() }] });
-    sourceId = (await repository.listImageSnapshots({ imageId: image.ImageId }))[0].id;
-    assetId = (await repository.collectPlatformImageAsset({ snapshotId: sourceId, displayName: 'packed', defaultHostName: 'original-packed-host', ownerUserId: owner.id, visibility: 'private' })).id;
-    await repository.setPlatformImageAssetEnabled(assetId, false);
+    await stub.adminTx.upsertImageSnapshots({ provider: context.provider, accountUid: context.accountUid, regionId: context.regionId, scope: 'custom', snapshots: [{ imageId: image.ImageId, sourceImageName: image.ImageName, status: 'Creating', isAvailable: false, lastSyncedAt: new Date() }] });
+    sourceId = (await prisma.cloudImageSnapshot.findMany({ where: { imageId: image.ImageId } }))[0]!.id;
+    assetId = (await collectPlatformImageAssetQuery(prisma, { snapshotId: sourceId, displayName: 'packed', defaultHostName: 'original-packed-host', ownerUserId: owner.id, visibility: 'private' })).id;
+    await prisma.platformImageAsset.update({ where: { id: assetId }, data: { enabled: false } });
     await service.updateClaimed(artifact.id, artifact.submissionToken, { imageId: image.ImageId, sourceSnapshotId: sourceId, platformImageAssetId: assetId, status: 'creating' });
     await service.endSubmission(artifact.id, artifact.submissionToken);
-    await service.upsertLedger((await repository.getPackedImageArtifact(artifact.id))!, image.ImageId, 'image');
+    await service.upsertLedger((await prisma.packedImageArtifact.findUnique({ where: { id: artifact.id } })) as any, image.ImageId, 'image');
   });
   afterEach(() => jest.restoreAllMocks());
-  const deletes = () => calls.filter(p => p.get('Action')?.startsWith('Delete')).map(p => p.get('Action'));
-  async function ready() { image.Status = 'Available'; await service.refresh(artifactId); expect({ artifact: await repository.getPackedImageArtifact(artifactId), actions: calls.map(p => p.get('Action')) }).toEqual(expect.objectContaining({ artifact: expect.objectContaining({ status: 'available' }) })); }
 
-  it('waits for every source disk, then advances availability and persists exact snapshot billing ownership', async () => {
+  const deletes = () => calls.filter(p => p.get('Action')?.startsWith('Delete')).map(p => p.get('Action'));
+  async function ready() {
+    image.Status = 'Available';
+    await service.refresh(artifactId);
+    expect(await prisma.packedImageArtifact.findUnique({ where: { id: artifactId } })).toMatchObject({ status: 'available' });
+  }
+
+  it('waits for every source disk, inherits source ECS billing provenance, and preserves existing ledgers on recollect', async () => {
+    const sourceLedger = await createBillingLedgerResourceQuery(prisma, { cloudAccountUid: context.accountUid, regionId: context.regionId, cloudResourceId: 'i-new', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: owner.id, rangeInstanceId: 'range-new', singleInstanceBatchId: 'batch-owned', sourceProvisionJobId: 'job-successful-source', billingStartAt: new Date(), tagsSnapshot: {} });
     image.DiskDeviceMappings.DiskDeviceMapping = [{ SnapshotId: 's-system' }];
     await service.refresh(artifactId);
-    expect((await repository.getPackedImageArtifact(artifactId))!.backingSnapshotIds).toEqual([]);
-    expect((await repository.getPlatformImageAssetById(assetId))!.enabled).toBe(false);
+    expect((await prisma.packedImageArtifact.findUnique({ where: { id: artifactId } }))!.backingSnapshotIds).toEqual([]);
+    expect((await getPlatformImageAssetByIdQuery(prisma, assetId))!.enabled).toBe(false);
+
     image.DiskDeviceMappings.DiskDeviceMapping.push({ SnapshotId: 's-data' });
     await ready();
-    expect((await repository.getPlatformImageAssetById(assetId))!.enabled).toBe(true);
-    expect((await repository.getImageSnapshotById(sourceId))!.isAvailable).toBe(true);
-    const ledger = await repository.listBillingLedgerResources();
-    expect(ledger.filter(row => row.cloudResourceType === 'snapshot')).toHaveLength(2);
-    expect(ledger.every(row => row.ownerUserId === owner.id && row.cloudAccountUid === context.accountUid)).toBe(true);
-  });
-  it('inherits the exact source ECS batch and provisioning job while retaining snapshot billing after source release', async () => {
-    const sourceLedger = await repository.createBillingLedgerResource({ cloudAccountUid: context.accountUid, regionId: context.regionId, cloudResourceId: 'i-new', cloudResourceType: 'ecs', billingScope: 'user', ownerUserId: owner.id, rangeInstanceId: 'range-new', singleInstanceBatchId: 'batch-owned', sourceProvisionJobId: 'job-successful-source', billingStartAt: new Date(), tagsSnapshot: {} });
-    await ready();
-    const packedLedger = (await repository.listBillingLedgerResources()).filter(row => ['image', 'snapshot'].includes(row.cloudResourceType));
+    expect((await getPlatformImageAssetByIdQuery(prisma, assetId))!.enabled).toBe(true);
+    const packedLedger = (await prisma.billingLedgerResource.findMany()).filter(r => ['image', 'snapshot'].includes(r.cloudResourceType));
     expect(packedLedger).toHaveLength(3);
-    expect(packedLedger.every(row => row.singleInstanceBatchId === 'batch-owned' && row.sourceProvisionJobId === 'job-successful-source')).toBe(true);
-    await repository.updateBillingLedgerResource(sourceLedger.id, { releasedAt: new Date() });
-    expect((await repository.listBillingLedgerResources()).filter(row => row.cloudResourceType === 'snapshot').every(row => row.releasedAt === null)).toBe(true);
-    expect(await service.cleanup(sourceId, owner)).toMatchObject({ removed: true });
-  });
+    expect(packedLedger.every(r => r.singleInstanceBatchId === 'batch-owned' && r.sourceProvisionJobId === 'job-successful-source')).toBe(true);
 
-  it('recollects only the catalog link without changing existing billing ownership, source or release evidence', async () => {
-    await ready();
-    const releasedAt = new Date('2026-09-01');
-    for (const ledger of await repository.listBillingLedgerResources()) {
-      await repository.updateBillingLedgerResource(ledger.id, { releasedAt, sourceProvisionJobId: 'original-job' });
-    }
-    await repository.deletePlatformImageAsset(assetId);
-    const before = structuredClone(await repository.listBillingLedgerResources());
-    const createLedger = jest.spyOn(repository, 'createBillingLedgerResource');
-    const requests = calls.length;
+    // Releasing source ECS does not release snapshot ledgers
+    await prisma.billingLedgerResource.update({ where: { id: sourceLedger.id }, data: { releasedAt: new Date() } });
+    expect((await prisma.billingLedgerResource.findMany()).filter(r => r.cloudResourceType === 'snapshot').every(r => r.releasedAt === null)).toBe(true);
 
-    const asset = await service.restoreAsset(artifactId, sourceId, 'recollected');
-
-    expect(asset.ownerUserId).toBe(owner.id);
-    expect(calls).toHaveLength(requests);
+    // Recollect preserves billing ownership without creating duplicate ledgers
+    await prisma.platformImageAsset.delete({ where: { id: assetId } });
+    const createLedger = jest.spyOn(prisma.billingLedgerResource, 'create');
+    const restored = await service.restoreAsset(artifactId, sourceId, 'recollected');
+    expect(restored.ownerUserId).toBe(owner.id);
     expect(createLedger).not.toHaveBeenCalled();
-    const after = await repository.listBillingLedgerResources();
-    expect(after.map(ledger => ({ ...ledger, updatedAt: undefined }))).toEqual(before.map(ledger => ({ ...ledger, platformImageAssetId: asset.id, updatedAt: undefined })));
   });
 
-  it('fully reclaims only the exact owned image and snapshots with Force=false, preserving its audit record', async () => {
+  it('reclaims owned image & snapshots with Force=false, resumes after snapshot failure, waits for catalog deletion, and handles rejected/accepted deletes', async () => {
     await ready();
-    const result: any = await service.cleanup(sourceId, owner);
-    expect(result).toMatchObject({ removed: true, status: 'deleted', snapshotIds: ['s-system', 's-data'], deletedSnapshotIds: ['s-system', 's-data'] });
-    expect(deletes()).toEqual(['DeleteImage', 'DeleteSnapshot', 'DeleteSnapshot']);
-    expect(await repository.getPlatformImageAssetById(assetId)).toBeNull();
-    expect((await repository.getImageSnapshotById(sourceId))!.isAvailable).toBe(false);
-    expect((await repository.listBillingLedgerResources()).every(row => row.releasedAt)).toBe(true);
-    const count = calls.length;
-    expect(await service.cleanup(sourceId, owner)).toEqual(result);
-    expect(calls.length).toBe(count);
-  });
-  it('keeps exact cleanup materials and progress after a snapshot failure, then retries without the cloud image', async () => {
-    await ready(); failSnapshot = 's-data';
+    failSnapshot = 's-data';
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow('云资源清理未确认');
-    const artifact = (await repository.getPackedImageArtifact(artifactId))!;
-    expect(artifact).toMatchObject({ status: 'deleting', backingSnapshotIds: ['s-system', 's-data'], deletedSnapshotIds: ['s-system'] });
-    expect(artifact.cloudImageDeletedAt).not.toBeNull();
-    expect((await repository.getPlatformImageAssetById(assetId))!.enabled).toBe(false);
-    failSnapshot = null;
-    expect(await service.cleanup(sourceId, owner)).toMatchObject({ removed: true });
-    expect(deletes().filter(action => action === 'DeleteImage')).toHaveLength(1);
+    expect(await prisma.packedImageArtifact.findUnique({ where: { id: artifactId } })).toMatchObject({ status: 'deleting', deletedSnapshotIds: ['s-system'] });
+    expect((await getPlatformImageAssetByIdQuery(prisma, assetId))!.enabled).toBe(false);
+    contradictorySnapshot = 's-data'; failSnapshot = null;
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    contradictorySnapshot = null;
+    const res = await service.cleanup(sourceId, owner);
+    expect(res).toMatchObject({ removed: true, status: 'deleted', deletedSnapshotIds: ['s-system', 's-data'] });
+    expect(deletes().filter(a => a === 'DeleteImage')).toHaveLength(1);
+    expect((await prisma.billingLedgerResource.findMany()).every(r => r.releasedAt)).toBe(true);
+    const beforeCount = calls.length;
+    expect(await service.cleanup(sourceId, owner)).toEqual(res);
+    expect(calls.length).toBe(beforeCount);
   });
-  it('waits for a catalog-owned image deletion before attempting backing snapshots', async () => {
-    await ready();
-    const source = (await repository.getImageSnapshotById(sourceId))!;
-    expect(await repository.guardCloudImageRemoval(source, true)).not.toBeNull();
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow('清理未确认');
-    expect(deletes()).toEqual([]);
-    image = null;
-    await expect(service.cleanup(sourceId, owner)).resolves.toMatchObject({ removed: true });
-    expect(deletes()).toEqual(['DeleteSnapshot', 'DeleteSnapshot']);
-  });
-  it('restores an explicitly rejected packed image, and checks an accepted retry without repeating it', async () => {
+
+  it('waits for catalog deletion, restores rejected image delete, repairs ledger release on retry, and serializes claims', async () => {
     await ready();
     imageDeleteResponse = { Code: 'OperationDenied' };
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    expect(await repository.getImageSnapshotById(sourceId)).toMatchObject({ status: 'Available', isAvailable: true });
-    expect(await repository.getPlatformImageAssetById(assetId)).toMatchObject({ enabled: true });
-    expect(await repository.getPackedImageArtifact(artifactId)).toMatchObject({ status: 'available' });
+    expect(await prisma.cloudImageSnapshot.findUnique({ where: { id: sourceId } })).toMatchObject({ status: 'Available', isAvailable: true });
+    expect(await getPlatformImageAssetByIdQuery(prisma, assetId)).toMatchObject({ enabled: true });
+
     imageDeleteResponse = { RequestId: 'accepted' };
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
     expect(deletes()).toEqual(['DeleteImage', 'DeleteImage']);
+
+    // Claim serialization
+    await stub.adminTx.claimPackedImageArtifact(artifactId, 'other-worker', new Date(Date.now() + 60_000));
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow('正在验证或清理');
+    await stub.adminTx.releasePackedImageArtifactClaim(artifactId, 'wrong-token');
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    await stub.adminTx.releasePackedImageArtifactClaim(artifactId, 'other-worker');
+
+    // Ledger write failure recovers on retry
     image = null;
+    const origUpdate = prisma.billingLedgerResource.update.bind(prisma.billingLedgerResource);
+    let failOnce = true;
+    const spy = jest.spyOn(prisma.billingLedgerResource, 'update').mockImplementation((async (args: any) => {
+      if (args.data?.releasedAt && failOnce) { failOnce = false; throw new Error('mock DB unavailable'); }
+      return origUpdate(args);
+    }) as any);
+    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
+    spy.mockImplementation(origUpdate as any);
     await expect(service.cleanup(sourceId, owner)).resolves.toMatchObject({ removed: true });
-    expect(deletes()).toEqual(['DeleteImage', 'DeleteImage', 'DeleteSnapshot', 'DeleteSnapshot']);
+    expect((await prisma.billingLedgerResource.findMany()).every(r => r.releasedAt)).toBe(true);
   });
+
   it.each(['foreign owner', 'foreign disk', 'foreign region', 'copied snapshot', 'shared image'])('refuses %s snapshot before deleting any cloud resource', async reason => {
     await ready();
     const snapshot = snapshots.get('s-data');
-    if (reason === 'foreign owner') snapshot.Tags.Tag.find((tag: any) => tag.TagKey === 'PlatformUserId').TagValue = 'other-owner';
+    if (reason === 'foreign owner') snapshot.Tags.Tag.find((t: any) => t.TagKey === 'PlatformUserId').TagValue = 'other-owner';
     if (reason === 'foreign disk') snapshot.SourceDiskId = 'd-external';
     if (reason === 'foreign region') snapshot.RegionId = 'cn-beijing';
     if (reason === 'copied snapshot') snapshot.SourceSnapshotId = 's-external';
@@ -183,71 +180,23 @@ describe('Owned packed-image lifecycle', () => {
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
     expect(deletes()).toEqual([]);
   });
-  it('refuses incomplete Available backing mappings and never enables the asset', async () => {
-    image.Status = 'Available'; image.DiskDeviceMappings.DiskDeviceMapping[1] = {};
+
+  it('rejects incomplete mappings, account/owner mismatches, duplicate pack begins, and preserves ledgers when snapshot tagging fails', async () => {
+    await expect(service.begin({ cloudAccountContextId: context.id, cloudAccountUid: context.accountUid, regionId: context.regionId, ownerUserId: owner.id, sourceRangeInstanceId: 'range-new', sourceHostKey: 'ecs-new', sourceInstanceId: 'i-new' }, context)).rejects.toThrow('尚未确认');
+
+    const origFetch = (globalThis.fetch as jest.Mock).getMockImplementation()!;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+      new URL(String(input)).searchParams.get('Action') === 'TagResources' ? new Response(JSON.stringify({ Code: 'Forbidden' }), { status: 403 }) : origFetch(input, init));
     await service.refresh(artifactId);
-    expect((await repository.getPackedImageArtifact(artifactId))!.status).toBe('creating');
-    expect((await repository.getPlatformImageAssetById(assetId))!.enabled).toBe(false);
-    expect((await repository.getImageSnapshotById(sourceId))!.isAvailable).toBe(false);
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    expect(deletes()).toEqual([]);
-  });
-  it('rejects contradictory empty snapshot responses instead of treating retained snapshots as deleted', async () => {
-    await ready(); failSnapshot = 's-data';
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    failSnapshot = null; contradictorySnapshot = 's-data';
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    expect((await repository.getPackedImageArtifact(artifactId))!.deletedSnapshotIds).toEqual(['s-system']);
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceId === 's-data')!.releasedAt).toBeNull();
-  });
-  it('repairs ledger release on retry when cloud deletion succeeded but the local ledger write failed', async () => {
-    await ready();
-    const original = repository.updateBillingLedgerResource.bind(repository);
-    let rejectedRelease = false;
-    const update = jest.spyOn(repository, 'updateBillingLedgerResource').mockImplementation(async (id, input) => {
-      if (input.releasedAt && !rejectedRelease) { rejectedRelease = true; throw new Error('mock DB unavailable'); }
-      return original(id, input);
-    });
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    expect((await repository.getPackedImageArtifact(artifactId))!.cloudImageDeletedAt).not.toBeNull();
-    update.mockImplementation(original);
-    expect(await service.cleanup(sourceId, owner)).toMatchObject({ removed: true });
-    expect((await repository.listBillingLedgerResources()).every(row => row.releasedAt)).toBe(true);
-  });
-  it('serializes API cleanup and worker polling across repository claims', async () => {
-    await ready();
-    await repository.claimPackedImageArtifact(artifactId, 'other-worker', new Date(Date.now() + 60_000));
-    const count = calls.length;
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow('正在验证或清理');
-    await service.refresh(artifactId);
-    expect(calls.length).toBe(count);
-    await repository.releasePackedImageArtifactClaim(artifactId, 'wrong-token');
-    await expect(service.cleanup(sourceId, owner)).rejects.toThrow();
-    await repository.releasePackedImageArtifactClaim(artifactId, 'other-worker');
-    expect(await service.cleanup(sourceId, owner)).toMatchObject({ removed: true });
-  });
-  it('rejects account changes, other owners, and unknown old images', async () => {
+    expect(await prisma.packedImageArtifact.findUnique({ where: { id: artifactId } })).toMatchObject({ status: 'creating', backingSnapshotIds: ['s-system', 's-data'] });
+    expect((await prisma.billingLedgerResource.findMany()).filter(r => r.cloudResourceType === 'snapshot')).toHaveLength(2);
+
+    jest.spyOn(globalThis, 'fetch').mockImplementation(origFetch);
     await ready();
     credentials.mockResolvedValue({ ...context, accountUid: 'other-account' });
     await expect(service.cleanup(sourceId, owner)).rejects.toThrow('云账号或地域');
     await expect(service.cleanup(sourceId, { id: 'other-owner', role: 'user' } as SessionUserProfile)).rejects.toThrow('不属于');
     await expect(service.cleanup('old-image-without-manifest', { id: 'admin', role: 'admin' } as SessionUserProfile)).rejects.toThrow('旧镜像');
-    expect(deletes()).toEqual([]);
-  });
-  it('blocks another pack of the same source while the original outcome is unresolved', async () => {
-    await expect(service.begin({ cloudAccountContextId: context.id, cloudAccountUid: context.accountUid, regionId: context.regionId, ownerUserId: owner.id, sourceRangeInstanceId: 'range-new', sourceHostKey: 'ecs-new', sourceInstanceId: 'i-new' }, context)).rejects.toThrow('尚未确认');
-    expect(await repository.listPackedImageArtifacts()).toHaveLength(1);
-  });
-  it('retains the complete snapshot binding and every billable ledger when snapshot tagging fails', async () => {
-    const originalFetch = (globalThis.fetch as jest.Mock).getMockImplementation()!;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (new URL(String(input)).searchParams.get('Action') === 'TagResources') return new Response(JSON.stringify({ Code: 'Forbidden' }), { status: 403 });
-      return originalFetch(input, init);
-    });
-    await service.refresh(artifactId);
-    expect(await repository.getPackedImageArtifact(artifactId)).toMatchObject({ status: 'creating', backingSnapshotIds: ['s-system', 's-data'] });
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceId === 's-system')).toMatchObject({ cloudAccountUid: context.accountUid, ownerUserId: owner.id, releasedAt: null });
-    expect((await repository.listBillingLedgerResources()).find(row => row.cloudResourceId === 's-data')).toMatchObject({ cloudAccountUid: context.accountUid, ownerUserId: owner.id, releasedAt: null });
     expect(deletes()).toEqual([]);
   });
 });

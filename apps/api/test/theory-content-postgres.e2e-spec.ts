@@ -2,7 +2,6 @@ import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import http from 'supertest';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
@@ -57,9 +56,7 @@ const question: TheoryQuestionInput = {
         { provide: PrismaService, useValue: db },
         { provide: PlatformAccessService, useValue: access },
         { provide: OidcJwtVerifier, useValue: { verifyAccessToken: (token: string) => ({ issuer, subject: token.split('.')[0], authorizedParty: 'cyber-range' }) } },
-        { provide: KeycloakIdentityService, useValue: { confirmActive: async (subject: string) => ({ username: subject }) } },
-        { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) =>
-          db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } }],
+        { provide: KeycloakIdentityService, useValue: { confirmActive: async (subject: string) => ({ username: subject }) } }],
     }).compile();
     app = module.createNestApplication();
     configureApp(app);

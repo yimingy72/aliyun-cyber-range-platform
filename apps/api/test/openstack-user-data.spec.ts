@@ -236,4 +236,17 @@ describe('OpenStack cloud-init / cloudbase-init user_data injection & update pre
     expect(preserved.host_user_data.app).toBe('#cloud-config\n# brand-new-host\n');
     expect(preserved.hosts[0].user_data).toBe('');
   });
+
+  it('sanitizes quotes, CRLF, and spaces out of script.key in MIME Content-Disposition headers', () => {
+    const userData = buildOpenStackUserData({
+      username: 'root',
+      password: 'StrongPassword!2026',
+      isWindows: false,
+      bootstrapScripts: [{ key: 'evil"\r\nX-Injected: pwned\nfilename="hacked', type: 'shell', content: '#!/bin/sh\necho ok\n' }],
+    });
+    const dispositionLines = userData.split('\n').filter((line) => line.startsWith('Content-Disposition:'));
+    expect(dispositionLines.length).toBeGreaterThanOrEqual(2);
+    for (const line of dispositionLines) expect(line).toMatch(/^Content-Disposition: attachment; filename="[A-Za-z0-9._-]+"$/);
+    expect(userData).not.toContain('X-Injected: pwned');
+  });
 });

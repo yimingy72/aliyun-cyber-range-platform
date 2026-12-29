@@ -2,6 +2,7 @@ import { compileTemplateTopology, type ScenarioGraphDraft } from '@aliyun-cyber-
 import request from 'supertest';
 
 import * as workspaceScope from '../src/auth/cloud-workspace-scope';
+import { getRangeTemplateByIdQuery } from '../src/database/admin-queries';
 import { collectRangeFixtureImage, createRangeApiFixture, futureExpiration, rangeTemplatePayload } from './support/range-api-fixture';
 
 describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', () => {
@@ -11,8 +12,8 @@ describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', ()
   beforeAll(async () => {
     jest.spyOn(workspaceScope, 'requireCurrentCloudWorkspaceId').mockReturnValue('legacy-unbound');
     fixture = await createRangeApiFixture();
-    image = await collectRangeFixtureImage(fixture.repository);
-    await fixture.repository.upsertImageSnapshots({
+    image = await collectRangeFixtureImage(fixture.prisma, fixture.adminTx);
+    await fixture.adminTx.upsertImageSnapshots({
       provider: 'alibaba_cloud',
       accountUid: null,
       regionId: 'cn-hangzhou',
@@ -70,7 +71,7 @@ describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', ()
     await post('/admin/scenarios', noSpec).expect(400);
 
     const noCidr = rangeTemplatePayload(image, 'Missing CIDR');
-    delete noCidr.topologySpec.vpcCidr;
+    delete (noCidr.topologySpec as any).vpcCidr;
     expect(String((await post('/admin/scenarios', noCidr).expect(400)).body.message)).toContain('vpcCidr');
 
     const badZone = rangeTemplatePayload(image, 'Unknown zone');
@@ -88,7 +89,7 @@ describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', ()
 
     const job = await rangeAction(id, 'create').expect(201);
     await fixture.worker.process(job.body.id);
-    expect((await fixture.repository.getRangeInstanceById(id))!.status).toBe('running');
+    expect((await fixture.prisma.rangeInstance.findUnique({ where: { id } }))!.status).toBe('running');
     await rangeAction(id, 'create').expect(409);
     await rangeAction(id, 'retry').expect(409);
   });
@@ -96,20 +97,20 @@ describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', ()
   it('rejects injected duplicate graph node IDs through HTTP save without mutating persisted state', async () => {
     const { name: _name, ...payload } = rangeTemplatePayload(image, 'Duplicate save', '10.0.0.0/16');
     const created = await post('/admin/scenarios', { name: 'Duplicate save', ...payload }).expect(201);
-    const savedBefore = await fixture.repository.getRangeTemplateById(created.body.id);
-    const save = jest.spyOn(fixture.repository, 'saveRangeTemplateTopology');
-    payload.topologyGraph.nodes.push(structuredClone(payload.topologyGraph.nodes[1]!));
+    const savedBefore = await getRangeTemplateByIdQuery(fixture.prisma, created.body.id);
+    const save = jest.spyOn(fixture.adminTx, 'saveRangeTemplateTopology');
+    (payload.topologyGraph as any).nodes.push(structuredClone((payload.topologyGraph as any).nodes[1]!));
     const response = await post(`/admin/scenarios/${created.body.id}/validate-and-save`, {
       ...payload,
       expectedRevision: created.body.revision,
     }).expect(400);
     expect(response.body.message).toContain('节点 ID 无效或重复：switch-dmz');
     expect(save).not.toHaveBeenCalled();
-    expect(await fixture.repository.getRangeTemplateById(created.body.id)).toEqual(savedBefore);
+    expect(await getRangeTemplateByIdQuery(fixture.prisma, created.body.id)).toEqual(savedBefore);
   });
 
   it('validates dual-NIC DNS create/save/launch and rejects foreign NICs or unknown nested DNS fields', async () => {
-    const dns = { servers: ['10.0.10.10', '10.0.10.11'], nicIds: ['nic-secondary'], domain: 'lab.example' };
+    const dns = { servers: ['10.1.0.10', '10.1.0.11'], nicIds: ['nic-secondary'], domain: 'lab.example' };
     function dnsPayload(name: string) {
       const graph = rangeTemplatePayload(image, name, '10.0.0.0/16').topologyGraph as ScenarioGraphDraft;
       graph.nodes.push({ id: 'switch-internal', kind: 'switch', label: 'Internal', zoneKey: 'internal', cidr: '10.0.20.0/24', purpose: 'internal', aclRules: [], nat: { snatEnabled: false, dnatMappings: [] } });
@@ -137,7 +138,7 @@ describe('Admin HTTP validation, health, DNS, and duplicate-graph contracts', ()
       .set('x-idempotency-key', 'dns-contract-launch')
       .send({ templateId: created.body.id, name: 'DNS launch contract', expiresAt: futureExpiration() })
       .expect(201);
-    const instance = await fixture.repository.getRangeInstanceById(launched.body.id);
+    const instance: any = await fixture.prisma.rangeInstance.findUnique({ where: { id: launched.body.id } });
     expect((instance!.runtimeTopologyGraph!.nodes as any[]).find((node) => node.kind === 'ecs').dns).toEqual(dns);
 
     const foreign = dnsPayload('Foreign NIC');

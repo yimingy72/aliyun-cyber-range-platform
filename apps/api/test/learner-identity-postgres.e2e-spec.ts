@@ -5,7 +5,6 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import http from 'supertest';
 
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
 import { PlatformSessionController } from '../src/admin/cloud-workspaces.controller';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
@@ -74,7 +73,6 @@ isolated('learner identities (real PostgreSQL, signed JWT, HTTP)', () => {
     const module = await Test.createTestingModule({ controllers: [LearnerAuthController, PlatformSessionController, LegacyRangeBoundaryController], providers: [
       LearnerAuthService, OidcJwtVerifier, OidcPrincipalResolver, AdminAuthGuard, PlatformAccessService, TeachingClassService,
       { provide: PrismaService, useValue: db }, { provide: KeycloakIdentityService, useValue: identity }, { provide: KeycloakAccountProvisioner, useValue: directory },
-      { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
     ] }).compile();
     auth = module.get(LearnerAuthService); resolver = module.get(OidcPrincipalResolver); classes = module.get(TeachingClassService);
     await module.get(PlatformAccessService).ensurePresetRoles();

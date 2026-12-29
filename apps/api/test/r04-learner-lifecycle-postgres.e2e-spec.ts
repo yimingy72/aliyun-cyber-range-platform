@@ -2,7 +2,6 @@ import { HttpException, NotFoundException, ServiceUnavailableException, Unauthor
 import { randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import http from 'supertest';
-import { ADMIN_REPOSITORY } from '../src/admin/admin.repository';
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
 import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
@@ -98,7 +97,6 @@ const databaseUrl = process.env.R04_TEST_DATABASE_URL;
           if (!identity?.enabled) throw new UnauthorizedException('Fixture identity disabled');
           return { username: identity.username };
         } } },
-        { provide: ADMIN_REPOSITORY, useValue: { getPlatformUserByOidcIdentity: (oidcIssuer: string, oidcSubject: string) => db.platformUser.findUnique({ where: { oidcIssuer_oidcSubject: { oidcIssuer, oidcSubject } } }) } },
       ],
     }).compile();
     app = module.createNestApplication(); configureApp(app); await app.init();

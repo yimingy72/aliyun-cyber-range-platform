@@ -5,7 +5,6 @@ import { OidcJwtVerifier } from '../src/admin/oidc-jwt-verifier';
 import { OidcPrincipalResolver } from '../src/admin/oidc-principal-resolver';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/database/prisma.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
 import type { KeycloakIdentityService } from '../src/auth/keycloak-identity.service';
 import { runInSystemCloudWorkspaceScope } from '../src/auth/cloud-workspace-scope';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
@@ -155,7 +154,7 @@ isolated('RBAC PostgreSQL concurrency and scoped assignments', () => {
     expect(await prisma.workspaceMembership.count({ where: { userId: { in: [teacherA, teacherB] }, cloudWorkspaceId: workspace } })).toBe(2);
     expect((await access.grants(teacherA)).map(grant => grant.roleKey).sort()).toEqual([alternate.key, 'teacher'].sort());
     const confirmActive = jest.fn();
-    const resolver = new OidcPrincipalResolver(new PrismaAdminRepository(prisma), { confirmActive } as unknown as KeycloakIdentityService, prisma);
+    const resolver = new OidcPrincipalResolver(prisma, { confirmActive } as unknown as KeycloakIdentityService);
     await expect(resolver.resolve({ issuer: process.env.OIDC_ISSUER!, subject: `subject-${teacherA}` })).resolves.toMatchObject({ id: teacherA, status: 'active' });
     expect(confirmActive).toHaveBeenCalledWith(`subject-${teacherA}`, undefined);
     expect(await prisma.userRoleAssignment.count({ where: { roleId: role.id } })).toBe(0);

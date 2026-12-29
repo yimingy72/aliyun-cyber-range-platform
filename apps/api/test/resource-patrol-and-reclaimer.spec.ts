@@ -2,8 +2,10 @@ import { ResourceAlertReclaimer } from '../src/admin/resource-alert-reclaimer';
 import { ResourceAlertsService } from '../src/admin/resource-alerts.service';
 import { patrolResourceIdentities, patrolResourceKey, readPatrolInventories } from '../src/admin/resource-patrol-inventory';
 import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { createBillingLedgerResourceQuery } from '../src/database/admin-queries';
+import { rangeInstanceUpdateData } from '../src/database/admin-transactions.service';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 import { createMemoryResourcePatrolRepository } from './support/create-memory-resource-patrol-repository';
 
 describe('resource-patrol-origin', () => {
@@ -11,21 +13,21 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
   const scope = { cloudWorkspaceId: 'origin-space', provider, accountUid: 'owned-uid' };
   const context = { provider, cloudAccountUid: scope.accountUid, cloudAccountContextId: 'original-context',
     regionId: provider === 'alibaba_cloud' ? 'cn-hangzhou' : 'ap-nanjing', zoneId: provider === 'alibaba_cloud' ? 'cn-hangzhou-j' : 'ap-nanjing-1' };
-  const repository = createMemoryAdminRepository();
+  const { prisma, adminTx } = createPrismaStub();
   return runInCloudWorkspace(scope, async () => {
-    const instance = await repository.createRangeInstance({ name: 'origin fixture', status: 'destroyed', cloudProvider: provider,
+    const instance = await adminTx.createRangeInstance({ name: 'origin fixture', status: 'destroyed', cloudProvider: provider,
       ownerUserId: 'owner', instanceMode: single ? 'single' : 'range', singleInstanceBatchId: single ? 'batch-a' : undefined,
       singleInstanceConfig: single ? { hostKey: 'new' } as any : undefined });
     const base = (jobId: string, resources: any) => ({ version: 1, cloudProvider: provider, cloudWorkspaceId: scope.cloudWorkspaceId,
       rangeInstanceId: instance.id, sourceJobId: jobId, ownerUserId: 'owner', executionContext: context, resources });
     const job = async (jobType: any, operation?: 'create' | 'update' | 'destroy') => {
-      const created = await repository.createProvisionJob({ rangeInstanceId: instance.id, jobType, triggeredBy: 'owner',
-        topologySnapshot: operation ? { operation } as any : undefined });
-      return repository.updateProvisionJob(created.id, { status: 'failed', startedAt: new Date() });
+      const created = await prisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType, triggeredBy: 'owner',
+        topologySnapshot: operation ? { operation } as any : undefined } });
+      return prisma.provisionJob.update({ where: { id: created.id }, data: { status: 'failed', startedAt: new Date() } });
     };
-    const log = (jobId: string, stepName: string, resources: any, override: any = {}) => repository.createProvisionJobStepLog({ jobId, stepName, status: 'succeeded',
-      message: JSON.stringify({ ...base(jobId, resources), ...override }) });
-    const read = () => runInCloudWorkspace(scope, async () => readPatrolInventories(repository, await repository.listRangeInstances(), await repository.listProvisionJobs(), scope));
+    const log = (jobId: string, stepName: string, resources: any, override: any = {}) => prisma.provisionJobStepLog.create({ data: { jobId, stepName, status: 'succeeded',
+      message: JSON.stringify({ ...base(jobId, resources), ...override }) } });
+    const read = () => runInCloudWorkspace(scope, async () => readPatrolInventories({ listProvisionJobStepLogs: (jobId: string) => prisma.provisionJobStepLog.findMany({ where: { jobId }, orderBy: { createdAt: 'asc' } }) as any }, await prisma.rangeInstance.findMany() as any, await prisma.provisionJob.findMany() as any, scope));
     const ids = provider === 'alibaba_cloud' ? { old: 'i-old', new: 'i-new', oldDisk: 'd-old', newDisk: 'd-new' }
       : { old: 'ins-old', new: 'ins-new', oldDisk: 'disk-old', newDisk: 'disk-new' };
     const observation = { hostIds: { old: ids.old, new: ids.new }, systemDiskIds: { old: ids.oldDisk, new: ids.newDisk },
@@ -34,7 +36,7 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
         [ids.newDisk]: { instanceId: ids.new, method: 'persisted', deleteWithInstance: true } } };
     const receipt = { type: 'ecs', id: ids.new, logicalKey: 'new', address: `module.range.${provider === 'alibaba_cloud' ? 'alicloud' : 'tencentcloud'}_instance.hosts["new"]`,
       providerResourceType: provider === 'alibaba_cloud' ? 'alicloud_instance' : 'tencentcloud_instance' };
-    return { scope, context, repository, instance, job, log, read, ids, observation, receipt };
+    return { scope, context, prisma, adminTx, instance, job, log, read, ids, observation, receipt };
   });
 }
 
@@ -54,7 +56,7 @@ describe('patrol creation authority is independent of observation', () => {
   });
   it('queries current tagless physical IDs without granting them any birth proof', async () => {
     const f = await fixture();
-    await runInCloudWorkspace(f.scope, () => f.repository.updateRangeInstance(f.instance.id, { resourceSummary: { mode: 'opentofu', executionContext: f.context, hostIds: { new: f.ids.new } } }));
+    await runInCloudWorkspace(f.scope, () => f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: rangeInstanceUpdateData({ resourceSummary: { mode: 'opentofu', executionContext: f.context, hostIds: { new: f.ids.new } } }) }));
     const [inventory] = await f.read(); expect(inventory.resources).toContainEqual({ type: 'ecs', id: f.ids.new });
     expect(inventory.proven.size).toBe(0);
   });
@@ -144,18 +146,18 @@ describe('patrol creation authority is independent of observation', () => {
   it('does not bill or confirm deletion from a destroy retry while still inspecting its known IDs', async () => {
     const f = await fixture();
     await runInCloudWorkspace(f.scope, async () => { const retry = await f.job('retry', 'destroy'); await f.log(retry.id, 'range_resource_inventory', f.observation); });
-    const store = createMemoryResourcePatrolRepository(f.repository, { managerUserId: 'manager', managerUsername: 'manager', ...f.scope, cloudAccountContextId: f.context.cloudAccountContextId });
+    const store = createMemoryResourcePatrolRepository(f.prisma, { managerUserId: 'manager', managerUsername: 'manager', ...f.scope, cloudAccountContextId: f.context.cloudAccountContextId });
     const account = { provider: f.scope.provider, accountUid: f.scope.accountUid, accountUidResolved: true, cloudAccountContextId: f.context.cloudAccountContextId,
       defaultRegion: f.context.regionId, defaultZoneId: f.context.zoneId, accessKeyId: 'fixture', accessKeySecret: 'fixture' };
     const config = { runInWorkspace: (_id: string, fn: () => Promise<any>) => runInCloudWorkspace(f.scope, fn), getExecutionAccountContext: async () => account };
     const cloud = { verifyAccount: jest.fn(), inspect: jest.fn(async (_account: unknown, _known: unknown) => [{ type: 'ecs', id: f.ids.new, parentId: null, attachedInstanceId: null, systemDisk: false, tags: {}, raw: {} }]) };
-    const service = new ResourceAlertsService(f.repository, config as any, store, cloud as any);
+    const service = new ResourceAlertsService(f.prisma, config as any, store, cloud as any);
     await service.scanCurrent();
     expect(cloud.inspect.mock.calls[0][1]).toEqual(expect.arrayContaining([{ type: 'ecs', id: f.ids.new }]));
     expect(store.alerts).toEqual([]);
     await runInCloudWorkspace(f.scope, async () => {
       expect(await service.list({ id: 'manager', isPlatformManager: true } as any)).toEqual([]);
-      expect(await f.repository.listBillingLedgerResources()).toEqual([]);
+      expect(await f.prisma.billingLedgerResource.findMany()).toEqual([]);
     });
   });
 });
@@ -165,26 +167,26 @@ describe('resource-alert-reclaimer', () => {
 async function fixture(provider:'alibaba_cloud'|'tencent_cloud'='alibaba_cloud',single=false) {
   const scope={cloudWorkspaceId:'fixture-space',provider,accountUid:'fixture-uid'};
   return runInCloudWorkspace(scope,async()=>{
-    const repo=createMemoryAdminRepository(),context={provider,cloudAccountUid:scope.accountUid,cloudAccountContextId:'original-context',
+    const { prisma, adminTx }=createPrismaStub(),context={provider,cloudAccountUid:scope.accountUid,cloudAccountContextId:'original-context',
       regionId:provider==='alibaba_cloud'?'cn-hangzhou':'ap-nanjing',zoneId:provider==='alibaba_cloud'?'cn-hangzhou-j':'ap-nanjing-1'};
-    const row=await repo.createRangeInstance({name:'missing entire terraform workspace',status:'destroyed',instanceMode:single?'single':'range',cloudProvider:provider,
+    const row=await adminTx.createRangeInstance({name:'missing entire terraform workspace',status:'destroyed',instanceMode:single?'single':'range',cloudProvider:provider,
       ...(single?{singleInstanceBatchId:'batch-original',singleInstanceConfig:{executionBackend:'opentofu',hostKey:'node',cloudAccountUid:scope.accountUid,
         cloudAccountContextId:context.cloudAccountContextId,regionId:context.regionId,zoneId:context.zoneId} as any}:{})});
-    const source=await repo.createProvisionJob({rangeInstanceId:row.id,jobType:'create',triggeredBy:'admin'});
-    await repo.updateProvisionJob(source.id,{status:'failed',startedAt:new Date()});
+    const source=await prisma.provisionJob.create({data:{rangeInstanceId:row.id,jobType:'create',triggeredBy:'admin'}});
+    await prisma.provisionJob.update({where:{id:source.id},data:{status:'failed',startedAt:new Date()}});
     const summary={mode:'opentofu' as const,executionContext:context,hostIds:{node:provider==='alibaba_cloud'?'i-owned':'ins-owned'},systemDiskIds:{node:provider==='alibaba_cloud'?'d-owned':'disk-owned'},
       ...(!single?{vpcId:'vpc-owned',subnetIds:{subnet:provider==='alibaba_cloud'?'vsw-owned':'subnet-owned'},securityGroupIds:{group:'sg-owned'},
         networkAclIds:{acl:'acl-owned'},secondaryNetworkInterfaceIds:{aux:'eni-owned'},natGatewayIds:{gateway:provider==='alibaba_cloud'?'ngw-owned':'nat-owned'},eipAllocationIds:{address:'eip-owned'}}:{})};
     if(!single) Object.assign(summary,{snatEntryIds:{snat:provider==='alibaba_cloud'?'stb-owned:snat-owned':'nat-owned#subnet-owned'},
       dnatEntryIds:{dnat:provider==='alibaba_cloud'?'ftb-owned:fwd-owned':'TCP://vpc-owned:nat-owned@203.0.113.1:3389'}});
-    await repo.createProvisionJobStepLog({jobId:source.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
-      version:1,rangeInstanceId:row.id,executionContext:context,resources:summary})});
+    await prisma.provisionJobStepLog.create({data:{jobId:source.id,stepName:'range_resource_inventory',status:'succeeded',message:JSON.stringify({
+      version:1,rangeInstanceId:row.id,executionContext:context,resources:summary})}});
     const resources=patrolResourceIdentities(summary),creationProofs=Object.fromEntries(resources.map(resource=>[patrolResourceKey(resource),source.id]));
-    const job=await repo.createProvisionJob({rangeInstanceId:row.id,jobType:'destroy',triggeredBy:'resource-alert:admin',topologySnapshot:{resourceAlertPlan:{
+    const job=await prisma.provisionJob.create({data:{rangeInstanceId:row.id,jobType:'destroy',triggeredBy:'resource-alert:admin',topologySnapshot:{resourceAlertPlan:{
       version:1,mode:'confirmed_inventory',cloudWorkspaceId:scope.cloudWorkspaceId,alertId:'fixture-alert',provider,accountUid:scope.accountUid,
-      regionId:context.regionId,ownerUserId:null,executionContext:context,resources,creationProofs,planDigest:'a'.repeat(64)}} as any});
-    const claimed=await repo.updateProvisionJob(job.id,{status:'running',startedAt:new Date()});
-    const instance=await repo.updateRangeInstance(row.id,{status:'destroying',lastJobId:job.id,resourceSummary:summary});
+      regionId:context.regionId,ownerUserId:null,executionContext:context,resources,creationProofs,planDigest:'a'.repeat(64)}} as any}});
+    const claimed: any=await prisma.provisionJob.update({where:{id:job.id},data:{status:'running',startedAt:new Date()}});
+    const instance: any=await prisma.rangeInstance.update({where:{id:row.id},data:rangeInstanceUpdateData({status:'destroying',lastJobId:job.id,resourceSummary:summary})});
     const state=new Map<string,any>(),calls:Array<{action:string;parameters:any}>=[];
     for(const resource of resources) state.set(patrolResourceKey(resource),{...resource,tags:{CreatedBy:'cyber-range-platform'},
       parentId:['vswitch','security_group','network_acl','eni','ecs','nat_gateway'].includes(resource.type)&&!single?'vpc-owned':null,
@@ -216,17 +218,17 @@ async function fixture(provider:'alibaba_cloud'|'tencent_cloud'='alibaba_cloud',
         }
         return {requestId:'safe-receipt'};
       })};
-    const alerts=createMemoryResourcePatrolRepository(repo,{...scope});
+    const alerts=createMemoryResourcePatrolRepository(prisma,{...scope});
     alerts.alerts.push({id:'fixture-alert',cloudWorkspaceId:scope.cloudWorkspaceId,provider,accountUid:scope.accountUid,regionId:context.regionId,type:'ecs',
       resourceId:summary.hostIds.node,rangeInstanceId:instance.id,rangeName:instance.name,status:'reclaiming',reason:'fixture',firstSeenAt:new Date(),lastSeenAt:new Date(),
       evidenceSummary:{recordedInventory:true,sourceJobIds:[source.id],accountVerified:true},remainingResources:resources,errorSummary:null,jobId:job.id,evidence:{},updatedAt:new Date()});
     const account={provider,accountUid:scope.accountUid,cloudAccountContextId:context.cloudAccountContextId,defaultRegion:context.regionId,defaultZoneId:context.zoneId,
       accountUidResolved:true,accessKeyId:'fixture',accessKeySecret:'fixture',imageImportBucket:''};
     const config={getExecutionAccountContext:jest.fn(async()=>account),runInWorkspace:async(_id:string,work:any)=>runInCloudWorkspace(scope,work)};
-    const service=new ResourceAlertReclaimer(repo,config as any,cloud as any,alerts);
+    const service=new ResourceAlertReclaimer(prisma,config as any,cloud as any,alerts);
     jest.spyOn(service as any,'pause').mockResolvedValue(undefined);
-    const claim=jest.fn(async()=>{const current=await repo.getRangeInstanceById(instance.id);if(current?.lastJobId!==job.id)throw new Error('lost claim');});
-    return {scope,repo,job:claimed,instance,source,summary,resources,state,calls,cloud,alerts,config,service,claim};
+    const claim=jest.fn(async()=>{const current=await prisma.rangeInstance.findUnique({where:{id:instance.id}});if(current?.lastJobId!==job.id)throw new Error('lost claim');});
+    return {scope,prisma,adminTx,job:claimed,instance,source,summary,resources,state,calls,cloud,alerts,config,service,claim};
   });
 }
 
@@ -250,7 +252,7 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));expect(f.calls).toHaveLength(0);
     f.state.delete('ecs:i-foreign');
     await runInCloudWorkspace(f.scope,async()=>{
-      await f.repo.createRangeInstance({name:'other live range',status:'running',resourceSummary:{mode:'opentofu',vpcId:'vpc-owned'}});
+      await f.adminTx.createRangeInstance({name:'other live range',status:'running',resourceSummary:{mode:'opentofu',vpcId:'vpc-owned'}});
       await expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved');
     });expect(f.calls).toHaveLength(0);
   });
@@ -261,12 +263,12 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
   });
   it('preserves accurate remaining resources on partial failure and closes only proven physically absent ledgers',async()=>{
     const f=await fixture();await runInCloudWorkspace(f.scope,async()=>{
-      for(const [type,id]of [['ecs','i-owned'],['nat_gateway','ngw-owned']] as const)await f.repo.createBillingLedgerResource({cloudProvider:'alibaba_cloud',cloudAccountUid:f.scope.accountUid,
+      for(const [type,id]of [['ecs','i-owned'],['nat_gateway','ngw-owned']] as const)await createBillingLedgerResourceQuery(f.prisma,{cloudProvider:'alibaba_cloud',cloudAccountUid:f.scope.accountUid,
         regionId:'cn-hangzhou',cloudResourceId:id,cloudResourceType:type,billingScope:'platform',ownerUserId:null,rangeInstanceId:f.instance.id,
         sourceProvisionJobId:f.source.id,billingStartAt:new Date()});
       const mutate=f.cloud.mutate.getMockImplementation()!;f.cloud.mutate.mockImplementation(async(...args:any[])=>{if(args[2]==='DeleteNatGateway')throw new Error('timeout');return (mutate as any)(...args);});
       await expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved');
-      const ledger=await f.repo.listBillingLedgerResources();expect(Number.isFinite(ledger.find(row=>row.cloudResourceType==='ecs')?.releasedAt?.getTime())).toBe(true);
+      const ledger: any[]=await f.prisma.billingLedgerResource.findMany();expect(Number.isFinite(ledger.find(row=>row.cloudResourceType==='ecs')?.releasedAt?.getTime())).toBe(true);
       expect(ledger.find(row=>row.cloudResourceType==='nat_gateway')?.releasedAt).toBeNull();
     });expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:expect.arrayContaining([{type:'nat_gateway',id:'ngw-owned'}])});
   });
@@ -278,12 +280,12 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
   });
   it('dispatches the dedicated native branch before ordinary range destroy can depend on missing state',async()=>{
     const f=await fixture();await runInCloudWorkspace(f.scope,async()=>{
-      await f.repo.updateProvisionJob(f.job.id,{status:'pending',startedAt:null});await f.repo.updateRangeInstance(f.instance.id,{status:'pending_destroy'});
+      await f.prisma.provisionJob.update({where:{id:f.job.id},data:{status:'pending',startedAt:null}});await f.prisma.rangeInstance.update({where:{id:f.instance.id},data:{status:'pending_destroy'}});
     });
     const tofu={mode:'opentofu',destroy:jest.fn(async()=>{throw new Error('state missing');})};
-    const worker=new ProvisioningWorkerService(f.repo,tofu as any,f.config as any,undefined,undefined,undefined,undefined,undefined,f.service);
+    const worker=new ProvisioningWorkerService(f.prisma,tofu as any,f.config as any,undefined,undefined,undefined,undefined,undefined,f.service);
     await worker.process(f.job.id);
-    await runInCloudWorkspace(f.scope,async()=>{expect(await f.repo.getProvisionJobById(f.job.id)).toMatchObject({status:'succeeded'});});
+    await runInCloudWorkspace(f.scope,async()=>{expect(await f.prisma.provisionJob.findUnique({where:{id:f.job.id}})).toMatchObject({status:'succeeded'});});
     expect(tofu.destroy).not.toHaveBeenCalled();expect(f.state.size).toBe(0);
   });
   it('never expands a confirmation to another proved but unconfirmed physical resource',async()=>{
@@ -303,8 +305,8 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
     f.state.get(`disk:${diskId}`).raw={DeleteWithInstance:false};
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));
     expect(f.calls).toHaveLength(0);expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:expect.arrayContaining([{type:'disk',id:diskId}])});
-    const logs=await runInCloudWorkspace(f.scope,()=>f.repo.listProvisionJobStepLogs(f.job.id));
-    expect(logs.find(row=>row.stepName==='confirmed_inventory_remaining')?.message).toContain('system_disk_lifecycle_unverified');
+    const logs=await runInCloudWorkspace(f.scope,()=>f.prisma.provisionJobStepLog.findMany({where:{jobId:f.job.id}}));
+    expect(logs.find((row: any)=>row.stepName==='confirmed_inventory_remaining')?.message).toContain('system_disk_lifecycle_unverified');
   });
   it('keeps an unverified alibaba_cloud disk lifecycle instead of guessing',async()=>{
     const f=await fixture('alibaba_cloud',true),diskId='d-owned';
@@ -317,15 +319,15 @@ describe('confirmed inventory native cleanup without Terraform state',()=>{
     f.state.delete(`ecs:${hostId}`);f.state.delete('eni:eni-primary');f.state.get(`disk:${diskId}`).attachedInstanceId=null;
     await runInCloudWorkspace(f.scope,()=>expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved'));
     expect(f.calls).toHaveLength(0);expect(f.alerts.alerts[0]).toMatchObject({status:'failed',remainingResources:[{type:'disk',id:diskId}]});
-    const logs=await runInCloudWorkspace(f.scope,()=>f.repo.listProvisionJobStepLogs(f.job.id));
-    expect(logs.find(row=>row.stepName==='confirmed_inventory_remaining')?.message).toContain('system_disk_still_present');
+    const logs=await runInCloudWorkspace(f.scope,()=>f.prisma.provisionJobStepLog.findMany({where:{jobId:f.job.id}}));
+    expect(logs.find((row: any)=>row.stepName==='confirmed_inventory_remaining')?.message).toContain('system_disk_still_present');
   });
   it.each([true,false])('treats a missing delete RequestId as unknown and independently checks absence (gone=%s)',async gone=>{
     const f=await fixture('alibaba_cloud',true),mutate=f.cloud.mutate.getMockImplementation()!;
     f.cloud.mutate.mockImplementation(async(...args:any[])=>{if(gone)await(mutate as any)(...args);else f.calls.push({action:args[2],parameters:args[3]});return{} as any;});
     await runInCloudWorkspace(f.scope,async()=>{
       if(gone)await f.service.execute(f.job,f.instance,f.claim);else await expect(f.service.execute(f.job,f.instance,f.claim)).rejects.toThrow('preserved');
-      const logs=await f.repo.listProvisionJobStepLogs(f.job.id);expect(logs.some(row=>row.stepName==='confirmed_inventory_delete_receipt')).toBe(false);
+      const logs=await f.prisma.provisionJobStepLog.findMany({where:{jobId:f.job.id}});expect(logs.some((row: any)=>row.stepName==='confirmed_inventory_delete_receipt')).toBe(false);
     });
     expect(f.calls.filter(call=>call.action==='DeleteInstances')).toHaveLength(1);expect(f.alerts.alerts[0].status).toBe(gone?'resolved':'failed');
   });

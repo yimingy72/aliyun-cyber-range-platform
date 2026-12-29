@@ -27,7 +27,7 @@ import { McpResponseInterceptor } from '../src/auth/mcp-response.interceptor';
 import { lockAuthorization } from '../src/authorization/authorization-invariants';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
 import { PrismaService } from '../src/database/prisma.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { DryRunRangeProvisioner } from '../src/provisioning/dry-run-range-provisioner';
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
 import { TeachingEnvironmentClosureService } from '../src/provisioning/teaching-environment-closure.service';
@@ -293,10 +293,10 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     const attempt=(await start(first.id).expect(200)).body,item=attempt.questions[0];
     expect(item).toMatchObject({environmentMode:'range',canCreateEnvironment:true,visibleNodes:[{key:'desktop',name:'学员桌面',ports:[8080]}]});
     const secondAttempt = (await start(first.id, 'second').expect(200)).body;
-    const repository = new PrismaAdminRepository(db);
+    const adminTx = new AdminTransactionsService(db);
     const config = new SystemConfigService(db, new CloudAccountContextsService(db));
-    const ranges = new RangeInstancesService(repository, new RangeTemplatesService(repository, config), config,
-      new CidrPoolService(), new ProvisioningWorkerService(repository, new DryRunRangeProvisioner(), config));
+    const ranges = new RangeInstancesService(db, new RangeTemplatesService(db, config), config,
+      new CidrPoolService(), new ProvisioningWorkerService(db, new DryRunRangeProvisioner(), config));
     const environments = new LearnerEnvironmentService(db, {} as never, ranges);
     const launch = (actor: string, attemptId: string, paperItemId: string, requestId: string) => {
       const user: AuthenticatedPlatformRequest['adminUser'] = { id: id(actor), username: id(actor), role: 'user' };
@@ -308,7 +308,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     let markNativeIntakeLocked!: () => void;
     const locked = new Promise<void>(resolve => { markNativeIntakeLocked = resolve; });
     const release = new Promise<void>(resolve => { unlockNativeIntake = resolve; });
-    const nativeIntake = repository.withSingleInstanceControlLock(async () => { markNativeIntakeLocked(); await release; });
+    const nativeIntake = adminTx.withSingleInstanceControlLock(async () => { markNativeIntakeLocked(); await release; });
     await locked;
     try {
       const [accepted, duplicate, other] = await Promise.all([
@@ -338,7 +338,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       return next.id;
     });
     const root=await scoped(()=>db.rangeTemplate.findUniqueOrThrow({where:{id:good.templateId}}));
-    await runInCloudWorkspace({cloudWorkspaceId:workspaceId,provider:'alibaba_cloud',accountUid},()=>new PrismaAdminRepository(db).publishRangeTemplateToPlatform(root.id,root.revision));
+    await runInCloudWorkspace({cloudWorkspaceId:workspaceId,provider:'alibaba_cloud',accountUid},()=>new AdminTransactionsService(db).publishRangeTemplateToPlatform(root.id,root.revision));
     const publishedVersion=await scoped(()=>db.rangeTemplateVersion.findUniqueOrThrow({where:{id:nextVersionId}}));
     expect(publishedVersion.publishedAt).toBeInstanceOf(Date);
     const publishedAt=publishedVersion.publishedAt!.toISOString();
@@ -538,7 +538,6 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
   }
 
   function provisioningClosures() {
-    const repo = new PrismaAdminRepository(db);
     const config = {
       getExecutionAccountContext: async () => ({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou' }),
       runInWorkspace: <T>(cloudWorkspaceId: string, work: () => Promise<T>) => {
@@ -549,9 +548,9 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     const provisioner = new DryRunRangeProvisioner();
     const create = jest.spyOn(provisioner, 'create');
     const destroy = jest.spyOn(provisioner, 'destroy');
-    const worker = new ProvisioningWorkerService(repo, provisioner, config as never, undefined, undefined, undefined,
+    const worker = new ProvisioningWorkerService(db, provisioner, config as never, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, undefined, new TeachingEnvironmentClosureService(db));
-    return { repo, worker, create, destroy };
+    return { worker, create, destroy };
   }
 
   it('records closure with submission, expiry, explicit revocation and practice transfer, and schedules only their original environments', async () => {
@@ -672,13 +671,14 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
     }));
     await request('post', `${attemptPath(first.id)}/submit`, 'first').send({ expectedRevision: 1 }).expect(200);
     await request('post', `${attemptPath(second.id)}/submit`, 'second').send({ expectedRevision: 1 }).expect(200);
-    const { repo, worker: originalWorker } = provisioningClosures();
+    const { worker: originalWorker } = provisioningClosures();
+    const adminTx = new AdminTransactionsService(db);
     await originalWorker.processTeachingEnvironmentClosures(new Date());
     const read = (instanceId: string) => scoped(() => db.rangeInstance.findUniqueOrThrow({ where: { id: instanceId }, include: { jobs: true } }));
     expect((await read(late.id)).jobs).toHaveLength(1);
     expect((await read(unknown.id)).jobs).toHaveLength(1);
-    const createJob = await scoped(() => repo.getProvisionJobById(existingJobs[0].id));
-    expect(await scoped(() => repo.commitSingleInstanceClaim(createJob!, {
+    const createJob: any = await scoped(() => db.provisionJob.findUnique({ where: { id: existingJobs[0].id } }));
+    expect(await scoped(() => adminTx.commitSingleInstanceClaim(createJob!, {
       status: 'running', accessEntry: { hostRole: 'main', publicIp: '192.0.2.5', privateIp: null, ssh: null },
       resourceSummary: { mode: 'ecs-native', hostIds: { main: 'i-late-proof' } },
     }, { status: 'succeeded', finishedAt: new Date() }))).toBe(true);
@@ -688,7 +688,7 @@ const later = (milliseconds: number) => new Date(Date.now() + milliseconds);
       await tx.rangeInstance.update({ where: { id: unknown.id }, data: { expiresAt: later(-1000) } });
       await tx.provisionJob.update({ where: { id: existingJobs[1].id }, data: { status: 'pending', startedAt: null, retryCount: 1 } });
     }));
-    await expect(scoped(() => repo.queueExpiredSingleInstanceDestroy({ rangeInstanceId: unknown.id, now: new Date() }))).resolves.toBeNull();
+    await expect(scoped(() => adminTx.queueExpiredSingleInstanceDestroy({ rangeInstanceId: unknown.id, now: new Date() }))).resolves.toBeNull();
     expect((await read(unknown.id)).jobs).toMatchObject([{ id: existingJobs[1].id, status: 'pending' }]);
     await scoped(() => db.$transaction(async tx => {
       await tx.provisionJob.update({ where: { id: existingJobs[1].id }, data: { status: 'failed', finishedAt: new Date(), errorSummary: 'unknown' } });

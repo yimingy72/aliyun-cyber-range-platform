@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHostCloudReleaseDeadline, assertCloudReleaseDeadlineCanCreate, verifyCloudReleaseDeadlines, assertPlatformExpirationSupportsCloudDeadline, hasSingleInstanceLaunchWindow, ALIBABA_MAX_RELEASE_DELAY_MS } from '../src/provisioning/cloud-release-deadlines';
 import { OpenTofuRangeProvisioner, networkPreparationTargets, assertNetworkPreparationPlan } from '../src/provisioning/open-tofu-range-provisioner';
 import { imageRpc } from '../src/admin/aliyun-image-rpc';
-import type { HostCloudReleaseDeadline } from '../src/admin/admin.repository';
+import type { HostCloudReleaseDeadline } from '../src/admin/admin-record.types';
 
 jest.mock('../src/admin/aliyun-image-rpc', () => ({ ...jest.requireActual('../src/admin/aliyun-image-rpc'), imageRpc: jest.fn() }));
 const account = { provider: 'alibaba_cloud' as const, accountUid: '123456', cloudAccountContextId: 'account-a', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-key', accessKeySecret: 'test-secret' };

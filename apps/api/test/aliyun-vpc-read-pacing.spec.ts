@@ -2,7 +2,7 @@ import { PrismaService } from '../src/database/prisma.service';
 import { AliyunVpcReadPacingService, VpcReadBudgetTimeout } from '../src/admin/aliyun-vpc-read-pacing.service';
 
 const url=process.env.VPC_READ_PACING_TEST_DATABASE_URL;
-if(url&&(new URL(url).hostname!=='vpc-read-pacing-postgres'||new URL(url).pathname!=='/vpc_read_pacing_test'))throw new Error('An isolated VPC pacing test database is required');
+if(url&&(!['vpc-read-pacing-postgres','localhost','127.0.0.1'].includes(new URL(url).hostname)||new URL(url).pathname!=='/vpc_read_pacing_test'))throw new Error('An isolated VPC pacing test database is required');
 const database=url?describe:describe.skip;
 database('cross-process VPC read pacing in PostgreSQL',()=>{
   let a:PrismaService,b:PrismaService,api:AliyunVpcReadPacingService,worker:AliyunVpcReadPacingService;

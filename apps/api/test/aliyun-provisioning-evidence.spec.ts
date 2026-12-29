@@ -28,9 +28,19 @@ const ledger = ['ecs','disk'].map((type,index) => ({ id: 'ledger-' + index, rang
   cloudResourceType: type, cloudResourceId: index ? 'd-owned' : 'i-owned', releasedAt: null }));
 
 function fixture() {
-  const repository = { listProvisionJobStepLogs: jest.fn().mockResolvedValue([]), getProvisionJobById: jest.fn().mockResolvedValue(source), listBillingLedgerResources: jest.fn().mockResolvedValue(ledger),
-    getRangeInstanceById: jest.fn().mockResolvedValue(null) };
-  const worker = new ProvisioningWorkerService(repository as any, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
+  const repository = {
+    listProvisionJobStepLogs: jest.fn().mockResolvedValue([]),
+    getProvisionJobById: jest.fn().mockResolvedValue(source),
+    listBillingLedgerResources: jest.fn().mockResolvedValue(ledger),
+    getRangeInstanceById: jest.fn().mockResolvedValue(null),
+  };
+  const prisma = {
+    provisionJobStepLog: { findMany: (args?: any) => repository.listProvisionJobStepLogs(args?.where?.jobId) },
+    provisionJob: { findUnique: (args?: any) => repository.getProvisionJobById(args?.where?.id) },
+    billingLedgerResource: { findMany: (args?: any) => repository.listBillingLedgerResources(args?.where ?? {}) },
+    rangeInstance: { findUnique: (args?: any) => repository.getRangeInstanceById(args?.where?.id) },
+  };
+  const worker = new ProvisioningWorkerService(prisma as any, {} as any, {} as any, {} as any, {} as any, {} as any) as any;
   const claim = jest.spyOn(worker,'ownsProvisionJobClaim').mockResolvedValue(true);
   const known = jest.spyOn(worker,'findResidualCloudResources').mockResolvedValue([]);
   const rpc = jest.spyOn(worker, 'performAliyunRpcRequest') as jest.SpyInstance<Promise<unknown>, [{
@@ -38,7 +48,7 @@ function fixture() {
     parameters: Record<string, string>;
   }]>;
   rpc.mockResolvedValue({ RequestId: 'receipt-1', TotalCount: 0, PageNumber: 1, PageSize: 50, EipAddresses: { EipAddress: [] } });
-  return { worker, repository, claim, known, rpc };
+  return { worker, repository, prisma, claim, known, rpc };
 }
 
 afterEach(() => jest.restoreAllMocks());

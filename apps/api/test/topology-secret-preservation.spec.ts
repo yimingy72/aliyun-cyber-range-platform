@@ -1,5 +1,6 @@
 import { compileTemplateTopology, type ScenarioGraphDraft } from '@aliyun-cyber-range/scenario-runtime/compiled';
-import type { AdminRepository } from '../src/admin/admin.repository';
+import type { PrismaService } from '../src/database/prisma.service';
+import * as adminQueries from '../src/database/admin-queries';
 import { preserveOmittedHostPasswords } from '../src/admin/topology-secret-preservation';
 import { validateRangeInstanceDraftPayload } from '../src/admin/range-instance-draft.validation';
 import { RangeTemplatesService } from '../src/admin/range-templates.service';
@@ -31,23 +32,20 @@ describe('opaque topology secret updates', () => {
   });
 
   it('preserves template passwords entirely inside the service after a redacted whole-graph edit', async () => {
-    const repository = {
-      getPlatformImageAssetById: jest.fn().mockResolvedValue({
-        id: 'asset-1',
-        imageId: 'image-1',
-        regionId: 'cn-hangzhou',
-        enabled: true,
-        visibility: 'private',
-        ownerUserId: 'owner',
-      }),
-    };
-    const service = new RangeTemplatesService(repository as unknown as AdminRepository);
-    const edited = { ...base.topologyGraph, nodes: (base.topologyGraph.nodes as any[]).map(node => node.kind === 'ecs' ? { ...node, label: 'Edited label' } : node) };
-    const payload = JSON.parse(JSON.stringify(compileTemplateTopology(edited as ScenarioGraphDraft, metadata)));
-    const restored = await (service as any).normalizeAndValidateTopology({ ...metadata, topologyGraph: source }, payload, { id: 'owner', role: 'user' });
-    expect(restored.topologyGraph.nodes.find((node: any) => node.id === 'host')).toMatchObject({ label: 'Edited label', customPassword: 'OpaqueExisting1!' });
-    expect(JSON.stringify(restored.scenarioTemplateSpec)).toContain('OpaqueExisting1!');
-    const forged = { ...payload, compiledProvisionSpec: { ...payload.compiledProvisionSpec, topology: { ...payload.compiledProvisionSpec.topology, entryHostKey: 'foreign' } } };
-    await expect((service as any).normalizeAndValidateTopology({ ...metadata, topologyGraph: source }, forged, { id: 'owner', role: 'user' })).rejects.toThrow('does not match');
+    const spy = jest.spyOn(adminQueries, 'getPlatformImageAssetByIdQuery').mockResolvedValue({
+      id: 'asset-1', imageId: 'image-1', regionId: 'cn-hangzhou', enabled: true, visibility: 'private', ownerUserId: 'owner',
+    } as any);
+    try {
+      const service = new RangeTemplatesService({} as unknown as PrismaService);
+      const edited = { ...base.topologyGraph, nodes: (base.topologyGraph.nodes as any[]).map(node => node.kind === 'ecs' ? { ...node, label: 'Edited label' } : node) };
+      const payload = JSON.parse(JSON.stringify(compileTemplateTopology(edited as ScenarioGraphDraft, metadata)));
+      const restored = await (service as any).normalizeAndValidateTopology({ ...metadata, topologyGraph: source }, payload, { id: 'owner', role: 'user' });
+      expect(restored.topologyGraph.nodes.find((node: any) => node.id === 'host')).toMatchObject({ label: 'Edited label', customPassword: 'OpaqueExisting1!' });
+      expect(JSON.stringify(restored.scenarioTemplateSpec)).toContain('OpaqueExisting1!');
+      const forged = { ...payload, compiledProvisionSpec: { ...payload.compiledProvisionSpec, topology: { ...payload.compiledProvisionSpec.topology, entryHostKey: 'foreign' } } };
+      await expect((service as any).normalizeAndValidateTopology({ ...metadata, topologyGraph: source }, forged, { id: 'owner', role: 'user' })).rejects.toThrow('does not match');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

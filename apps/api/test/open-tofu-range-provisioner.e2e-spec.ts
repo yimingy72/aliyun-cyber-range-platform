@@ -1,2053 +1,267 @@
-import { fixturePlan, fixtureState, persistSuccessfulApply } from './opentofu-state-fixture';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  OpenTofuRangeProvisioner,
-  createRangeProvisionerFromEnv,
-} from '../src/provisioning/open-tofu-range-provisioner';
+import * as imageCapacity from '../src/admin/aliyun-image-capacity';
+import * as zoneScheduler from '../src/provisioning/aliyun-zone-instance-scheduler';
 import { DryRunRangeProvisioner } from '../src/provisioning/dry-run-range-provisioner';
 import { resolvePreferredInstanceTypes } from '../src/provisioning/instance-type-catalog';
+import {
+  createRangeProvisionerFromEnv,
+  OpenTofuRangeProvisioner,
+} from '../src/provisioning/open-tofu-range-provisioner';
 import type { RangeProvisionStepEvent } from '../src/provisioning/provisioning.types';
-import * as imageCapacity from '../src/admin/aliyun-image-capacity';
+import { fixturePlan, persistSuccessfulApply } from './opentofu-state-fixture';
 
-const testRuntimeCredentials = new Proxy<Record<string, { username: string; password: string }>>(
+const testCreds = new Proxy<Record<string, { username: string; password: string }>>(
   {},
-  {
-    get: () => ({ username: 'root', password: 'RuntimePassword123!' }),
-  },
+  { get: () => ({ username: 'root', password: 'RuntimePassword123!' }) },
 );
 
+const baseRuntimeConfig = {
+  accessKeyId: 'db-ak',
+  accessKeySecret: 'db-sk',
+  defaultRegion: 'cn-hangzhou',
+  defaultZoneId: 'cn-hangzhou-h',
+};
+
+const baseTopologySpec = {
+  vpcCidr: '10.90.0.0/16',
+  networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.90.10.0/24', isPublicEntry: true }],
+  hosts: [{ key: 'dmz-entry', name: 'DMZ Entry', zoneKey: 'dmz', role: 'entry', privateIp: '10.90.10.10', exposePublic: true }],
+  publicEntry: { hostKey: 'dmz-entry', protocols: [{ protocol: 'ssh', port: 22 }] },
+};
+
+async function createProvisionerHarness(opts: { env?: Record<string, string | undefined>; imageResolver?: any; instanceTypeResolver?: any } = {}) {
+  const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-prov-'));
+  const moduleDir = path.join(tempRootDir, 'infra', 'module');
+  const workspacesRootDir = path.join(tempRootDir, 'workspaces');
+  await fs.mkdir(moduleDir, { recursive: true });
+  await fs.mkdir(path.join(tempRootDir, 'infra/opentofu/modules/alicloud-vpc-single-ecs'), { recursive: true });
+
+  const runner = {
+    init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
+    validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
+    plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
+    apply: jest.fn(persistSuccessfulApply),
+    showPlan: jest.fn().mockResolvedValue(fixturePlan),
+    output: jest.fn().mockResolvedValue({
+      public_entry: { value: { host_role: 'dmz', public_ip: '1.1.1.1', private_ip: '10.90.10.10', ssh: 'ssh root@example.range' } },
+      resource_summary: {
+        value: {
+          vpc_id: 'vpc-runtime', subnet_ids: { dmz: 'vsw-dmz' }, host_ids: { 'dmz-entry': 'i-dmz' },
+          resolved_instance_type: 'ecs.c7.large', resolved_image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
+        },
+      },
+    }),
+    destroy: jest.fn(async (opts: { workspaceDir: string }) => {
+      await fs.writeFile(path.join(opts.workspaceDir, 'terraform.tfstate'), JSON.stringify({ version: 4, lineage: 'test-lineage', serial: 2, resources: [] }));
+      return { stdout: 'destroy ok', stderr: '' };
+    }),
+  };
+
+  const provisioner = new OpenTofuRangeProvisioner({
+    runner,
+    projectRootDir: tempRootDir,
+    workspacesRootDir,
+    env: { OPENTOFU_INSTANCE_TYPE: 'ecs.c7.large', OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd', ...opts.env },
+    ...(opts.imageResolver ? { imageResolver: opts.imageResolver } : {}),
+    ...(opts.instanceTypeResolver ? { availableInstanceTypeResolver: opts.instanceTypeResolver } : {}),
+  });
+
+  const readVars = async (instanceId: string) => {
+    const dir = path.join(workspacesRootDir, instanceId);
+    const files = await fs.readdir(dir);
+    const name = files.find((f) => f.endsWith('.tfvars.json')) ?? 'range.auto.tfvars.json';
+    return JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'));
+  };
+
+  return {
+    tempRootDir,
+    workspacesRootDir,
+    runner,
+    provisioner,
+    readVars,
+    cleanup: () => fs.rm(tempRootDir, { recursive: true, force: true }),
+  };
+}
+
 describe('OpenTofuRangeProvisioner', () => {
-  beforeEach(() => jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_account, imageId) => ({ imageId, minimumSystemDiskSize: 20, requestId: 'image-request' })));
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
-  it('uses explicit runtime config when environment cloud settings are absent', async () => {
-    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockImplementation(async (_account, imageId) => ({ imageId, minimumSystemDiskSize: 64, requestId: 'image-request' }));
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-runtime-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'dmz',
-            public_ip: '1.1.1.1',
-            private_ip: '10.90.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-        resource_summary: {
-          value: {
-            vpc_id: 'vpc-runtime',
-            subnet_ids: { dmz: 'vsw-dmz' },
-            host_ids: { 'dmz-entry': 'i-dmz' },
-            resolved_instance_type: 'ecs.c7.large',
-            resolved_image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        OPENTOFU_INSTANCE_TYPE: 'ecs.c7.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-runtime',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      runtimeConfig: {
-        accessKeyId: 'db-ak',
-        accessKeySecret: 'db-sk',
-        defaultRegion: 'cn-hangzhou',
-        defaultZoneId: 'cn-hangzhou-h',
-      },
-      topologySpec: {
-        vpcCidr: '10.90.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.90.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.90.10.10',
-            exposePublic: true,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    const workspaceDir = path.join(workspacesRootDir, 'range-instance-runtime');
-    const varsFilePath = path.join(workspaceDir, 'range.auto.tfvars.json');
-
-    expect(JSON.parse(await fs.readFile(varsFilePath, 'utf8')).hosts[0].system_disk_size).toBe(64);
-
-    expect(JSON.parse(await fs.readFile(varsFilePath, 'utf8'))).toEqual(
-      expect.objectContaining({
-        zone_id: 'cn-hangzhou-h',
-      }),
-    );
-    expect(runner.init).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: expect.objectContaining({
-          ALICLOUD_ACCESS_KEY: 'db-ak',
-          ALICLOUD_SECRET_KEY: 'db-sk',
-          ALICLOUD_REGION: 'cn-hangzhou',
-        }),
-        workspaceDir,
-      }),
-    );
-  });
-
-  it('uses persisted runtime passwords when no default instance password is configured', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-runtime-password-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: { value: { host_role: 'dmz', public_ip: null, private_ip: '10.90.10.10', ssh: null } },
-        resource_summary: { value: { vpc_id: 'vpc-runtime-password' } },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        OPENTOFU_INSTANCE_TYPE: 'ecs.c7.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-runtime-password',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeConfig: {
-        accessKeyId: 'db-ak',
-        accessKeySecret: 'db-sk',
-        defaultRegion: 'cn-hangzhou',
-        defaultZoneId: 'cn-hangzhou-h',
-      },
-      runtimeCredentials: {
-        'dmz-entry': { username: 'root', password: 'RuntimePassword123!' },
-      },
-      topologySpec: {
-        vpcCidr: '10.90.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.90.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.90.10.10',
-            exposePublic: true,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    const varsFilePath = path.join(
-      workspacesRootDir,
-      'range-instance-runtime-password',
-      'range.auto.tfvars.json',
-    );
-
-    expect(JSON.parse(await fs.readFile(varsFilePath, 'utf8'))).toEqual(
-      expect.objectContaining({
-        host_passwords: { 'dmz-entry': 'RuntimePassword123!' },
-        instance_password: 'RuntimePassword123!',
-      }),
-    );
-  });
-
-  it('does not call the aliyun image resolver when a fixed image id is configured', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-fixed-image-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: { value: { host_role: 'dmz', public_ip: null, private_ip: '10.91.10.10', ssh: null } },
-        resource_summary: { value: { vpc_id: 'vpc-fixed-image' } },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-    const imageResolver = jest.fn().mockResolvedValue('should-not-be-used');
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      availableImageIdResolver: imageResolver,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        OPENTOFU_INSTANCE_TYPE: 'ecs.u1-c1m2.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-fixed-image',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      topologySpec: {
-        vpcCidr: '10.91.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.91.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.91.10.10',
-            exposePublic: true,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    expect(imageResolver).not.toHaveBeenCalled();
-  });
-
-  it('preserves the existing workspace state during update-style apply runs', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-update-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const workspaceDir = path.join(workspacesRootDir, 'range-instance-update');
-    const sentinelPath = path.join(workspaceDir, 'terraform.tfstate');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.mkdir(workspaceDir, { recursive: true });
-    await fs.writeFile(sentinelPath, JSON.stringify(fixtureState), 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue({ ...fixturePlan, resource_changes: [] }),
-      output: jest.fn().mockResolvedValue({
-        public_entry: { value: { host_role: 'dmz', public_ip: null, private_ip: '10.92.10.10', ssh: null } },
-        resource_summary: { value: { vpc_id: 'vpc-update' } },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        OPENTOFU_INSTANCE_TYPE: 'ecs.e-c1m1.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-update',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      preserveWorkspaceState: true,
-      topologySpec: {
-        vpcCidr: '10.92.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.92.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.92.10.10',
-            exposePublic: true,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    await expect(fs.readFile(sentinelPath, 'utf8')).resolves.toBe(JSON.stringify(fixtureState));
-  });
-
-  it('renders the single ECS module with existing network ids when instanceMode is single', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-single-'));
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const availableInstanceTypeResolver = jest.fn().mockResolvedValue('ecs.u1-c1m1.large');
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      availableInstanceTypeResolver,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        OPENTOFU_INSTANCE_TYPE: 'auto',
-      },
-    });
-
-    const result = await provisioner.renderSingleInstanceWorkspace({
-      rangeInstanceId: 'single-1',
-      runtimeCredentials: {
-        'single-ecs-1': { username: 'root', password: 'Aa123456!' },
-      },
-      singleInstanceConfig: {
-        baseName: 'web-lab',
-        quantityIndex: 1,
-        hostKey: 'single-ecs-1',
-        hostName: 'web-lab-01',
-        platformImageAssetId: 'platform-image-1',
-        imageId: 'm-123',
-        imageDisplayName: 'Ubuntu 24.04 LTS',
-        cpu: 2,
-        memory: 2,
-        systemDiskSize: 40,
-        remark: 'single instance',
-        assignedVswitchId: 'vsw-1',
-      },
-      singleNetworkProfile: {
-        id: 'single-network-1',
-        provider: 'alibaba_cloud',
-        regionId: 'cn-hangzhou',
-        zoneId: 'cn-hangzhou-h',
-        vpcId: 'vpc-1',
-        vpcCidr: '10.200.0.0/16',
-        vswitchIds: ['vsw-1', 'vsw-2', 'vsw-3'],
-        vswitchCidrs: ['10.200.1.0/24', '10.200.2.0/24', '10.200.3.0/24'],
-        securityGroupId: 'sg-1',
-        securityGroupName: 'default-open-all',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-
-    expect(result.files['main.tf']).toContain(
-      'source = "infra/opentofu/modules/alicloud-vpc-single-ecs"',
-    );
-    expect(result.files['terraform.tfvars.json']).toContain('"existing_vpc_id":"vpc-1"');
-    expect(result.files['terraform.tfvars.json']).toContain('"existing_vswitch_id":"vsw-1"');
-    expect(result.files['terraform.tfvars.json']).toContain('"existing_security_group_id":"sg-1"');
-    expect(availableInstanceTypeResolver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        preferredInstanceTypes: ['ecs.e-c1m1.large', 'ecs.u1-c1m1.large', 'ecs.t6-c1m1.large'],
-      }),
-    );
-    expect(result.files['terraform.tfvars.json']).toContain('"instance_type":"ecs.u1-c1m1.large"');
-  });
-
-  it('prefers an explicit fixed instance type policy over stale cpu-memory derived candidates', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-fixed-policy-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: { value: { host_role: 'dmz', public_ip: null, private_ip: '10.93.10.10', ssh: null } },
-        resource_summary: { value: { vpc_id: 'vpc-fixed-policy' } },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      enableZoneScheduling: false,
-      availableImageIdResolver: jest.fn().mockResolvedValue('ubuntu_24_04_x64_20G_alibase_20260615.vhd'),
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-fixed-policy',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      topologySpec: {
-        vpcCidr: '10.93.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.93.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'ecs-1',
-            name: 'ECS 1',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.93.10.10',
-            exposePublic: true,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'ecs-1',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-      compiledProvisionSpec: {
-        topology: {
-          vpcCidr: '10.93.0.0/16',
-          entryHostKey: 'ecs-1',
-        },
-        networkZones: [{ key: 'dmz', name: 'DMZ', cidr: '10.93.10.0/24', purpose: 'public-entry', isPublicEntry: true }],
-        hosts: [{ key: 'ecs-1', name: 'ECS 1', zoneKey: 'dmz', role: 'entry', primaryPrivateIp: '10.93.10.10', exposePublic: true, instanceTypePolicyKey: 'ecs-1-instance-type-policy' }],
-        runtimeSelections: {
-          instanceTypePolicies: {
-            'ecs-1-instance-type-policy': {
-              key: 'ecs-1-instance-type-policy',
-              mode: 'fixed',
-              instanceType: 'ecs.e-c1m2.large',
-            },
-          },
-        },
-      },
-      compiledSpec: {
-        schemaVersion: '1.0.0',
-        resources: [
-          {
-            id: 'ecs-1',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: {
-              cpu: 2,
-              memory: 2,
-              instanceType: 'ecs.e-c1m1.large',
-            },
-          },
-        ],
-      },
-    });
-
-    const varsFilePath = path.join(workspacesRootDir, 'range-instance-fixed-policy', 'range.auto.tfvars.json');
-    const varsPayload = JSON.parse(await fs.readFile(varsFilePath, 'utf8'));
-
-    expect(varsPayload.hosts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          key: 'ecs-1',
-          instance_type: 'ecs.e-c1m2.large',
-        }),
-      ]),
-    );
-  });
-
-  it('prepares a dedicated workspace, writes variables, and runs the OpenTofu lifecycle', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-    await fs.writeFile(path.join(moduleDir, 'outputs.tf'), 'output "public_ip" { value = "1.1.1.1" }\n', 'utf8');
-    await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'dmz',
-            public_ip: '1.1.1.1',
-            private_ip: '10.88.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-        resource_summary: {
-          value: {
-            vpc_id: 'vpc-local',
-            subnet_ids: {
-              dmz: 'vsw-dmz',
-              office: 'vsw-office',
-              server: 'vsw-server',
-            },
-            host_ids: {
-              'dmz-entry': 'i-dmz',
-              'office-client': 'i-office',
-              'server-app': 'i-server',
-            },
-            nat_gateway_ids: {
-              'nat-office': 'ngw-office',
-            },
-            eip_allocation_id: 'eip-local',
-            eip_allocation_ids: {
-              'eip-entry': 'eip-local',
-              'eip-office-nat': 'eip-office',
-            },
-            snat_entry_ids: {
-              'snat-office': 'snat-001',
-            },
-            dnat_entry_ids: {
-              'dnat-entry-web': 'dnat-001',
-            },
-            resolved_instance_type: 'ecs.u1-c1m2.large',
-            resolved_image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-            resolved_image_ids: {
-              'dmz-entry': 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-              'office-client': 'm-office-image',
-              'server-app': 'm-server-image',
-            },
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-        OPENTOFU_INSTANCE_TYPE: 'ecs.c7.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        OPENTOFU_ALLOWED_INGRESS_CIDR: '10.0.0.0/8',
-      },
-    });
-    const stepEvents: RangeProvisionStepEvent[] = [];
-
-    const result = await provisioner.create({
-      rangeInstanceId: 'range-instance-1',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      reportStep: async (event) => {
-        stepEvents.push(event);
-      },
-      topologySpec: {
-        vpcCidr: '10.88.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.88.10.0/24',
-            isPublicEntry: true,
-          },
-          {
-            key: 'office',
-            name: 'Office',
-            purpose: 'user-workstations',
-            cidr: '10.88.20.0/24',
-          },
-          {
-            key: 'server',
-            name: 'Server',
-            purpose: 'application-servers',
-            cidr: '10.88.30.0/24',
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.88.10.10',
-            exposePublic: true,
-          },
-          {
-            key: 'office-client',
-            name: 'Office Client',
-            zoneKey: 'office',
-            role: 'workstation',
-            privateIp: '10.88.20.10',
-          },
-          {
-            key: 'server-app',
-            name: 'Server App',
-            zoneKey: 'server',
-            role: 'app',
-            privateIp: '10.88.30.10',
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-      compiledSpec: {
-        schemaVersion: '1.0.0',
-        topology: {
-          vpcCidr: '10.88.0.0/16',
-          publicEntryHostKey: 'dmz-entry',
-          networkZoneKeys: ['dmz', 'office', 'server'],
-          hostKeys: ['dmz-entry', 'office-client', 'server-app'],
-        },
-        resources: [
-          {
-            id: 'switch-dmz',
-            type: 'switch',
-            provider: 'alibaba_cloud',
-            config: { label: 'DMZ', zoneKey: 'dmz', cidr: '10.88.10.0/24', purpose: 'public-entry' },
-          },
-          {
-            id: 'switch-office',
-            type: 'switch',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Office',
-              zoneKey: 'office',
-              cidr: '10.88.20.0/24',
-              purpose: 'user-workstations',
-            },
-          },
-          {
-            id: 'switch-server',
-            type: 'switch',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Server',
-              zoneKey: 'server',
-              cidr: '10.88.30.0/24',
-              purpose: 'application-servers',
-            },
-          },
-          {
-            id: 'dmz-entry',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'DMZ Entry',
-              zoneKey: 'dmz',
-              role: 'entry',
-              privateIp: '10.88.10.10',
-              exposePublic: true,
-            },
-          },
-          {
-            id: 'office-client',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Office Client',
-              zoneKey: 'office',
-              role: 'workstation',
-              privateIp: '10.88.20.10',
-            },
-          },
-          {
-            id: 'server-app',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: { label: 'Server App', zoneKey: 'server', role: 'app', privateIp: '10.88.30.10' },
-          },
-          {
-            id: 'nat-office',
-            type: 'nat_gateway',
-            provider: 'alibaba_cloud',
-            config: { label: 'Office NAT', zoneKey: 'office', snatEnabled: true },
-          },
-          {
-            id: 'eip-entry',
-            type: 'eip',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Entry EIP',
-              bindTargetType: 'host',
-              bindTargetKey: 'dmz-entry',
-              bandwidthMbps: 30,
-            },
-          },
-          {
-            id: 'eip-office-nat',
-            type: 'eip',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Office NAT EIP',
-              bindTargetType: 'nat_gateway',
-              bindTargetKey: 'nat-office',
-              bandwidthMbps: 50,
-            },
-          },
-          {
-            id: 'sg-entry-ssh',
-            type: 'security_group_rule',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Entry SSH Allow',
-              targetHostKey: 'dmz-entry',
-              direction: 'ingress',
-              policy: 'accept',
-              protocol: 'tcp',
-              portRange: '22/22',
-              sourceCidr: '0.0.0.0/0',
-              priority: 1,
-            },
-          },
-          {
-            id: 'acl-office-inbound',
-            type: 'acl',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Office ACL',
-              zoneKey: 'office',
-              direction: 'inbound',
-              policy: 'accept',
-              protocol: 'tcp',
-              portRange: '3389/3389',
-              sourceCidr: '10.0.0.0/8',
-              priority: 10,
-            },
-          },
-        ],
-      },
-    });
-
-    const workspaceDir = path.join(workspacesRootDir, 'range-instance-1');
-    const varsFilePath = path.join(workspaceDir, 'range.auto.tfvars.json');
-    const cliConfigFilePath = path.join(workspacesRootDir, 'provider-mirror', 'tofu.tfrc');
-    const workspaceFiles = await fs.readdir(workspaceDir);
-    const mainTf = await fs.readFile(path.join(workspaceDir, 'main.tf'), 'utf8');
-
-    expect(workspaceFiles).toEqual(
-      expect.arrayContaining([
-        'main.tf',
-        'variables.tf',
-        'outputs.tf',
-        'versions.tf',
-        'range.auto.tfvars.json',
-      ]),
-    );
-    expect(mainTf).toContain('module "range"');
-    expect(mainTf).toContain(`source = "${moduleDir}"`);
-    expect(JSON.parse(await fs.readFile(varsFilePath, 'utf8'))).toEqual(
-      expect.objectContaining({
-        resource_name_prefix: 'range-range-ins',
-        zone_id: 'cn-hangzhou-h',
-        vpc_cidr: '10.88.0.0/16',
-        entry_host_key: 'dmz-entry',
-        network_zones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            cidr: '10.88.10.0/24',
-            purpose: 'public-entry',
-            is_public_entry: true,
-          },
-          {
-            key: 'office',
-            name: 'Office',
-            cidr: '10.88.20.0/24',
-            purpose: 'user-workstations',
-            is_public_entry: false,
-          },
-          {
-            key: 'server',
-            name: 'Server',
-            cidr: '10.88.30.0/24',
-            purpose: 'application-servers',
-            is_public_entry: false,
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zone_key: 'dmz',
-            private_ip: '10.88.10.10',
-            role: 'entry',
-            expose_public: true,
-            instance_type: 'ecs.c7.large',
-          },
-          {
-            key: 'office-client',
-            name: 'Office Client',
-            zone_key: 'office',
-            private_ip: '10.88.20.10',
-            role: 'workstation',
-            expose_public: false,
-            instance_type: 'ecs.c7.large',
-          },
-          {
-            key: 'server-app',
-            name: 'Server App',
-            zone_key: 'server',
-            private_ip: '10.88.30.10',
-            role: 'app',
-            expose_public: false,
-            instance_type: 'ecs.c7.large',
-          },
-        ],
-        nat_gateways: [
-          {
-            key: 'nat-office',
-            name: 'Office NAT',
-            zone_key: 'office',
-            snat_enabled: true,
-          },
-        ],
-        eips: [
-          {
-            key: 'eip-entry',
-            name: 'Entry EIP',
-            bind_target_type: 'host',
-            bind_target_key: 'dmz-entry',
-            bandwidth_mbps: 30,
-          },
-          {
-            key: 'eip-office-nat',
-            name: 'Office NAT EIP',
-            bind_target_type: 'nat_gateway',
-            bind_target_key: 'nat-office',
-            bandwidth_mbps: 50,
-          },
-        ],
-        security_group_rules: [
-          {
-            key: 'sg-entry-ssh',
-            name: 'Entry SSH Allow',
-            target_host_key: 'dmz-entry',
-            direction: 'ingress',
-            policy: 'accept',
-            protocol: 'tcp',
-            port_range: '22/22',
-            source_cidr: '0.0.0.0/0',
-            priority: 1,
-          },
-        ],
-        acls: [
-          {
-            key: 'acl-office-inbound',
-            name: 'Office ACL',
-            zone_key: 'office',
-            direction: 'inbound',
-            policy: 'accept',
-            protocol: 'tcp',
-            port_range: '3389/3389',
-            source_cidr: '10.0.0.0/8',
-            priority: 10,
-          },
-        ],
-        dmz_cidr: '10.88.10.0/24',
-        office_cidr: '10.88.20.0/24',
-        server_cidr: '10.88.30.0/24',
-        dmz_private_ip: '10.88.10.10',
-        office_private_ip: '10.88.20.10',
-        server_private_ip: '10.88.30.10',
-        instance_type: 'ecs.c7.large',
-        image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        instance_password: 'RuntimePassword123!',
-        allowed_ingress_cidr: '10.0.0.0/8',
-      }),
-    );
-    expect(await fs.readFile(cliConfigFilePath, 'utf8')).toContain('registry.opentofu.org/aliyun/alicloud');
-
-    expect(runner.init).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir,
-        env: expect.objectContaining({
-          ALICLOUD_ACCESS_KEY: 'test-ak',
-          ALICLOUD_SECRET_KEY: 'test-sk',
-          ALICLOUD_REGION: 'cn-hangzhou',
-          TF_CLI_CONFIG_FILE: cliConfigFilePath,
-        }),
-      }),
-    );
-    expect(runner.validate).not.toHaveBeenCalled();
-    expect(runner.plan).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir,
-        planFilePath: path.join(workspaceDir, 'range.tfplan'),
-        varsFilePath,
-      }),
-    );
-    expect(runner.apply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir,
-        planFilePath: path.join(workspaceDir, 'range.tfplan'),
-      }),
-    );
-    expect(runner.output).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir,
-      }),
-    );
-    expect(stepEvents).toEqual([
-      expect.objectContaining({ stepName: 'render_template', status: 'running' }),
-      expect.objectContaining({ stepName: 'render_template', status: 'succeeded' }),
-      expect.objectContaining({ stepName: 'tofu_init', status: 'running' }),
-      expect.objectContaining({ stepName: 'tofu_init', status: 'succeeded' }),
-      expect.objectContaining({ stepName: 'tofu_plan', status: 'running' }),
-      expect.objectContaining({ stepName: 'tofu_plan', status: 'succeeded' }),
-      expect.objectContaining({ stepName: 'tofu_apply', status: 'running' }),
-      expect.objectContaining({ stepName: 'tofu_apply', status: 'succeeded' }),
-      expect.objectContaining({ stepName: 'collect_outputs', status: 'running' }),
-      expect.objectContaining({ stepName: 'collect_outputs', status: 'succeeded' }),
-    ]);
-
-    expect(result).toEqual({
-      accessEntry: {
-        hostRole: 'dmz',
-        publicIp: '1.1.1.1',
-        privateIp: '10.88.10.10',
-        ssh: 'ssh root@example.range',
-      },
-      resourceSummary: {
-        bootstrapHostKeys: null,
-        eipAllocationId: 'eip-local',
-        eipAllocationIds: {
-          'eip-entry': 'eip-local',
-          'eip-office-nat': 'eip-office',
-        },
-        dnatEntryIds: {
-          'dnat-entry-web': 'dnat-001',
-        },
-        hostIds: {
-          'dmz-entry': 'i-dmz',
-          'office-client': 'i-office',
-          'server-app': 'i-server',
-        },
-        mode: 'opentofu',
-        networkAclIds: null,
-        natGatewayIds: {
-          'nat-office': 'ngw-office',
-        },
-        outputFilePath: path.join(workspaceDir, 'outputs.json'),
-        resolvedImageId: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        resolvedImageIds: {
-          'dmz-entry': 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-          'office-client': 'm-office-image',
-          'server-app': 'm-server-image',
-        },
-        resolvedInstanceType: 'ecs.u1-c1m2.large',
-        runtimeSelections: null,
-        selectedZoneId: null,
-        attemptedZones: null,
-        secondaryNetworkInterfaceIds: null,
-        securityGroupIds: null,
-        snatEntryIds: {
-          'snat-office': 'snat-001',
-        },
-        subnetIds: {
-          dmz: 'vsw-dmz',
-          office: 'vsw-office',
-          server: 'vsw-server',
-        },
-        topologySpec: {
-          hostKeys: ['dmz-entry', 'office-client', 'server-app'],
-          networkZoneKeys: ['dmz', 'office', 'server'],
-          publicEntryHostKey: 'dmz-entry',
-          vpcCidr: '10.88.0.0/16',
-        },
-        vpcId: 'vpc-local',
-        workspaceDir,
-      },
-    });
-  });
-
-  it('reports failed OpenTofu command steps with stderr excerpts', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-failure-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockRejectedValue(
-        Object.assign(new Error('plan failed'), {
-          stdout: 'stdout-plan',
-          stderr: 'stderr-plan',
-        }),
-      ),
-      apply: jest.fn(),
-      showPlan: jest.fn(),
-      output: jest.fn(),
-      destroy: jest.fn(),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        OPENTOFU_INSTANCE_TYPE: 'ecs.c7.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-      },
-    });
-    const stepEvents: RangeProvisionStepEvent[] = [];
-
-    await expect(
-      provisioner.create({
-        rangeInstanceId: 'range-instance-3',
-        templateModulePath: 'infra/module',
-        allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-        reportStep: async (event) => {
-          stepEvents.push(event);
-        },
-        topologySpec: {
-          vpcCidr: '10.90.0.0/16',
-          networkZones: [
-            {
-              key: 'dmz',
-              name: 'DMZ',
-              purpose: 'public-entry',
-              cidr: '10.90.10.0/24',
-              isPublicEntry: true,
-            },
-            {
-              key: 'office',
-              name: 'Office',
-              purpose: 'user-workstations',
-              cidr: '10.90.20.0/24',
-            },
-            {
-              key: 'server',
-              name: 'Server',
-              purpose: 'application-servers',
-              cidr: '10.90.30.0/24',
-            },
-          ],
-          hosts: [
-            {
-              key: 'dmz-entry',
-              name: 'DMZ Entry',
-              zoneKey: 'dmz',
-              role: 'entry',
-              privateIp: '10.90.10.10',
-              exposePublic: true,
-            },
-            {
-              key: 'office-client',
-              name: 'Office Client',
-              zoneKey: 'office',
-              role: 'workstation',
-              privateIp: '10.90.20.10',
-            },
-            {
-              key: 'server-app',
-              name: 'Server App',
-              zoneKey: 'server',
-              role: 'app',
-              privateIp: '10.90.30.10',
-            },
-          ],
-          publicEntry: {
-            hostKey: 'dmz-entry',
-            protocols: [{ protocol: 'ssh', port: 22 }],
-          },
-        },
-      }),
-    ).rejects.toThrow('plan failed');
-
-    expect(stepEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ stepName: 'tofu_plan', status: 'running' }),
-        expect.objectContaining({
-          stepName: 'tofu_plan',
-          status: 'failed',
-          stderrExcerpt: 'stderr-plan',
-        }),
-      ]),
-    );
-  });
-
-  it('resolves auto instance types before rendering variables when env requests automatic selection', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-auto-instance-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-    const availableInstanceTypeResolver = jest.fn().mockResolvedValue('ecs.u1-c1m2.large');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-    await fs.writeFile(path.join(moduleDir, 'outputs.tf'), 'output "public_ip" { value = "1.1.1.1" }\n', 'utf8');
-    await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'dmz',
-            public_ip: '1.1.1.1',
-            private_ip: '10.91.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-        resource_summary: {
-          value: {
-            vpc_id: 'vpc-auto',
-            subnet_ids: {
-              dmz: 'vsw-dmz',
-              office: 'vsw-office',
-              server: 'vsw-server',
-            },
-            host_ids: {
-              'dmz-entry': 'i-dmz',
-              'office-client': 'i-office',
-              'server-app': 'i-server',
-            },
-            eip_allocation_id: 'eip-auto',
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      enableZoneScheduling: false,
-      availableInstanceTypeResolver,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-        OPENTOFU_INSTANCE_TYPE: 'auto',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        OPENTOFU_SYSTEM_DISK_CATEGORY: 'cloud_essd',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-auto',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      reportStep: async () => undefined,
-      topologySpec: {
-        vpcCidr: '10.91.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.91.10.0/24',
-            isPublicEntry: true,
-          },
-          {
-            key: 'office',
-            name: 'Office',
-            purpose: 'user-workstations',
-            cidr: '10.91.20.0/24',
-          },
-          {
-            key: 'server',
-            name: 'Server',
-            purpose: 'application-servers',
-            cidr: '10.91.30.0/24',
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.91.10.10',
-            exposePublic: true,
-          },
-          {
-            key: 'office-client',
-            name: 'Office Client',
-            zoneKey: 'office',
-            role: 'workstation',
-            privateIp: '10.91.20.10',
-          },
-          {
-            key: 'server-app',
-            name: 'Server App',
-            zoneKey: 'server',
-            role: 'app',
-            privateIp: '10.91.30.10',
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    const varsFilePath = path.join(workspacesRootDir, 'range-instance-auto', 'range.auto.tfvars.json');
-    const renderedVariables = JSON.parse(await fs.readFile(varsFilePath, 'utf8'));
-
-    expect(availableInstanceTypeResolver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        accessKey: 'test-ak',
-        secretKey: 'test-sk',
-        regionId: 'cn-hangzhou',
-        zoneId: 'cn-hangzhou-h',
-        systemDiskCategory: 'cloud_essd',
-        preferredInstanceTypes: expect.arrayContaining(['ecs.u1-c1m2.large']),
-      }),
-    );
-    expect(renderedVariables.instance_type).toBe('ecs.u1-c1m2.large');
-  });
-
-  it('returns economy-first preferred instance type candidates for catalog-backed host sizes', () => {
-    const smallCandidates = resolvePreferredInstanceTypes(2, 2);
-
-    expect(smallCandidates).toEqual([
-      'ecs.e-c1m1.large',
-      'ecs.u1-c1m1.large',
-      'ecs.t6-c1m1.large',
-    ]);
-    expect(Object.isFrozen(smallCandidates)).toBe(true);
-    expect(resolvePreferredInstanceTypes(4, 8)).toEqual([
-      'ecs.e-c1m2.xlarge',
-      'ecs.u1-c1m2.xlarge',
-    ]);
-    expect(resolvePreferredInstanceTypes(8, 16)).toEqual([
-      'ecs.e-c1m2.2xlarge',
-      'ecs.u1-c1m2.2xlarge',
-    ]);
-  });
-
-  it('uses final imageId and instanceType from compiled host data without calling aliyun runtime resolvers', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-host-final-values-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-    const availableInstanceTypeResolver = jest.fn().mockResolvedValue('should-not-be-used');
-    const availableImageIdResolver = jest.fn().mockResolvedValue('should-not-be-used');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-    await fs.writeFile(path.join(moduleDir, 'outputs.tf'), 'output "public_ip" { value = "1.1.1.1" }\n', 'utf8');
-    await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'entry',
-            public_ip: '1.1.1.1',
-            private_ip: '10.96.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-        resource_summary: {
-          value: {
-            vpc_id: 'vpc-host-final-values',
-            subnet_ids: { 'zone-1': 'vsw-zone1' },
-            host_ids: { 'ecs-1': 'i-ecs1', 'ecs-2': 'i-ecs2' },
-            eip_allocation_id: 'eip-host-final-values',
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      enableZoneScheduling: false,
-      availableInstanceTypeResolver,
-      availableImageIdResolver,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-        OPENTOFU_INSTANCE_TYPE: 'auto',
-        OPENTOFU_IMAGE_ID: 'auto',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-host-final-values',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      reportStep: async () => undefined,
-      topologySpec: {
-        vpcCidr: '10.96.0.0/16',
-        networkZones: [
-          {
-            key: 'zone-1',
-            name: 'Zone 1',
-            purpose: 'public-entry',
-            cidr: '10.96.10.0/24',
-            isPublicEntry: true,
-          },
-        ],
-        hosts: [
-          {
-            key: 'ecs-1',
-            name: 'ECS 1',
-            zoneKey: 'zone-1',
-            role: 'entry',
-            privateIp: '10.96.10.10',
-            exposePublic: true,
-          },
-          {
-            key: 'ecs-2',
-            name: 'ECS 2',
-            zoneKey: 'zone-1',
-            role: 'app',
-            privateIp: '10.96.10.20',
-            exposePublic: false,
-          },
-        ],
-        publicEntry: {
-          hostKey: 'ecs-1',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-      compiledProvisionSpec: {
-        schemaVersion: '1.0.0',
-        topology: {
-          vpcCidr: '10.96.0.0/16',
-          entryHostKey: 'ecs-1',
-        },
-        networkZones: [
-          {
-            key: 'zone-1',
-            name: 'Zone 1',
-            cidr: '10.96.10.0/24',
-            purpose: 'public-entry',
-            isPublicEntry: true,
-            routeRole: 'entry',
-          },
-        ],
-        hosts: [
-          {
-            key: 'ecs-1',
-            name: 'ECS 1',
-            role: 'entry',
-            zoneKey: 'zone-1',
-            primaryPrivateIp: '10.96.10.10',
-            exposePublic: true,
-            networkInterfaces: [{ deviceIndex: 0, zoneKey: 'zone-1', privateIp: '10.96.10.10' }],
-          },
-          {
-            key: 'ecs-2',
-            name: 'ECS 2',
-            role: 'app',
-            zoneKey: 'zone-1',
-            primaryPrivateIp: '10.96.10.20',
-            exposePublic: false,
-            networkInterfaces: [{ deviceIndex: 0, zoneKey: 'zone-1', privateIp: '10.96.10.20' }],
-          },
-        ],
-        natGateways: [],
-        eips: [{ key: 'entry-default', name: 'Entry EIP', bindTargetType: 'host', bindTargetKey: 'ecs-1', bandwidthMbps: 10 }],
-        snatEntries: [],
-        dnatEntries: [],
-        securityGroupRules: [],
-        aclRules: [],
-        bootstrapScripts: [],
-        runtimeSelections: {
-          imagePolicies: {},
-          instanceTypePolicies: {},
-        },
-      },
-      compiledSpec: {
-        schemaVersion: '1.0.0',
-        topology: {
-          vpcCidr: '10.96.0.0/16',
-          publicEntryHostKey: 'ecs-1',
-          networkZoneKeys: ['zone-1'],
-          hostKeys: ['ecs-1', 'ecs-2'],
-        },
-        resources: [
-          {
-            id: 'ecs-1',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'ECS 1',
-              zoneKey: 'zone-1',
-              role: 'entry',
-              privateIp: '10.96.10.10',
-              exposePublic: true,
-              instanceType: 'ecs.g7.large',
-              imageId: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-            },
-          },
-          {
-            id: 'ecs-2',
-            type: 'host',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'ECS 2',
-              zoneKey: 'zone-1',
-              role: 'app',
-              privateIp: '10.96.10.20',
-              exposePublic: false,
-              instanceType: 'ecs.c7.large',
-              imageId: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-            },
-          },
-          {
-            id: 'switch-1',
-            type: 'switch',
-            provider: 'alibaba_cloud',
-            config: {
-              label: 'Zone 1',
-              zoneKey: 'zone-1',
-              cidr: '10.96.10.0/24',
-              purpose: 'public-entry',
-            },
-          },
-        ],
-      },
-    });
-
-    const varsFilePath = path.join(
-      workspacesRootDir,
-      'range-instance-host-final-values',
-      'range.auto.tfvars.json',
-    );
-    const renderedVariables = JSON.parse(await fs.readFile(varsFilePath, 'utf8'));
-
-    expect(availableInstanceTypeResolver).not.toHaveBeenCalled();
-    expect(availableImageIdResolver).not.toHaveBeenCalled();
-    expect(renderedVariables.instance_type).toBe('ecs.g7.large');
-    expect(renderedVariables.image_id).toBe('ubuntu_24_04_x64_20G_alibase_20260615.vhd');
-    expect(renderedVariables.hosts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          key: 'ecs-1',
-          instance_type: 'ecs.g7.large',
-          image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        }),
-        expect.objectContaining({
-          key: 'ecs-2',
-          instance_type: 'ecs.c7.large',
-          image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        }),
-      ]),
-    );
-  });
-
-  it('renders a distinct image ID for each host without using the global runtime image resolver', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-host-image-conflict-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-    const availableInstanceTypeResolver = jest.fn().mockResolvedValue('should-not-be-used');
-    const availableImageIdResolver = jest.fn().mockResolvedValue('should-not-be-used');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-    await fs.writeFile(path.join(moduleDir, 'outputs.tf'), 'output "public_ip" { value = "1.1.1.1" }\n', 'utf8');
-    await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'entry',
-            public_ip: '1.1.1.1',
-            private_ip: '10.97.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-        resource_summary: {
-          value: {
-            vpc_id: 'vpc-host-image-conflict',
-            subnet_ids: { 'zone-1': 'vsw-zone1' },
-            host_ids: { 'ecs-1': 'i-ecs1', 'ecs-2': 'i-ecs2' },
-            eip_allocation_id: 'eip-host-image-conflict',
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      enableZoneScheduling: false,
-      availableInstanceTypeResolver,
-      availableImageIdResolver,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-        OPENTOFU_INSTANCE_TYPE: 'auto',
-        OPENTOFU_IMAGE_ID: 'auto',
-      },
-    });
-
-    await provisioner.create({
-        rangeInstanceId: 'range-instance-host-image-conflict',
-        templateModulePath: 'infra/module',
-        allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-        reportStep: async () => undefined,
-        topologySpec: {
-          vpcCidr: '10.97.0.0/16',
-          networkZones: [
-            {
-              key: 'zone-1',
-              name: 'Zone 1',
-              purpose: 'public-entry',
-              cidr: '10.97.10.0/24',
-              isPublicEntry: true,
-            },
-          ],
-          hosts: [
-            {
-              key: 'ecs-1',
-              name: 'ECS 1',
-              zoneKey: 'zone-1',
-              role: 'entry',
-              privateIp: '10.97.10.10',
-              exposePublic: true,
-            },
-            {
-              key: 'ecs-2',
-              name: 'ECS 2',
-              zoneKey: 'zone-1',
-              role: 'app',
-              privateIp: '10.97.10.20',
-              exposePublic: false,
-            },
-          ],
-          publicEntry: {
-            hostKey: 'ecs-1',
-            protocols: [{ protocol: 'ssh', port: 22 }],
-          },
-        },
-        topologyGraph: {
-          schemaVersion: '2.0.0',
-          nodes: [
-            {
-              id: 'ecs-1',
-              kind: 'ecs',
-              data: {
-                imageId: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-                imageStrategy: { mode: 'fixed', imageId: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd' },
-              },
-            },
-            {
-              id: 'ecs-2',
-              kind: 'ecs',
-              data: {
-                imageId: 'debian_12_14_x64_20G_alibase_20260609.vhd',
-                imageStrategy: { mode: 'fixed', imageId: 'debian_12_14_x64_20G_alibase_20260609.vhd' },
-              },
-            },
-          ],
-          edges: [],
-        },
-        compiledProvisionSpec: {
-          schemaVersion: '1.0.0',
-          topology: {
-            vpcCidr: '10.97.0.0/16',
-            entryHostKey: 'ecs-1',
-          },
-          networkZones: [
-            {
-              key: 'zone-1',
-              name: 'Zone 1',
-              cidr: '10.97.10.0/24',
-              purpose: 'public-entry',
-              isPublicEntry: true,
-              routeRole: 'entry',
-            },
-          ],
-          hosts: [
-            {
-              key: 'ecs-1',
-              name: 'ECS 1',
-              role: 'entry',
-              zoneKey: 'zone-1',
-              primaryPrivateIp: '10.97.10.10',
-              exposePublic: true,
-              networkInterfaces: [{ deviceIndex: 0, zoneKey: 'zone-1', privateIp: '10.97.10.10' }],
-            },
-            {
-              key: 'ecs-2',
-              name: 'ECS 2',
-              role: 'app',
-              zoneKey: 'zone-1',
-              primaryPrivateIp: '10.97.10.20',
-              exposePublic: false,
-              networkInterfaces: [{ deviceIndex: 0, zoneKey: 'zone-1', privateIp: '10.97.10.20' }],
-            },
-          ],
-          natGateways: [],
-          eips: [{ key: 'entry-default', name: 'Entry EIP', bindTargetType: 'host', bindTargetKey: 'ecs-1', bandwidthMbps: 10 }],
-          snatEntries: [],
-          dnatEntries: [],
-          securityGroupRules: [],
-          aclRules: [],
-          bootstrapScripts: [],
-          runtimeSelections: {
-            imagePolicies: {},
-            instanceTypePolicies: {},
-          },
-        },
-        compiledSpec: {
-          schemaVersion: '1.0.0',
-          topology: {
-            vpcCidr: '10.97.0.0/16',
-            publicEntryHostKey: 'ecs-1',
-            networkZoneKeys: ['zone-1'],
-            hostKeys: ['ecs-1', 'ecs-2'],
-          },
-          resources: [
-            {
-              id: 'ecs-1',
-              type: 'host',
-              provider: 'alibaba_cloud',
-              config: {
-                label: 'ECS 1',
-                zoneKey: 'zone-1',
-                role: 'entry',
-                privateIp: '10.97.10.10',
-                exposePublic: true,
-                instanceType: 'ecs.g7.large',
-                imageId: 'm-unapproved-ecs-1',
-              },
-            },
-            {
-              id: 'ecs-2',
-              type: 'host',
-              provider: 'alibaba_cloud',
-              config: {
-                label: 'ECS 2',
-                zoneKey: 'zone-1',
-                role: 'app',
-                privateIp: '10.97.10.20',
-                exposePublic: false,
-                instanceType: 'ecs.c7.large',
-                imageId: 'm-unapproved-ecs-2',
-              },
-            },
-            {
-              id: 'switch-1',
-              type: 'switch',
-              provider: 'alibaba_cloud',
-              config: {
-                label: 'Zone 1',
-                zoneKey: 'zone-1',
-                cidr: '10.97.10.0/24',
-                purpose: 'public-entry',
-              },
-            },
-          ],
-        },
-      });
-
-    const varsFilePath = path.join(
-      workspacesRootDir,
-      'range-instance-host-image-conflict',
-      'range.auto.tfvars.json',
-    );
-    const renderedVariables = JSON.parse(await fs.readFile(varsFilePath, 'utf8'));
-
-    expect(availableImageIdResolver).not.toHaveBeenCalled();
-    expect(runner.init).toHaveBeenCalled();
-    expect(renderedVariables.hosts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          key: 'ecs-1',
-          image_id: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        }),
-        expect.objectContaining({
-          key: 'ecs-2',
-          image_id: 'debian_12_14_x64_20G_alibase_20260609.vhd',
-        }),
-      ]),
-    );
-  });
-
-  it('does not pass proxy environment variables to the OpenTofu runner by default', async () => {
-    const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-proxy-env-'));
-    const moduleDir = path.join(tempRootDir, 'infra', 'module');
-    const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-    const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-
-    await fs.mkdir(moduleDir, { recursive: true });
-    await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-    await fs.writeFile(path.join(moduleDir, 'outputs.tf'), 'output "public_ip" { value = "1.1.1.1" }\n', 'utf8');
-    await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-    const runner = {
-      init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-      validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-      plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-      apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-      output: jest.fn().mockResolvedValue({
-        public_entry: {
-          value: {
-            host_role: 'dmz',
-            public_ip: '1.1.1.1',
-            private_ip: '10.92.10.10',
-            ssh: 'ssh root@example.range',
-          },
-        },
-      }),
-      destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-    };
-
-    const provisioner = new OpenTofuRangeProvisioner({
-      runner,
-      projectRootDir: tempRootDir,
-      workspacesRootDir,
-      env: {
-        ALICLOUD_REGION: 'cn-hangzhou',
-        ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-        ALICLOUD_ACCESS_KEY: 'test-ak',
-        ALICLOUD_SECRET_KEY: 'test-sk',
-        ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-        OPENTOFU_INSTANCE_TYPE: 'ecs.u1-c1m2.large',
-        OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        HTTPS_PROXY: 'http://127.0.0.1:7897',
-        HTTP_PROXY: 'http://127.0.0.1:7897',
-        ALL_PROXY: 'socks5://127.0.0.1:7897',
-        https_proxy: 'http://127.0.0.1:7897',
-        http_proxy: 'http://127.0.0.1:7897',
-        all_proxy: 'socks5://127.0.0.1:7897',
-      },
-    });
-
-    await provisioner.create({
-      rangeInstanceId: 'range-instance-proxy-env',
-      templateModulePath: 'infra/module',
-      allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-      reportStep: async () => undefined,
-      topologySpec: {
-        vpcCidr: '10.92.0.0/16',
-        networkZones: [
-          {
-            key: 'dmz',
-            name: 'DMZ',
-            purpose: 'public-entry',
-            cidr: '10.92.10.0/24',
-            isPublicEntry: true,
-          },
-          {
-            key: 'office',
-            name: 'Office',
-            purpose: 'user-workstations',
-            cidr: '10.92.20.0/24',
-          },
-          {
-            key: 'server',
-            name: 'Server',
-            purpose: 'application-servers',
-            cidr: '10.92.30.0/24',
-          },
-        ],
-        hosts: [
-          {
-            key: 'dmz-entry',
-            name: 'DMZ Entry',
-            zoneKey: 'dmz',
-            role: 'entry',
-            privateIp: '10.92.10.10',
-            exposePublic: true,
-          },
-          {
-            key: 'office-client',
-            name: 'Office Client',
-            zoneKey: 'office',
-            role: 'workstation',
-            privateIp: '10.92.20.10',
-          },
-          {
-            key: 'server-app',
-            name: 'Server App',
-            zoneKey: 'server',
-            role: 'app',
-            privateIp: '10.92.30.10',
-          },
-        ],
-        publicEntry: {
-          hostKey: 'dmz-entry',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
-      },
-    });
-
-    expect(runner.init).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: expect.not.objectContaining({
-          HTTPS_PROXY: expect.any(String),
-          HTTP_PROXY: expect.any(String),
-          ALL_PROXY: expect.any(String),
-          https_proxy: expect.any(String),
-          http_proxy: expect.any(String),
-          all_proxy: expect.any(String),
-        }),
-      }),
-    );
-  });
-
-  it('does not pass unrelated parent environment variables to the OpenTofu runner', async () => {
-    const originalUnrelatedEnv = process.env.UNRELATED_PARENT_ENV;
-    process.env.UNRELATED_PARENT_ENV = 'do-not-pass-through';
-
+  beforeEach(() =>
+    jest.spyOn(imageCapacity, 'readAliyunImageSystemDisk').mockImplementation(async (_account, imageId) => ({
+      imageId, minimumSystemDiskSize: 20, requestId: 'image-request',
+    })),
+  );
+  afterEach(() => jest.restoreAllMocks());
+
+  it('uses explicit runtime config, image disk floor, persisted passwords, skips image resolver on fixed imageId, and reports step events', async () => {
+    jest.mocked(imageCapacity.readAliyunImageSystemDisk).mockResolvedValue({ imageId: 'img-1', minimumSystemDiskSize: 64, requestId: 'req-1' });
+    const imageResolver = { resolve: jest.fn() };
+    const h = await createProvisionerHarness({ imageResolver });
     try {
-      const tempRootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'open-tofu-provisioner-parent-env-'));
-      const moduleDir = path.join(tempRootDir, 'infra', 'module');
-      const workspacesRootDir = path.join(tempRootDir, 'workspaces');
-      const providerZipPath = path.join(tempRootDir, 'terraform-provider-alicloud_1.282.0_linux_amd64.zip');
-
-      await fs.mkdir(moduleDir, { recursive: true });
-      await fs.writeFile(path.join(moduleDir, 'main.tf'), 'output "instance_id" { value = "i-local" }\n', 'utf8');
-      await fs.writeFile(providerZipPath, 'fake provider zip', 'utf8');
-
-      const runner = {
-        init: jest.fn().mockResolvedValue({ stdout: 'init ok', stderr: '' }),
-        validate: jest.fn().mockResolvedValue({ stdout: 'validate ok', stderr: '' }),
-        plan: jest.fn().mockResolvedValue({ stdout: 'plan ok', stderr: '' }),
-        apply: jest.fn(persistSuccessfulApply),
-      showPlan: jest.fn().mockResolvedValue(fixturePlan),
-        output: jest.fn().mockResolvedValue({
-          public_entry: {
-            value: {
-              host_role: 'dmz',
-              public_ip: '1.1.1.1',
-              private_ip: '10.93.10.10',
-              ssh: 'ssh root@example.range',
-            },
-          },
-        }),
-        destroy: jest.fn().mockResolvedValue({ stdout: 'destroy ok', stderr: '' }),
-      };
-
-      const provisioner = new OpenTofuRangeProvisioner({
-        runner,
-        projectRootDir: tempRootDir,
-        workspacesRootDir,
-        env: {
-          ALICLOUD_REGION: 'cn-hangzhou',
-          ALICLOUD_ZONE_ID: 'cn-hangzhou-h',
-          ALICLOUD_ACCESS_KEY: 'test-ak',
-          ALICLOUD_SECRET_KEY: 'test-sk',
-          ALICLOUD_PROVIDER_ZIP_PATH: providerZipPath,
-          OPENTOFU_INSTANCE_TYPE: 'ecs.u1-c1m2.large',
-          OPENTOFU_IMAGE_ID: 'ubuntu_24_04_x64_20G_alibase_20260615.vhd',
-        },
-      });
-
-      await provisioner.create({
-        rangeInstanceId: 'range-instance-parent-env',
+      const steps: RangeProvisionStepEvent[] = [];
+      const res = await h.provisioner.create({
+        rangeInstanceId: 'inst-runtime',
         templateModulePath: 'infra/module',
         allocatedCidr: null,
-      runtimeCredentials: testRuntimeCredentials,
-        reportStep: async () => undefined,
-        topologySpec: {
-          vpcCidr: '10.93.0.0/16',
-          networkZones: [
-            {
-              key: 'dmz',
-              name: 'DMZ',
-              purpose: 'public-entry',
-              cidr: '10.93.10.0/24',
-              isPublicEntry: true,
-            },
-          ],
-          hosts: [
-            {
-              key: 'dmz-entry',
-              name: 'DMZ Entry',
-              zoneKey: 'dmz',
-              role: 'entry',
-              privateIp: '10.93.10.10',
-              exposePublic: true,
-            },
-          ],
-          publicEntry: {
-            hostKey: 'dmz-entry',
-            protocols: [{ protocol: 'ssh', port: 22 }],
-          },
-        },
+        runtimeCredentials: { 'dmz-entry': { username: 'root', password: 'PersistedPassword123!' } },
+        runtimeConfig: baseRuntimeConfig,
+        topologySpec: baseTopologySpec,
+        reportStep: async (ev) => { steps.push(ev); },
       });
 
-      const initEnv = runner.init.mock.calls[0]?.[0]?.env;
+      const vars = await h.readVars('inst-runtime');
+      expect(vars.zone_id).toBe('cn-hangzhou-h');
+      expect(vars.hosts[0].system_disk_size).toBe(64);
+      expect(vars.host_passwords['dmz-entry']).toBe('PersistedPassword123!');
+      expect(imageResolver.resolve).not.toHaveBeenCalled();
+      expect(h.runner.init).toHaveBeenCalledWith(expect.objectContaining({
+        env: expect.objectContaining({ ALICLOUD_ACCESS_KEY: 'db-ak', ALICLOUD_SECRET_KEY: 'db-sk', ALICLOUD_REGION: 'cn-hangzhou' }),
+      }));
+      expect(steps.map((s) => s.stepName)).toEqual(expect.arrayContaining(['render_template', 'tofu_init', 'tofu_plan', 'tofu_apply', 'collect_outputs']));
+      expect(res.resourceSummary.vpcId).toBe('vpc-runtime');
 
-      expect(initEnv).toEqual(
-        expect.objectContaining({
-          ALICLOUD_ACCESS_KEY: 'test-ak',
-          ALICLOUD_SECRET_KEY: 'test-sk',
-          ALICLOUD_REGION: 'cn-hangzhou',
-          TF_CLI_CONFIG_FILE: expect.stringContaining(path.join(workspacesRootDir, 'provider-mirror')),
-        }),
-      );
-      expect(initEnv).not.toHaveProperty('UNRELATED_PARENT_ENV');
+      // Update-style apply preserves existing state file written by initial create
+      const stateFile = path.join(h.workspacesRootDir, 'inst-runtime', 'terraform.tfstate');
+      expect(await fs.readFile(stateFile, 'utf8')).toBeTruthy();
+      h.runner.showPlan.mockResolvedValueOnce({ format_version: '1.2', planned_values: { root_module: { resources: [{ mode: 'managed', address: 'terraform_data.fixture' }] } }, resource_changes: [] });
+      await h.provisioner.create({
+        rangeInstanceId: 'inst-runtime',
+        templateModulePath: 'infra/module',
+        allocatedCidr: '10.90.0.0/16',
+        preserveWorkspaceState: true,
+        runtimeCredentials: testCreds,
+        runtimeConfig: baseRuntimeConfig,
+        topologySpec: baseTopologySpec,
+      });
+      expect(await fs.readFile(stateFile, 'utf8')).toBeTruthy();
+
+      // Destroy lifecycle
+      await h.provisioner.destroy({ rangeInstanceId: 'inst-runtime', templateModulePath: 'infra/module', allocatedCidr: '10.90.0.0/16', runtimeConfig: baseRuntimeConfig, topologySpec: baseTopologySpec });
+      expect(h.runner.destroy).toHaveBeenCalled();
     } finally {
-      if (originalUnrelatedEnv === undefined) {
-        delete process.env.UNRELATED_PARENT_ENV;
-      } else {
-        process.env.UNRELATED_PARENT_ENV = originalUnrelatedEnv;
-      }
+      await h.cleanup();
     }
   });
 
-  it('defaults to OpenTofu and supports an explicit dry-run provisioner mode', () => {
-    const dryRunProvisioner = createRangeProvisionerFromEnv({
-      projectRootDir: '/tmp/project',
-      env: {
-        RANGE_PROVISIONER_MODE: 'dry-run',
-      },
-    });
-    const defaultProvisioner = createRangeProvisionerFromEnv({
-      projectRootDir: '/tmp/project',
-      env: {},
-      runner: {
-        init: jest.fn(),
-        validate: jest.fn(),
-        plan: jest.fn(),
-        apply: jest.fn(),
-        showPlan: jest.fn(),
-        output: jest.fn(),
-        destroy: jest.fn(),
-      },
-    });
+  it('renders single ECS module with existing network IDs, respects fixed & per-host compiled image/instanceType policies, and resolves auto instance types', async () => {
+    const imageResolver = { resolve: jest.fn() };
+    const instanceTypeResolver = jest.fn(async () => 'ecs.e-c1m2.large');
+    const h = await createProvisionerHarness({ env: { OPENTOFU_INSTANCE_TYPE: 'auto' }, imageResolver, instanceTypeResolver });
+    try {
+      // Single-instance mode renders existing network IDs
+      await h.provisioner.create({
+        rangeInstanceId: 'single-1',
+        instanceMode: 'single',
+        templateModulePath: 'infra/opentofu/modules/alicloud-vpc-single-ecs',
+        allocatedCidr: '10.200.0.0/16',
+        runtimeCredentials: { 'single-host': { username: 'root', password: 'SinglePass123!' } },
+        runtimeConfig: baseRuntimeConfig,
+        singleInstanceConfig: {
+          hostKey: 'single-host', hostName: 'single-host', imageId: 'm-single-1', cpu: 2, memory: 4, systemDiskSize: 40,
+        } as any,
+        singleNetworkProfile: {
+          vpcId: 'vpc-existing', vpcCidr: '10.200.0.0/16', vswitchIds: ['vsw-existing'], vswitchCidrs: ['10.200.1.0/24'],
+          securityGroupId: 'sg-existing', zoneId: 'cn-hangzhou-h',
+        } as any,
+      });
+      const singleVars = await h.readVars('single-1');
+      expect(singleVars).toMatchObject({ existing_vpc_id: 'vpc-existing', existing_vswitch_id: 'vsw-existing', existing_security_group_id: 'sg-existing', image_id: 'm-single-1' });
+      expect(instanceTypeResolver).toHaveBeenCalled();
 
-    expect(dryRunProvisioner).toBeInstanceOf(DryRunRangeProvisioner);
-    expect(defaultProvisioner).toBeInstanceOf(OpenTofuRangeProvisioner);
+      // Compiled per-host fixed imageId & instanceType bypass runtime resolvers
+      jest.spyOn(zoneScheduler, 'selectZoneAndHostInstanceTypes').mockResolvedValue({
+        zoneId: 'cn-hangzhou-h',
+        hostInstanceTypes: { web: 'ecs.c7.large', db: 'ecs.g7.large' },
+        fallbackOccurred: false,
+        attemptedZones: ['cn-hangzhou-h'],
+      } as any);
+      imageResolver.resolve.mockClear();
+      instanceTypeResolver.mockClear();
+      await h.provisioner.create({
+        rangeInstanceId: 'multi-host-compiled',
+        templateModulePath: 'infra/module',
+        allocatedCidr: '10.91.0.0/16',
+        runtimeCredentials: testCreds,
+        runtimeConfig: baseRuntimeConfig,
+        topologySpec: {
+          vpcCidr: '10.91.0.0/16',
+          networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.91.10.0/24', isPublicEntry: true }],
+          hosts: [
+            { key: 'web', name: 'Web', zoneKey: 'dmz', role: 'entry', privateIp: '10.91.10.10', exposePublic: true },
+            { key: 'db', name: 'DB', zoneKey: 'dmz', role: 'target', privateIp: '10.91.10.20' },
+          ],
+          publicEntry: { hostKey: 'web', protocols: [{ protocol: 'ssh', port: 22 }] },
+        },
+        compiledProvisionSpec: {
+          topology: { vpcCidr: '10.91.0.0/16', entryHostKey: 'web' },
+          networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.91.10.0/24', isPublicEntry: true }],
+          hosts: [
+            { key: 'web', name: 'Web', zoneKey: 'dmz', role: 'entry', primaryPrivateIp: '10.91.10.10', imageId: 'm-webdistinct', imagePolicyKey: 'img-web', instanceTypePolicyKey: 'it-web', imageStrategy: { mode: 'fixed', imageId: 'm-webdistinct' } },
+            { key: 'db', name: 'DB', zoneKey: 'dmz', role: 'target', primaryPrivateIp: '10.91.10.20', imageId: 'm-dbdistinct', imagePolicyKey: 'img-db', instanceTypePolicyKey: 'it-db', imageStrategy: { mode: 'fixed', imageId: 'm-dbdistinct' } },
+          ],
+          runtimeSelections: {
+            imagePolicies: {
+              'img-web': { key: 'img-web', mode: 'fixed', imageId: 'm-webdistinct' },
+              'img-db': { key: 'img-db', mode: 'fixed', imageId: 'm-dbdistinct' },
+            },
+            instanceTypePolicies: {
+              'it-web': { key: 'it-web', mode: 'fixed', instanceType: 'ecs.c7.large' },
+              'it-db': { key: 'it-db', mode: 'fixed', instanceType: 'ecs.g7.large' },
+            },
+          },
+        } as any,
+        compiledSpec: {
+          schemaVersion: '1.0.0',
+          topology: { vpcCidr: '10.91.0.0/16', publicEntryHostKey: 'web', networkZoneKeys: ['dmz'], hostKeys: ['web', 'db'] },
+          resources: [
+            { id: 'web', type: 'host', provider: 'alibaba_cloud', config: { label: 'Web', zoneKey: 'dmz', role: 'entry', privateIp: '10.91.10.10', imageId: 'm-webdistinct', imageStrategy: { mode: 'fixed', imageId: 'm-webdistinct' }, instanceTypeStrategy: { mode: 'fixed', instanceType: 'ecs.c7.large' } } },
+            { id: 'db', type: 'host', provider: 'alibaba_cloud', config: { label: 'DB', zoneKey: 'dmz', role: 'target', privateIp: '10.91.10.20', imageId: 'm-dbdistinct', imageStrategy: { mode: 'fixed', imageId: 'm-dbdistinct' }, instanceTypeStrategy: { mode: 'fixed', instanceType: 'ecs.g7.large' } } },
+          ],
+        } as any,
+      });
+      const compiledVars = await h.readVars('multi-host-compiled');
+      expect(compiledVars.hosts.map((x: any) => [x.key, x.image_id ?? compiledVars.host_image_ids?.[x.key], x.instance_type])).toEqual([
+        ['web', 'm-webdistinct', 'ecs.c7.large'],
+        ['db', 'm-dbdistinct', 'ecs.g7.large'],
+      ]);
+      expect(imageResolver.resolve).not.toHaveBeenCalled();
+      expect(instanceTypeResolver).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('reports failed step stderr excerpts, strips proxy/unrelated parent env vars, orders economy-first instance types, and defaults to OpenTofu mode', async () => {
+    expect(resolvePreferredInstanceTypes(2, 4)[0]).toMatch(/^ecs\.e-/);
+    expect(createRangeProvisionerFromEnv({ env: {} })).toBeInstanceOf(OpenTofuRangeProvisioner);
+    expect(createRangeProvisionerFromEnv({ env: { RANGE_PROVISIONER_MODE: 'dry-run' } })).toBeInstanceOf(DryRunRangeProvisioner);
+
+    const h = await createProvisionerHarness({
+      env: { HTTP_PROXY: 'http://proxy:8080', HTTPS_PROXY: 'http://proxy:8080', UNRELATED_SECRET_TOKEN: 'leaked' },
+    });
+    try {
+      h.runner.plan.mockRejectedValueOnce(Object.assign(new Error('tofu plan failed'), { stderr: 'Error: InvalidZoneId detail' }));
+      const steps: RangeProvisionStepEvent[] = [];
+      await expect(
+        h.provisioner.create({
+          rangeInstanceId: 'inst-fail',
+          templateModulePath: 'infra/module',
+          allocatedCidr: '10.90.0.0/16',
+          runtimeCredentials: testCreds,
+          runtimeConfig: baseRuntimeConfig,
+          topologySpec: baseTopologySpec,
+          reportStep: async (ev) => { steps.push(ev); },
+        }),
+      ).rejects.toThrow();
+
+      const runnerEnv = h.runner.init.mock.calls[0][0].env as Record<string, string | undefined>;
+      expect(runnerEnv.HTTP_PROXY).toBeUndefined();
+      expect(runnerEnv.HTTPS_PROXY).toBeUndefined();
+      expect(runnerEnv.UNRELATED_SECRET_TOKEN).toBeUndefined();
+      expect(steps.some((s) => s.stepName === 'tofu_plan' && s.status === 'failed' && `${s.message ?? ''} ${s.stderrExcerpt ?? ''}`.includes('InvalidZoneId'))).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
   });
 });

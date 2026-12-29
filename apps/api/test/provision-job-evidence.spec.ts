@@ -15,10 +15,13 @@ const step = (stepName: string, message: string | null = null): any => ({ id: 's
 const ledger: any = { cloudWorkspaceId: 'workspace-1', rangeInstanceId: 'range-1', cloudProvider: 'alibaba_cloud', cloudAccountUid: '1234', regionId: 'cn-hangzhou',
   cloudResourceId: 'i-win', cloudResourceType: 'ecs', sourceProvisionJobId: 'job-create', billingStartAt: now, releasedAt: now, tagsSnapshot: { password: 'private password' } };
 
-function repository() {
-  return { getProvisionJobById: jest.fn(async () => job), getRangeInstanceById: jest.fn(async () => ({ id: 'range-1', ownerUserId: 'alice', createdBy: 'alice' })),
-    listProvisionJobStepLogs: jest.fn(async () => [step('range_resource_inventory', JSON.stringify(inventory)), step('verify_destroy', 'private message')]),
-    listProvisionJobs: jest.fn(async () => [job]), listBillingLedgerResources: jest.fn(async () => [ledger]) };
+function prismaMock() {
+  return {
+    provisionJob: { findUnique: jest.fn(async () => job), findMany: jest.fn(async () => [job]) },
+    rangeInstance: { findUnique: jest.fn(async () => ({ id: 'range-1', ownerUserId: 'alice', createdBy: 'alice' })) },
+    provisionJobStepLog: { findMany: jest.fn(async () => [step('range_resource_inventory', JSON.stringify(inventory)), step('verify_destroy', 'private message')]) },
+    billingLedgerResource: { findMany: jest.fn(async () => [ledger]) },
+  };
 }
 
 describe('controlled provisioning evidence', () => {
@@ -49,17 +52,17 @@ describe('controlled provisioning evidence', () => {
     expect(buildProvisionJobEvidence(source, [step('range_resource_inventory', JSON.stringify(inventory))], [], [ledger]).eipAllocationIntents).toEqual([]);
   });
   it('shows only credential-checked cloud codes from the same failed job and workspace', async () => {
-    const repo = repository();
-    repo.getProvisionJobById.mockResolvedValue({ ...job, status: 'failed' });
-    repo.getRangeInstanceById.mockResolvedValue({ id: 'range-1', ownerUserId: 'alice', createdBy: 'alice', cloudWorkspaceId: job.cloudWorkspaceId,
+    const prisma = prismaMock();
+    prisma.provisionJob.findUnique.mockResolvedValue({ ...job, status: 'failed' });
+    prisma.rangeInstance.findUnique.mockResolvedValue({ id: 'range-1', ownerUserId: 'alice', createdBy: 'alice', cloudWorkspaceId: job.cloudWorkspaceId,
       resourceSummary: { executionContext: context }, runtimeCredentials: { win: { password: 'FixturePassword' } } } as any);
-    repo.listProvisionJobStepLogs.mockResolvedValue([
+    prisma.provisionJobStepLog.findMany.mockResolvedValue([
       { ...step('tofu_apply'), status: 'failed', stdoutExcerpt: 'SDKError: Code: InvalidUserData.NotSupported\nCode: Invalid.FixturePassword\nCode: Invalid.privatekey' },
       { ...step('tofu_apply'), status: 'failed', cloudWorkspaceId: 'foreign', stdoutExcerpt: 'Code: ForeignCode' },
     ]);
     const config: any = { getAccountContextById: jest.fn().mockResolvedValue({ provider: 'alibaba_cloud', accountUid: context.cloudAccountUid,
       defaultRegion: context.regionId, accessKeyId: 'key-id', accessKeySecret: 'privatekey' }) };
-    const result = await new ProvisionJobsService(repo as any, config).getById('job-1', { id: 'alice', role: 'user' } as any, true);
+    const result = await new ProvisionJobsService(prisma as any, config).getById('job-1', { id: 'alice', role: 'user' } as any, true);
     expect(result.errorSummary).toBe('Alibaba cloud error codes: InvalidUserData.NotSupported');
     expect(JSON.stringify(result)).not.toMatch(/FixturePassword|privatekey|ForeignCode|stdoutExcerpt|SDKError/);
   });
@@ -81,23 +84,23 @@ describe('controlled provisioning evidence', () => {
     expect(JSON.stringify(evidence)).not.toContain('rawPayload');
   });
   it('projects resource identities and fixed descriptions while dropping raw text, snapshots and secrets', async () => {
-    const repo = repository(); const result = await new ProvisionJobsService(repo as any).getById('job-1', { id: 'alice', role: 'user' } as any, true);
+    const prisma = prismaMock(); const result = await new ProvisionJobsService(prisma as any).getById('job-1', { id: 'alice', role: 'user' } as any, true);
     expect(result).toMatchObject({ id: 'job-1', evidence: { coverage: 'platform_recorded_job_evidence', invalidInventoryCount: 0,
       inventories: [{ executionContext: { provider: 'alibaba_cloud', cloudAccountUid: '1234' }, resources: { hostIds: { win: 'i-win' }, secondaryNetworkInterfaceIds: { 'win:nic-2': 'eni-secondary' } } }],
       steps: [{ stepName: 'range_resource_inventory' }, { stepName: 'verify_destroy', status: 'succeeded', description: 'Platform cloud absence verification' }],
       relatedJobs: [{ id: 'job-1' }], billingResources: [{ cloudResourceId: 'i-win', sourceProvisionJobId: 'job-create', releasedAt: now }] } });
     const text = JSON.stringify(result);
     for (const forbidden of ['private', 'secret', 'topologySnapshot', 'stdoutExcerpt', 'stderrExcerpt', 'workspaceDir', 'userData', 'password']) expect(text).not.toContain(forbidden);
-    expect(repo.listBillingLedgerResources).toHaveBeenCalledWith({ rangeInstanceId: 'range-1' });
+    expect(prisma.billingLedgerResource.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ rangeInstanceId: 'range-1' }) }));
   });
   it('preserves the default response and does not load evidence unless requested', async () => {
-    const repo = repository(); const result = await new ProvisionJobsService(repo as any).getById('job-1', { id: 'admin', role: 'admin' } as any);
+    const prisma = prismaMock(); const result = await new ProvisionJobsService(prisma as any).getById('job-1', { id: 'admin', role: 'admin' } as any);
     expect(result).toHaveProperty('topologySnapshot.command'); expect(result).not.toHaveProperty('evidence');
-    expect(repo.listProvisionJobStepLogs).not.toHaveBeenCalled(); expect(repo.listBillingLedgerResources).not.toHaveBeenCalled();
+    expect(prisma.provisionJobStepLog.findMany).not.toHaveBeenCalled(); expect(prisma.billingLedgerResource.findMany).not.toHaveBeenCalled();
   });
   it('checks ownership before reading any evidence', async () => {
-    const repo = repository(); await expect(new ProvisionJobsService(repo as any).getById('job-1', { id: 'other', role: 'user' } as any, true)).rejects.toThrow('denied');
-    expect(repo.listProvisionJobStepLogs).not.toHaveBeenCalled(); expect(repo.listProvisionJobs).not.toHaveBeenCalled(); expect(repo.listBillingLedgerResources).not.toHaveBeenCalled();
+    const prisma = prismaMock(); await expect(new ProvisionJobsService(prisma as any).getById('job-1', { id: 'other', role: 'user' } as any, true)).rejects.toThrow('denied');
+    expect(prisma.provisionJobStepLog.findMany).not.toHaveBeenCalled(); expect(prisma.provisionJob.findMany).not.toHaveBeenCalled(); expect(prisma.billingLedgerResource.findMany).not.toHaveBeenCalled();
   });
   it('filters foreign jobs, steps and ledgers even if a repository returns a wider collection', () => {
     const evidence = buildProvisionJobEvidence(job, [step('verify_destroy'), { ...step('verify_destroy'), cloudWorkspaceId: 'foreign' }, { ...step('verify_destroy'), jobId: 'foreign' }],

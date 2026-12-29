@@ -10,6 +10,7 @@ import {
 } from '../src/config/platform-public-url';
 import { resolveOpenStackNoVncPublicBaseUrl } from '../src/admin/openstack-account-client';
 import { resolvePlatformPortMappingPublicHost } from '../src/admin/platform-port-mapping.service';
+import { configureApp } from '../src/bootstrap/configure-app';
 import { resolveAllowedContainerWsOrigins } from '../src/container-runtime/container-exec-ws.gateway';
 
 describe('PLATFORM_PUBLIC_URL single-source derivation', () => {
@@ -187,5 +188,25 @@ describe('PLATFORM_PUBLIC_URL single-source derivation', () => {
       { PLATFORM_PUBLIC_URL: 'https://10.211.55.2:8443' },
     );
     expect(origins.has('https://10.211.55.2:8443')).toBe(true);
+  });
+
+  it('enables case sensitive routing, scoped trust proxy, and strict CORS origins in configureApp()', () => {
+    const settings = new Map<string, unknown>();
+    const corsConfigs: unknown[] = [];
+    const mockApp = {
+      getHttpServer: () => undefined,
+      set: (key: string, value: unknown) => { settings.set(key, value); return mockApp; },
+      useBodyParser: jest.fn(),
+      useGlobalPipes: jest.fn(),
+      enableCors: (cfg: unknown) => { corsConfigs.push(cfg); },
+    };
+    configureApp(mockApp as never);
+    expect(settings.get('case sensitive routing')).toBe(true);
+    expect(settings.get('trust proxy')).toEqual(['loopback', 'linklocal', 'uniquelocal']);
+    expect((corsConfigs[0] as { credentials?: boolean }).credentials).toBe(true);
+    expect(resolveAllowedCorsOrigins({ WEB_PUBLIC_URL: 'https://web.school.edu.cn', WEB_ORIGIN: 'https://alt.school.edu.cn' })).toEqual([
+      'https://web.school.edu.cn',
+      'https://alt.school.edu.cn',
+    ]);
   });
 });

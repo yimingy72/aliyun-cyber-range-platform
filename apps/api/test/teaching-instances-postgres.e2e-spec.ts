@@ -23,7 +23,7 @@ import { PERMISSIONS, PRESET_ROLES, WORKSPACE_SINGLE_POWER_PERMISSIONS, WORKSPAC
   WORKSPACE_SINGLE_RELEASE_PERMISSIONS, WORKSPACE_SINGLE_TIMING_PERMISSIONS, type PermissionKey } from '../src/authorization/permission-catalog';
 import { hasPermission } from '../src/authorization/platform-access';
 import { PlatformAccessService } from '../src/authorization/platform-access.service';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { PrismaService } from '../src/database/prisma.service';
 import { OperationControlService } from '../src/operations/operation-control.service';
 import { ClassHostAccessService } from '../src/teaching/class-host-access.service';
@@ -75,7 +75,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     const access = new PlatformAccessService(db);
     await access.ensurePresetRoles();
     const config = new SystemConfigService(db, new CloudAccountContextsService(db));
-    const actions = new RangeInstanceNodeActionsService(new PrismaAdminRepository(db), config, {} as PackedImagesService);
+    const actions = new RangeInstanceNodeActionsService(db, config, {} as PackedImagesService);
     service = new TeachingInstancesService(db, new TeachingClassService(db, access), actions, access);
     await runInSystemCloudWorkspaceScope(async () => {
       await db.cloudWorkspace.create({
@@ -536,7 +536,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     Object.assign(actor.adminUser, { rbacMode: 'enforce', permissions });
     const scope = { cloudWorkspaceId: id('workspace'), provider: 'alibaba_cloud' as const, accountUid: id('account'), actorUserId: actor.adminUser.id };
     const run = <T>(work: () => Promise<T>) => runInCloudWorkspace(scope, work);
-    const repo = new PrismaAdminRepository(db);
+    const adminTx = new AdminTransactionsService(db);
     const times = new Map<string, string>();
     const stopped = new Set(['i-fixture-a']);
     const cloud = {
@@ -553,9 +553,9 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     };
     const settings = { getAccountContextById: async (cloudAccountContextId: string) => ({ provider: scope.provider, accountUidResolved: true,
       cloudAccountContextId, accountUid: scope.accountUid, defaultRegion: 'cn-hangzhou' }) };
-    const power = new InstancePowerService(repo, settings as never, cloud as never, service);
-    const expiry = new InstanceExpiryService(repo, power, settings as never, cloud as never);
-    const operations = new OperationControlService(repo);
+    const power = new InstancePowerService(db, settings as never, cloud as never, service, adminTx);
+    const expiry = new InstanceExpiryService(db, power, settings as never, cloud as never, adminTx);
+    const operations = new OperationControlService(db, adminTx);
     const expiryApi = new InstanceExpiryController(expiry, power, operations), powerApi = new InstancePowerController(power, operations);
     const classTarget = { kind: 'single' as const, id: id('a') }, privateTarget = { ...classTarget, id: id('timing-private') };
     const role = id('timing-role'), grant = id('timing-grant');
@@ -611,10 +611,10 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
         const confirmed = { ...actor, headers: { ...actor.headers, 'x-confirmation-id': confirmation.confirmationId, 'x-idempotency-key': confirmation.idempotencyKey } };
         await run(() => expiryApi.submit(confirmed, 'single', target.id, body));
         await run(() => expiryApi.submit(confirmed, 'single', target.id, body));
-        const jobs = (await run(() => repo.listProvisionJobs())).filter(job => job.rangeInstanceId === target.id && job.jobType === 'change_expiry');
+        const jobs = (await run(() => db.provisionJob.findMany())).filter(job => job.rangeInstanceId === target.id && job.jobType === 'change_expiry');
         expect(jobs).toHaveLength(1);
-        await run(async () => expiry.execute((await repo.claimProvisionJob(jobs[0].id, new Date()))!, async () => undefined));
-        expect(await run(() => repo.getRangeInstanceById(target.id))).toMatchObject({ expiresAt: new Date(expiresAt), ownerUserId: id(target === classTarget ? 'learner' : 'other-learner') });
+        await run(async () => expiry.execute((await adminTx.claimProvisionJob(jobs[0].id, new Date()))!, async () => undefined));
+        expect(await run(() => db.rangeInstance.findUnique({ where: { id: target.id } }))).toMatchObject({ expiresAt: new Date(expiresAt), ownerUserId: id(target === classTarget ? 'learner' : 'other-learner') });
         await grantStatus('revoked');
         await expect(run(() => expiryApi.submit(confirmed, 'single', target.id, body))).rejects.toMatchObject({ status: 403 });
         await grantStatus('active');
@@ -638,12 +638,12 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
       expect(challenge).toMatchObject({ code: 'CONFIRMATION_REQUIRED', summary: { appointments: [{ action: 'resume', at: when, revision: schedule.revision + 1 }] } });
       const confirmationHeaders = { ...mcp.headers, 'x-confirmation-id': challenge.confirmationId, 'x-idempotency-key': challenge.idempotencyKey };
       await run(() => powerApi.cancel({ ...mcp, headers: confirmationHeaders }, 'single', classTarget.id, cancelBody));
-      expect((await run(() => repo.getRangeInstanceById(classTarget.id)))!.powerControl?.schedule?.status).toBe('cancelled');
+      expect(((await run(() => db.rangeInstance.findUnique({ where: { id: classTarget.id } }))) as any)!.powerControl?.schedule?.status).toBe('cancelled');
       await appointment(when);
       await run(() => power.processSchedules(new Date(when)));
-      const queued = (await run(() => repo.getRangeInstanceById(classTarget.id)))!.powerControl!.schedule!;
+      const queued = ((await run(() => db.rangeInstance.findUnique({ where: { id: classTarget.id } }))) as any)!.powerControl!.schedule!;
       expect(queued).toMatchObject({ status: 'queued', action: 'resume' });
-      const job = (await run(() => repo.claimProvisionJob(queued.jobId!, new Date())))!;
+      const job = (await run(() => adminTx.claimProvisionJob(queued.jobId!, new Date())))!;
       expect(job).toMatchObject({ triggeredBy: actor.adminUser.id, jobType: 'resume' });
       await grantStatus('revoked');
       await expect(run(() => power.execute(job, async () => undefined))).rejects.toMatchObject({ status: 403 });
@@ -652,16 +652,16 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
       await run(() => power.execute(job, async () => undefined));
       expect(cloud.start).toHaveBeenCalledTimes(1);
       expect(cloud.stopEconomical).not.toHaveBeenCalled();
-      expect((await run(() => repo.getRangeInstanceById(classTarget.id)))!.powerControl?.schedule?.status).toBe('succeeded');
+      expect(((await run(() => db.rangeInstance.findUnique({ where: { id: classTarget.id } }))) as any)!.powerControl?.schedule?.status).toBe('succeeded');
 
       const requested = at(38).toISOString();
       const change = await run(() => expiry.preview(classTarget, actor.adminUser, requested));
       const accepted = await run(() => expiry.submit(classTarget, actor.adminUser, requested, change.planDigest));
       await runInSystemCloudWorkspaceScope(() => db.theoryAssessmentTask.update({ where: { id: id('task-a') }, data: { closesAt: at(32) } }));
-      const stale = (await run(() => repo.claimProvisionJob(accepted.items[0].jobId, new Date())))!;
+      const stale = (await run(() => adminTx.claimProvisionJob(accepted.items[0].jobId, new Date())))!;
       await expect(run(() => expiry.execute(stale, async () => undefined))).rejects.toThrow('有效期限');
       expect(cloud.modifyReleaseTime).toHaveBeenCalledTimes(2);
-      expect((await run(() => repo.getRangeInstanceById(classTarget.id)))!.expiresAt?.toISOString()).toBe(within);
+      expect((await run(() => db.rangeInstance.findUnique({ where: { id: classTarget.id } })))!.expiresAt?.toISOString()).toBe(within);
     } finally {
       await grantStatus('revoked');
       await runInSystemCloudWorkspaceScope(async () => {
@@ -690,7 +690,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     const physical = { readTeachingRangeNodes: async () => ({ facts: new Map([['host', { state: 'running', ip: '192.0.2.5' }]]) }), prepareTeachingRangeNodePower: async () => send };
     const access = new PlatformAccessService(db);
     const nodes = new LearnerRangeNodePowerService(db, physical as never, new TeachingClassService(db, access));
-    const operations = new WorkspaceRangeOperationsService(db, access, new OperationControlService(new PrismaAdminRepository(db)), nodes);
+    const operations = new WorkspaceRangeOperationsService(db, access, new OperationControlService(db), nodes);
     await system(async () => {
       await db.platformRole.create({ data: { id: role, key: role, name: '编排委派', description: '', permissions: { create: permissions.filter(key => key !== release).map(permission => ({ permission })) } } });
       await db.userRoleAssignment.create({ data: { id: grant, roleId: role, userId: actor.adminUser.id, scopeType: 'workspace', scopeId: scope.cloudWorkspaceId } });
@@ -1011,7 +1011,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
         await db.platformRole.create({ data: { id: role, key: role, name: '班级题面节点协管', description: '', permissions: { create: rights.map(permission => ({ permission })) } } });
         await db.userRoleAssignment.create({ data: { id: id('class-range-nodes-grant'), userId: delegate.adminUser.id, roleId: role, scopeType: 'workspace', scopeId: workspace.cloudWorkspaceId } });
       });
-      const delegated = new WorkspaceRangeOperationsService(db, new PlatformAccessService(db), new OperationControlService(new PrismaAdminRepository(db)), nodePower);
+      const delegated = new WorkspaceRangeOperationsService(db, new PlatformAccessService(db), new OperationControlService(db), nodePower);
       const delegatedRun = <T>(work: () => Promise<T>) => runInCloudWorkspace({ ...workspace, accountUid: workspace.cloudAccountUid, actorUserId: delegate.adminUser.id }, work);
       expect((await delegatedRun(() => delegated.inspectNodes(delegate, rangeId))).nodes.map(node => node.id)).toEqual([nodeId, 'internal']);
       const learnerTarget = { id: rangeId, attemptId: id('attempt-c'), paperItemId: id('item') };
@@ -1075,10 +1075,9 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     Object.assign(actor.adminUser, { rbacMode: 'enforce', isPlatformManager: false, permissions });
     const scope = { cloudWorkspaceId: id('workspace'), provider: 'alibaba_cloud' as const, accountUid: id('account'), actorUserId: actor.adminUser.id };
     const run = <T>(fn: () => Promise<T>) => runInCloudWorkspace(scope, fn);
-    const repository = new PrismaAdminRepository(db);
-    const actions = new RangeInstanceNodeActionsService(repository, {} as never, {} as never);
-    const single = new SingleInstancesService(repository, {} as never, {} as never, {} as never, {} as never, actions, service);
-    const controller = new SingleInstancesController(single, new OperationControlService(repository), {} as never);
+    const actions = new RangeInstanceNodeActionsService(db, {} as never, {} as never);
+    const single = new SingleInstancesService(db, {} as never, {} as never, {} as never, {} as never, actions, service);
+    const controller = new SingleInstancesController(single, new OperationControlService(db), {} as never);
     const privateId = id('delegated-private'), ownerUserId = id('other-learner'), sourceId = id('create-delegated-private');
     const hostId = 'i-fixture-delegated-private';
     const origin = { cloudAccountContextId: id('origin-context'), cloudAccountUid: id('account'), regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' };
@@ -1197,7 +1196,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     const key = 'delegated-power-private';
     const privateId = id(key), ownerUserId = id('other-learner'), sourceId = id('create-' + key);
     const privateHost = 'i-fixture-' + key, classHost = 'i-fixture-a';
-    const repo = new PrismaAdminRepository(db);
+    const adminTx = new AdminTransactionsService(db);
     const origin = { cloudAccountContextId: id('origin-context'), cloudAccountUid: id('account'), regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' };
     const grant = id('power-delegation-grant');
     const setGrant = (status: 'active' | 'revoked') => runInSystemCloudWorkspaceScope(() =>
@@ -1249,13 +1248,13 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
       provider: 'alibaba_cloud', accountUidResolved: true, cloudAccountContextId: accountId,
       accountUid: scope.accountUid, defaultRegion: origin.regionId,
     }) };
-    const power = new InstancePowerService(repo, settings as never, cloud as never, service);
-    const nodeActions = new RangeInstanceNodeActionsService(repo, {} as never, {} as never);
-    const single = new SingleInstancesService(repo, {} as never, {} as never, {} as never, {} as never, nodeActions, service);
-    const controller = new SingleInstancesController(single, new OperationControlService(repo), {} as never, power);
+    const power = new InstancePowerService(db, settings as never, cloud as never, service, adminTx);
+    const nodeActions = new RangeInstanceNodeActionsService(db, {} as never, {} as never);
+    const single = new SingleInstancesService(db, {} as never, {} as never, {} as never, {} as never, nodeActions, service);
+    const controller = new SingleInstancesController(single, new OperationControlService(db, adminTx), {} as never, power);
     const row = (rowId: string) => run(async () => (await single.list(actor.adminUser, 'active', 'all')).standaloneInstances.find(item => item.id === rowId)!);
     const execute = (jobId: string) => run(async () => {
-      const job = await repo.claimProvisionJob(jobId, new Date());
+      const job = await adminTx.claimProvisionJob(jobId, new Date());
       expect(job).toMatchObject({ triggeredBy: actor.adminUser.id, topologySnapshot: { powerPlan: { workspaceDelegated: true } } });
       try { return await power.execute(job!, async () => undefined, job?.topologySnapshot?.powerObserveOnly === true); }
       catch (error) { await power.fail(job!, error, async () => undefined); throw error; }
@@ -1284,7 +1283,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
         .rejects.toMatchObject({ status: 409 });
       expect(await execute(resumed.jobId)).toMatchObject({ failed: false });
       expect(cloud.start).toHaveBeenCalledWith(expect.anything(), privateHost);
-      expect(await run(() => repo.getRangeInstanceById(privateId))).toMatchObject({ expiresAt: initial.expiresAt, ownerUserId, creatorUserId: ownerUserId });
+      expect(await run(() => db.rangeInstance.findUnique({ where: { id: privateId } }))).toMatchObject({ expiresAt: initial.expiresAt, ownerUserId, creatorUserId: ownerUserId });
 
       const classRow = await row(id('a'));
       const classPower = await run(() => controller.workspacePower(actor, classRow.id, command('economical_stop', classRow.workspacePower!.version)));
@@ -1354,13 +1353,13 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     }
   });
   it('filters the original single and range lists by verified source and lifecycle within their existing access scope', async () => {
-    const repo = new PrismaAdminRepository(db);
-    const actions = new RangeInstanceNodeActionsService(repo, {} as never, {} as never);
-    const single = new SingleInstancesService(repo, {} as never, {} as never, {} as never, {} as never, actions);
-    const range = new RangeInstancesService(repo, {} as never, {} as never, {} as never, {} as never);
+    const adminTx = new AdminTransactionsService(db);
+    const actions = new RangeInstanceNodeActionsService(db, {} as never, {} as never);
+    const single = new SingleInstancesService(db, {} as never, {} as never, {} as never, {} as never, actions);
+    const range = new RangeInstancesService(db, {} as never, {} as never, {} as never, {} as never);
     const singles = new SingleInstancesController(single, {} as never, {} as never);
     const ranges = new RangesController(range, {} as never, {} as never);
-    const jobs = new ProvisionJobsService(repo);
+    const jobs = new ProvisionJobsService(db);
     const scope = { cloudWorkspaceId: id('workspace'), provider: 'alibaba_cloud' as const, accountUid: id('account') };
     const manager = request('teacher');
     Object.assign(manager.adminUser, { rbacMode: 'enforce', isPlatformManager: true });
@@ -1431,7 +1430,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
           className: '教学班' + key, taskName: '资料整理' + key, username: '重名学员', questionName: '隔离资料整理',
         } });
         expect(original?.lastJobId).toBe(id(`create-${key}`));
-        expect(original?.lastJobId).toBe((await repo.getRangeInstanceById(id(key)))?.lastJobId);
+        expect(original?.lastJobId).toBe((await db.rangeInstance.findUnique({ where: { id: id(key) } }))?.lastJobId);
         expect(await listed(mode, manager, 'history', 'all', 'class')).toEqual([
           expect.objectContaining({ id: id(`history-${mode}`), source: 'class' }),
         ]);
@@ -1496,7 +1495,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
       await expect(actions.run(id('c'), 'main', 'pack-image', {}, { id: manager.adminUser.id, role: 'admin' })).rejects.toMatchObject({ status: 403 });
       await expect(range.saveAsNewTemplate(id('c'), { name: '另存', expectedDraftRevision: 1 }, manager.adminUser, randomUUID()))
         .rejects.toMatchObject({ status: 403 });
-      const expiry = new InstanceExpiryService(repo, new InstancePowerService(repo, {} as never, {} as never), {} as never, {} as never);
+      const expiry = new InstanceExpiryService(db, new InstancePowerService(db, {} as never, {} as never), {} as never, {} as never);
       await expect(expiry.preview({ kind: 'single', id: id('a') }, { id: manager.adminUser.id, role: 'admin' }, at(120).toISOString()))
         .rejects.toMatchObject({ status: 403 });
     });
@@ -1590,7 +1589,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
   });
 
   it('stops and restores only the original single host, with a final teaching authorization check before dispatch', async () => {
-    const repo = new PrismaAdminRepository(db);
+    const adminTx = new AdminTransactionsService(db);
     const scope = { cloudWorkspaceId: id('workspace'), provider: 'alibaba_cloud' as const, accountUid: id('account') };
     const stopping = jest.fn(async () => {
       stopped = true;
@@ -1624,7 +1623,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
       provider: 'alibaba_cloud', accountUidResolved: true, cloudAccountContextId: id,
       accountUid: scope.accountUid, defaultRegion: 'cn-hangzhou',
     })) };
-    const power = new InstancePowerService(repo, config as never, cloud as never, service);
+    const power = new InstancePowerService(db, config as never, cloud as never, service, adminTx);
     const owner = request('teacher');
     const manager = { id: id('power-manager'), role: 'admin' as const, rbacMode: 'enforce' as const, isPlatformManager: true };
     await runInSystemCloudWorkspaceScope(async () => {
@@ -1651,13 +1650,13 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     expect(await service.powerStatus(owner, initial.id, body.requestId)).toEqual(accepted);
 
     const claim = async (jobId: string, actor = 'teacher') => {
-      const job = await repo.claimProvisionJob(jobId, new Date());
+      const job = await adminTx.claimProvisionJob(jobId, new Date());
       if (!job) throw new Error('Original job was not claimed');
       expect(job).toMatchObject({ triggeredBy: id(actor), rangeInstanceId: id('a'),
         topologySnapshot: { powerPlan: { teaching: { attemptId: id('attempt-a'), paperItemId: id('item'), deadline: initial.deadline.toISOString() } } } });
       return job;
     };
-    const original = await runInCloudWorkspace(scope, () => repo.getRangeInstanceById(initial.id));
+    const original = await runInCloudWorkspace(scope, () => db.rangeInstance.findUnique({ where: { id: initial.id } }));
     await runInCloudWorkspace(scope, async () => {
       expect(await power.execute(await claim(accepted.jobId), async () => undefined)).toEqual({ pending: false, failed: false });
     });
@@ -1680,10 +1679,10 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     await runInCloudWorkspace(scope, async () => {
       try { expect(await power.execute(await claim(resumed.jobId), async () => undefined)).toMatchObject({ failed: false }); }
       finally { expect(starting).toHaveBeenCalledWith(expect.anything(), 'i-fixture-a'); }
-      const instance = await repo.getRangeInstanceById(initial.id);
+      const instance = await db.rangeInstance.findUnique({ where: { id: initial.id } });
       expect(instance).toMatchObject({ ownerUserId: original?.ownerUserId, creatorUserId: original?.creatorUserId,
         expiresAt: original?.expiresAt, status: 'running', resourceSummary: original?.resourceSummary, powerControl: { state: 'running' } });
-      expect((await repo.listProvisionJobs()).filter(job => job.rangeInstanceId === initial.id && job.jobType === 'create')).toHaveLength(1);
+      expect((await db.provisionJob.findMany()).filter(job => job.rangeInstanceId === initial.id && job.jobType === 'create')).toHaveLength(1);
     });
     const learner = request('learner');
     learner.headers = {};
@@ -1767,7 +1766,7 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     });
     closeOnDiskRead = true;
     await runInCloudWorkspace(scope, async () => {
-      const job = await repo.claimProvisionJob(late.items[0].jobId!, new Date());
+      const job = await adminTx.claimProvisionJob(late.items[0].jobId!, new Date());
       expect(job).toMatchObject({ triggeredBy: manager.id, rangeInstanceId: initial.id });
       if (!job) throw new Error('Original administrator job was not claimed');
       await expect(power.execute(job, async () => undefined)).rejects.toThrow();
@@ -1940,18 +1939,18 @@ const url = process.env.TEACHING_INSTANCES_TEST_DATABASE_URL;
     await expect(service.release(request('teacher'), 'single', row.id, row.version)).rejects.toMatchObject({
       status: 404,
     });
-    const workerRepository = new PrismaAdminRepository(db);
-    const source = await runInSystemCloudWorkspaceScope(() => workerRepository.getProvisionJobById(first.jobId));
+    const workerAdminTx = new AdminTransactionsService(db);
+    const source = await runInSystemCloudWorkspaceScope(() => db.provisionJob.findUnique({ where: { id: first.jobId } }));
     expect(source).toMatchObject({ id: first.jobId, rangeInstanceId: row.id, cloudWorkspaceId: id('workspace'), status: 'pending' });
     const config = new SystemConfigService(db, new CloudAccountContextsService(db));
     await config.runInWorkspace(source!.cloudWorkspaceId, async () => {
       const claims = await Promise.all([
-        workerRepository.claimProvisionJob(first.jobId, new Date()),
-        workerRepository.claimProvisionJob(first.jobId, new Date()),
+        workerAdminTx.claimProvisionJob(first.jobId, new Date()),
+        workerAdminTx.claimProvisionJob(first.jobId, new Date()),
       ]);
       expect(claims.filter(Boolean)).toHaveLength(1);
       expect(claims.find(Boolean)).toMatchObject({ id: first.jobId, jobType: 'destroy', triggeredBy: id('teacher'), status: 'running' });
-      expect(await workerRepository.claimProvisionJob(first.jobId, new Date())).toBeNull();
+      expect(await workerAdminTx.claimProvisionJob(first.jobId, new Date())).toBeNull();
     });
   });
   it('stores one learner destroy job, fences foreign receipts, and requires both completion records before reporting release', async () => {

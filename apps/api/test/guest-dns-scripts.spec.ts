@@ -1,4 +1,4 @@
-import { buildWindowsDnsUserData, buildWindowsDnsVerificationScript, WINDOWS_DNS_RESULT_PREFIX } from '../src/provisioning/renderers/guest-dns-scripts';
+import { buildWindowsDnsConfigurationScript, buildWindowsDnsUserData, buildWindowsDnsVerificationScript, WINDOWS_DNS_RESULT_PREFIX } from '../src/provisioning/renderers/guest-dns-scripts';
 import { AlibabaCloudOpenTofuRenderer } from '../src/provisioning/renderers/alibaba-cloud-opentofu-renderer';
 import type { EnterpriseProvisionPlan } from '../src/provisioning/enterprise-provision-plan';
 
@@ -57,5 +57,22 @@ describe('Windows host DNS startup and independent verification scripts', () => 
     const result = new AlibabaCloudOpenTofuRenderer().render({ ...input, hostWindows: { h1: true } });
     expect(result.bootstrap_scripts[0]).toEqual({ key: 'init', name: 'Init', type: 'shell', content: '[powershell]\nWrite-Output ok', target_host_keys: ['h2'] });
     expect(result.bootstrap_scripts[1]).toMatchObject({ type: 'powershell', target_host_keys: ['h1'] });
+  });
+
+  it('rejects NIC IDs containing quotes, Unicode curly quotes, semicolons, or whitespace and accepts safe ASCII NIC IDs', () => {
+    for (const badId of ["nic'1;whoami", 'nic\u2018;whoami', 'nic\u2019;whoami', 'nic\u201a;whoami', 'nic\u201b;whoami', 'nic with space', '-leading-dash']) {
+      expect(() =>
+        buildWindowsDnsConfigurationScript({
+          dns: { servers: ['10.0.1.10'], nicIds: [badId] },
+          interfaces: [{ nicId: badId, privateIp: '10.0.1.20' }],
+        }),
+      ).toThrow();
+    }
+    const ok = buildWindowsDnsVerificationScript({
+      dns: { servers: ['10.0.1.10'], nicIds: ['nic_01:eth0.1'], domain: 'corp.local' },
+      interfaces: [{ nicId: 'nic_01:eth0.1', privateIp: '10.0.1.20' }],
+      verificationNonce: 'nonce-1234',
+    });
+    expect(ok).toContain("nicId='nic_01:eth0.1'");
   });
 });

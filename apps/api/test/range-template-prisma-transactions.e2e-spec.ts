@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
-import { TemplateRevisionConflictError } from '../src/admin/admin.repository';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
+import { TemplateRevisionConflictError } from '../src/admin/admin-record.types';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
 import { PrismaService } from '../src/database/prisma.service';
 
 const describeWithDatabase = process.env.DATABASE_URL ? describe : describe.skip;
 
 describeWithDatabase('Prisma range template state transactions', () => {
   let prisma: PrismaService;
-  let repository: PrismaAdminRepository;
+  let adminTx: AdminTransactionsService;
   let templateId: string | null = null;
 
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
-    repository = new PrismaAdminRepository(prisma);
+    adminTx = new AdminTransactionsService(prisma);
   });
 
   afterEach(async () => {
@@ -82,7 +82,7 @@ describeWithDatabase('Prisma range template state transactions', () => {
         },
       },
     };
-    const created = await repository.createRangeTemplate({
+    const created = await adminTx.createRangeTemplate({
       name: `transaction-template-${suffix}`,
       slug: `transaction-template-${suffix}`,
       version: 'v1',
@@ -95,11 +95,11 @@ describeWithDatabase('Prisma range template state transactions', () => {
     templateId = created.id;
 
     const concurrentPublish = await Promise.allSettled([
-      repository.publishRangeTemplateToPlatform(created.id, created.revision),
-      repository.publishRangeTemplateToPlatform(created.id, created.revision),
+      adminTx.publishRangeTemplateToPlatform(created.id, created.revision),
+      adminTx.publishRangeTemplateToPlatform(created.id, created.revision),
     ]);
     const publishedResults = concurrentPublish.filter(
-      (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof repository.publishRangeTemplateToPlatform>>> =>
+      (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof adminTx.publishRangeTemplateToPlatform>>> =>
         result.status === 'fulfilled',
     );
     const rejectedPublish = concurrentPublish.filter(
@@ -121,7 +121,7 @@ describeWithDatabase('Prisma range template state transactions', () => {
     );
     expect(publishedSnapshotId).toEqual(expect.any(String));
 
-    const idempotentPublish = await repository.publishRangeTemplateToPlatform(
+    const idempotentPublish = await adminTx.publishRangeTemplateToPlatform(
       created.id,
       published.revision,
     );
@@ -129,7 +129,7 @@ describeWithDatabase('Prisma range template state transactions', () => {
     expect(idempotentPublish.revision).toBe(published.revision);
     expect(idempotentPublish.currentPublishedVersionId).toBe(publishedSnapshotId);
 
-    const saved = await repository.saveRangeTemplateTopology(created.id, {
+    const saved = await adminTx.saveRangeTemplateTopology(created.id, {
       ...initialTopology,
       topologyGraph: {
         ...initialTopology.topologyGraph,
@@ -145,13 +145,13 @@ describeWithDatabase('Prisma range template state transactions', () => {
         currentPublishedVersionId: null,
       }),
     );
-    expect((await repository.getRangeTemplateVersionById(publishedSnapshotId!))?.status).toBe('archived');
+    expect((await prisma.rangeTemplateVersion.findUnique({ where: { id: publishedSnapshotId! } }))?.status).toBe('archived');
 
     await expect(
-      repository.publishRangeTemplateToPlatform(created.id, published.revision),
+      adminTx.publishRangeTemplateToPlatform(created.id, published.revision),
     ).rejects.toBeInstanceOf(TemplateRevisionConflictError);
 
-    const republished = await repository.publishRangeTemplateToPlatform(
+    const republished = await adminTx.publishRangeTemplateToPlatform(
       created.id,
       saved.revision,
     );
@@ -165,11 +165,11 @@ describeWithDatabase('Prisma range template state transactions', () => {
     expect(republished.currentPublishedVersionId).not.toBe(publishedSnapshotId);
 
     const concurrentReturn = await Promise.allSettled([
-      repository.unshareRangeTemplate(created.id, republished.revision),
-      repository.unshareRangeTemplate(created.id, republished.revision),
+      adminTx.unshareRangeTemplate(created.id, republished.revision),
+      adminTx.unshareRangeTemplate(created.id, republished.revision),
     ]);
     const privateResults = concurrentReturn.filter(
-      (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof repository.unshareRangeTemplate>>> =>
+      (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof adminTx.unshareRangeTemplate>>> =>
         result.status === 'fulfilled',
     );
     const rejectedReturn = concurrentReturn.filter(
@@ -186,7 +186,7 @@ describeWithDatabase('Prisma range template state transactions', () => {
       }),
     );
 
-    const idempotentPrivate = await repository.unshareRangeTemplate(
+    const idempotentPrivate = await adminTx.unshareRangeTemplate(
       created.id,
       privateResults[0].value.revision,
     );

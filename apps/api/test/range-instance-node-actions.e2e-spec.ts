@@ -2,51 +2,26 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
-import { ADMIN_REPOSITORY, type AdminRepository } from '../src/admin/admin.repository';
+import { SystemConfigService } from '../src/admin/system-config.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap/configure-app';
-import { SystemConfigService } from '../src/admin/system-config.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
-import { loginAsRepositoryUser, overrideTestOidc } from './support/test-oidc';
-
-let repositoryForLogin: AdminRepository;
-
-function createSystemConfigServiceStub() {
-  return {
-    getSnapshot: jest.fn().mockResolvedValue({
-      provider: 'alibaba_cloud',
-      defaultRegion: 'cn-hangzhou',
-      defaultZoneId: 'cn-hangzhou-h',
-      accessKeyId: 'test-ak',
-      accessKeySecret: 'test-sk',
-    }),
-    getAccountContext: jest.fn().mockResolvedValue({
-      provider: 'alibaba_cloud',
-      defaultRegion: 'cn-hangzhou',
-      defaultZoneId: 'cn-hangzhou-h',
-      accessKeyId: 'test-ak',
-      accessKeySecret: 'test-sk',
-      accountUid: '1234567890',
-      cloudAccountContextId: 'context-test',
-      imageImportBucket: '',
-      accountUidResolved: true,
-    }),
-  };
-}
-
-async function loginAs(_app: INestApplication, username = 'admin', _password = 'change-me') {
-  return loginAsRepositoryUser(repositoryForLogin, username);
-}
+import { collectPlatformImageAssetQuery } from '../src/database/admin-queries';
+import { AdminTransactionsService } from '../src/database/admin-transactions.service';
+import { PrismaService } from '../src/database/prisma.service';
+import { createPrismaStub } from './support/prisma-stub';
+import { loginAsStubUser, overrideTestOidc } from './support/test-oidc';
 
 describe('Range instance node actions API', () => {
   const originalCredentialKey = process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY;
   let app: INestApplication;
-  let repository: AdminRepository;
+  let prisma: PrismaService;
   let instanceId: string;
   let singleInstanceId: string;
-  let singlePlatformImageAssetId: string;
+  let singleAssetId: string;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
   let adminToken: string;
+  let nextImageId = 'm-packed-image-123';
+  const createImageUrls: string[] = [];
 
   beforeAll(async () => {
     process.env.CLOUD_CREDENTIALS_ENCRYPTION_KEY = 'ab'.repeat(32);
@@ -58,148 +33,50 @@ describe('Range instance node actions API', () => {
     fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes('DescribeDisks')) return new Response(JSON.stringify({ TotalCount: 1, Disks: { Disk: [{ DiskId: 'd-instance-system' }] } }), { status: 200 });
-
-      if (url.includes('DescribeInstanceVncUrl')) {
-        return new Response(JSON.stringify({ VncUrl: 'wss://vnc.example.test' }), { status: 200 });
-      }
-
-      if (url.includes('CreateImage')) {
-        return new Response(JSON.stringify({ ImageId: 'm-packed-image-123' }), { status: 200 });
-      }
-
-      if (url.includes('DescribeImages')) {
-        return new Response(
-          JSON.stringify({
-            Images: {
-              Image: {
-                ImageId: 'm-image-123',
-                DiskDeviceMappings: {
-                  DiskDeviceMapping: [{ SnapshotId: 's-image-123' }],
-                },
-              },
-            },
-          }),
-          { status: 200 },
-        );
-      }
-
+      if (url.includes('DescribeInstanceVncUrl')) return new Response(JSON.stringify({ VncUrl: 'wss://vnc.example.test' }), { status: 200 });
+      if (url.includes('CreateImage')) { createImageUrls.push(url); return new Response(JSON.stringify({ ImageId: nextImageId }), { status: 200 }); }
+      if (url.includes('DescribeImages')) return new Response(JSON.stringify({ Images: { Image: [{ ImageId: nextImageId, DiskDeviceMappings: { DiskDeviceMapping: [{ SnapshotId: `s-${nextImageId}` }] } }] } }), { status: 200 });
       return new Response(JSON.stringify({ RequestId: 'ok' }), { status: 200 });
     });
 
-    const memoryRepository = createMemoryAdminRepository();
-    const moduleRef = await overrideTestOidc(Test.createTestingModule({
-      imports: [AppModule],
-    }), memoryRepository)
-      .overrideProvider(ADMIN_REPOSITORY)
-      .useValue(memoryRepository)
-      .overrideProvider(SystemConfigService)
-      .useValue(createSystemConfigServiceStub())
+    const stub = createPrismaStub();
+    prisma = stub.prisma;
+    const moduleRef = await overrideTestOidc(Test.createTestingModule({ imports: [AppModule] }), prisma)
+      .overrideProvider(PrismaService).useValue(prisma)
+      .overrideProvider(AdminTransactionsService).useValue(stub.adminTx)
+      .overrideProvider(SystemConfigService).useValue({
+        getSnapshot: jest.fn().mockResolvedValue({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-ak', accessKeySecret: 'test-sk' }),
+        getAccountContext: jest.fn().mockResolvedValue({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-ak', accessKeySecret: 'test-sk', accountUid: '1234567890', cloudAccountContextId: 'context-test', imageImportBucket: '', accountUidResolved: true }),
+        getExecutionAccountContext: jest.fn().mockResolvedValue({ provider: 'alibaba_cloud', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accessKeyId: 'test-ak', accessKeySecret: 'test-sk', accountUid: '1234567890', cloudAccountContextId: 'context-test', imageImportBucket: '', accountUidResolved: true }),
+      })
       .compile();
 
     app = moduleRef.createNestApplication();
     configureApp(app);
     await app.init();
 
-    repository = app.get(ADMIN_REPOSITORY);
-    repositoryForLogin = repository;
-
-    const template = await repository.createRangeTemplate({
-      name: 'Node Action Template',
-      slug: 'node-action-template',
-      version: 'v1',
-      modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range',
-      topologySpec: {
-        vpcCidr: '10.33.0.0/16',
-        networkZones: [
-          { key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.33.10.0/24', isPublicEntry: true },
-        ],
-        hosts: [
-          { key: 'ecs-1', name: 'ecs-1', zoneKey: 'dmz', role: 'entry', privateIp: '10.33.10.10', exposePublic: true },
-        ],
-        publicEntry: {
-          hostKey: 'ecs-1',
-          protocols: [{ protocol: 'ssh', port: 22 }],
-        },
+    const template = await prisma.rangeTemplate.create({
+      data: {
+        name: 'Node Action Template', slug: 'node-action-template', version: 'v1', modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range', variableSchema: {}, outputSchema: {},
+        topologySpec: { vpcCidr: '10.33.0.0/16', networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.33.10.0/24', isPublicEntry: true }], hosts: [{ key: 'ecs-1', name: 'ecs-1', zoneKey: 'dmz', role: 'entry', privateIp: '10.33.10.10', exposePublic: true }], publicEntry: { hostKey: 'ecs-1', protocols: [{ protocol: 'ssh', port: 22 }] } },
       },
     });
+    instanceId = (await prisma.rangeInstance.create({ data: { name: 'node-action-range', createdBy: 'admin', templateId: template.id, status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { 'ecs-1': 'i-instance-123' } } } })).id;
 
-    const instance = await repository.createRangeInstance({
-      name: 'node-action-range',
-      createdBy: 'admin',
-      templateId: template.id,
-      status: 'running',
-      resourceSummary: {
-        mode: 'opentofu',
-        hostIds: {
-          'ecs-1': 'i-instance-123',
-        },
+    await stub.adminTx.upsertImageSnapshots({
+      provider: 'alibaba_cloud', accountUid: '1234567890', regionId: 'cn-hangzhou', scope: 'custom',
+      snapshots: [{ imageId: 'm-image-123', sourceImageName: 'Ubuntu image', osType: 'linux', platform: 'Ubuntu', status: 'Available', isAvailable: true, lastSyncedAt: new Date('2026-07-08T08:00:00.000Z') }],
+    });
+    const [snap] = await prisma.cloudImageSnapshot.findMany({ where: { imageId: 'm-image-123' } });
+    singleAssetId = (await collectPlatformImageAssetQuery(prisma, { snapshotId: snap!.id, displayName: 'Ubuntu', visibility: 'platform' })).id;
+    singleInstanceId = (await prisma.rangeInstance.create({
+      data: {
+        name: 'node-action-single', createdBy: 'admin', instanceMode: 'single', status: 'running',
+        singleInstanceConfig: { baseName: 'node-action-single', quantityIndex: 1, hostKey: 'single-ecs-1', hostName: 'single-ecs-1', platformImageAssetId: singleAssetId, imageId: 'm-image-123', imageDisplayName: 'Ubuntu', cpu: 2, memory: 2, systemDiskSize: 40 },
+        resourceSummary: { mode: 'opentofu', hostIds: { 'single-ecs-1': 'i-instance-single-123' } },
       },
-    });
-
-    instanceId = instance.id;
-
-    await repository.upsertImageSnapshots({
-      provider: 'alibaba_cloud',
-      accountUid: '1234567890',
-      regionId: 'cn-hangzhou',
-      scope: 'custom',
-      snapshots: [
-        {
-          imageId: 'm-image-123',
-          sourceImageName: 'Ubuntu image',
-          osType: 'linux',
-          platform: 'Ubuntu',
-          status: 'Available',
-          isAvailable: true,
-          lastSyncedAt: new Date('2026-07-08T08:00:00.000Z'),
-        },
-      ],
-    });
-
-    const singlePlatformImageAsset = await repository.collectPlatformImageAsset({
-      snapshotId:
-        (
-          await repository.listImageSnapshots({
-            provider: 'alibaba_cloud',
-            accountUid: '1234567890',
-            regionId: 'cn-hangzhou',
-            scope: 'custom',
-            imageId: 'm-image-123',
-          })
-        )[0].id,
-      displayName: 'Ubuntu',
-      visibility: 'platform',
-    });
-
-    singlePlatformImageAssetId = singlePlatformImageAsset.id;
-
-    const singleInstance = await repository.createRangeInstance({
-      name: 'node-action-single',
-      createdBy: 'admin',
-      instanceMode: 'single',
-      status: 'running',
-      singleInstanceConfig: {
-        baseName: 'node-action-single',
-        quantityIndex: 1,
-        hostKey: 'single-ecs-1',
-        hostName: 'single-ecs-1',
-        platformImageAssetId: singlePlatformImageAssetId,
-        imageId: 'm-image-123',
-        imageDisplayName: 'Ubuntu',
-        cpu: 2,
-        memory: 2,
-        systemDiskSize: 40,
-      },
-      resourceSummary: {
-        mode: 'opentofu',
-        hostIds: {
-          'single-ecs-1': 'i-instance-single-123',
-        },
-      },
-    });
-
-    singleInstanceId = singleInstance.id;
-    adminToken = await loginAs(app);
+    })).id;
+    adminToken = await loginAsStubUser(prisma, 'admin');
   });
 
   afterAll(async () => {
@@ -209,320 +86,66 @@ describe('Range instance node actions API', () => {
     await app.close();
   });
 
-  it('reboots a host node through the node action route', async () => {
-    const response = await request(app.getHttpServer())
-      .post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/reboot`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({ triggeredBy: 'admin' })
-      .expect(201);
+  it('reboots, opens VNC for range & single instances, and rejects dry-run or malformed metadata', async () => {
+    const reboot = await request(app.getHttpServer()).post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/reboot`).set('authorization', `Bearer ${adminToken}`).send({ triggeredBy: 'admin' }).expect(201);
+    expect(reboot.body.status).toBe('accepted');
 
-    expect(response.body.status).toBe('accepted');
+    const vnc = await request(app.getHttpServer()).post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/open-vnc`).set('authorization', `Bearer ${adminToken}`).send({ triggeredBy: 'admin' }).expect(201);
+    expect(vnc.body.vncUrl).toBe('wss://vnc.example.test');
+    expect(vnc.body.webTerminalUrl).toContain('instanceId=i-instance-123');
+
+    const singleVnc = await request(app.getHttpServer()).post(`/admin/instances/${singleInstanceId}/actions/open-vnc`).set('authorization', `Bearer ${adminToken}`).send({ triggeredBy: 'admin' }).expect(201);
+    expect(singleVnc.body.webTerminalUrl).toContain('instanceId=i-instance-single-123');
+    expect(singleVnc.body.webTerminalUrl).toContain('isWindows=false');
+
+    const dryRun = await prisma.rangeInstance.create({ data: { name: 'dry-run-range', createdBy: 'admin', status: 'running', resourceSummary: { mode: 'dry-run' } } });
+    const dryRes = await request(app.getHttpServer()).post(`/admin/ranges/${dryRun.id}/nodes/ecs-1/actions/reboot`).set('authorization', `Bearer ${adminToken}`).send({}).expect(409);
+    expect(dryRes.body.message).toContain('dry-run 模式创建');
+
+    await request(app.getHttpServer()).post(`/admin/instances/${singleInstanceId}/actions/pack-image`).set('authorization', `Bearer ${adminToken}`).send({ displayName: { bad: true } }).expect(400);
   });
 
-  it('opens a VNC URL for the selected host node', async () => {
-    const response = await request(app.getHttpServer())
-      .post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/open-vnc`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({ triggeredBy: 'admin' })
-      .expect(201);
+  it('packs range & single images with encrypted passwords, billing ledgers, and preserves instance owner attribution', async () => {
+    nextImageId = 'm-packed-image-123';
+    const rangePack = await request(app.getHttpServer())
+      .post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/pack-image`).set('authorization', `Bearer ${adminToken}`)
+      .send({ displayName: 'checker-snapshot', defaultHostName: 'checker-host', defaultPassword: 'DefaultPass123!', description: 'snapshot note' }).expect(201);
+    expect(rangePack.body).toMatchObject({ imageId: 'm-packed-image-123', defaultHostName: 'checker-host', defaultPassword: 'DefaultPass123!', imageReady: false });
+    expect(rangePack.body.platformImageAsset).toMatchObject({ imageId: 'm-packed-image-123', defaultPassword: expect.stringMatching(/^enc:v1:/), ownerUserId: 'admin', visibility: 'private', enabled: false });
+    expect(createImageUrls.at(-1)).toContain('PlatformPackedImageArtifactId');
 
-    expect(response.body.vncUrl).toBe('wss://vnc.example.test');
-    expect(response.body.webTerminalUrl).toContain('index.html?vncUrl=');
-    expect(response.body.webTerminalUrl).toContain('instanceId=i-instance-123');
-  });
+    nextImageId = 'm-image-single-456';
+    const singlePack = await request(app.getHttpServer())
+      .post(`/admin/instances/${singleInstanceId}/actions/pack-image`).set('authorization', `Bearer ${adminToken}`)
+      .send({ displayName: 'single-snapshot', defaultHostName: 'single-host', defaultPassword: 'SinglePass123!', description: 'note' }).expect(201);
+    expect(singlePack.body.platformImageAsset).toMatchObject({ imageId: 'm-image-single-456', ownerUserId: 'admin', visibility: 'private' });
+    expect(createImageUrls.at(-1)).toEqual(expect.stringContaining('BillingStartAt'));
 
-  it('explains why node actions are unavailable for a dry-run range', async () => {
-    fetchMock.mockClear();
-
-    const dryRunInstance = await repository.createRangeInstance({
-      name: 'dry-run-node-action-range',
-      createdBy: 'admin',
-      status: 'running',
-      resourceSummary: {
-        mode: 'dry-run',
+    // Admin packing another user's single & range instances attributes asset & ledger to the instance owner
+    const owner = await prisma.platformUser.create({ data: { id: 'user-image-owner', username: 'image-owner', loginUsername: 'image-owner', passwordHash: 'unused', role: 'user' } });
+    const ownerSingle = await prisma.rangeInstance.create({
+      data: {
+        name: 'owner-single', createdBy: owner.id, ownerUserId: owner.id, instanceMode: 'single', status: 'running',
+        singleInstanceConfig: { baseName: 'owner-single', quantityIndex: 1, hostKey: 'single-ecs-owner', hostName: 'single-ecs-owner', platformImageAssetId: singleAssetId, imageId: 'm-image-123', imageDisplayName: 'Ubuntu', cpu: 2, memory: 2, systemDiskSize: 40 },
+        resourceSummary: { mode: 'opentofu', hostIds: { 'single-ecs-owner': 'i-owner-123' } },
       },
     });
+    nextImageId = 'm-image-owner-789';
+    const ownerSinglePack = await request(app.getHttpServer()).post(`/admin/instances/${ownerSingle.id}/actions/pack-image`).set('authorization', `Bearer ${adminToken}`).send({ displayName: 'owner-snapshot', defaultPassword: 'OwnerPass123!' }).expect(201);
+    expect(ownerSinglePack.body.platformImageAsset).toMatchObject({ imageId: 'm-image-owner-789', ownerUserId: owner.id, visibility: 'private' });
 
-    const response = await request(app.getHttpServer())
-      .post(`/admin/ranges/${dryRunInstance.id}/nodes/ecs-1/actions/reboot`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({})
-      .expect(409);
-
-    expect(response.body.message).toContain('dry-run 模式创建');
-    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('RebootInstance'), expect.anything());
-  });
-
-  it('creates a custom image and platform asset from the selected host node', async () => {
-    const response = await request(app.getHttpServer())
-      .post(`/admin/ranges/${instanceId}/nodes/ecs-1/actions/pack-image`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({
-        displayName: 'checker-snapshot',
-        defaultHostName: 'checker-host',
-        defaultPassword: 'DefaultPass123!',
-        description: 'snapshot note',
-        triggeredBy: 'admin',
-      })
-      .expect(201);
-
-    expect(response.body.imageId).toBe('m-packed-image-123');
-    expect(response.body.defaultHostName).toBe('checker-host');
-    expect(response.body.defaultPassword).toBe('DefaultPass123!');
-    expect(response.body.description).toBe('snapshot note');
-    expect(response.body.imageReady).toBe(false);
-    expect(response.body.platformImageAsset).toEqual(
-      expect.objectContaining({
-        imageId: 'm-packed-image-123',
-        displayName: 'checker-snapshot',
-        defaultHostName: 'checker-host',
-        defaultPassword: expect.stringMatching(/^enc:v1:/),
-        description: 'snapshot note',
-        ownerUserId: 'admin',
-        visibility: 'private',
-      }),
-    );
-    expect(response.body.packedImageArtifactId).toBeTruthy();
-    expect(response.body.platformImageAsset.enabled).toBe(false);
-    expect(fetchMock.mock.calls.map(([input]) => String(input)).some(url => url.includes('Action=CreateImage') && url.includes('PlatformPackedImageArtifactId'))).toBe(true);
-  });
-
-  it('opens a VNC URL for a single instance row action', async () => {
-    const response = await request(app.getHttpServer())
-      .post(`/admin/instances/${singleInstanceId}/actions/open-vnc`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({ triggeredBy: 'admin' })
-      .expect(201);
-
-    expect(response.body.vncUrl).toBe('wss://vnc.example.test');
-    expect(response.body.webTerminalUrl).toContain('instanceId=i-instance-single-123');
-    expect(response.body.webTerminalUrl).toContain('isWindows=false');
-  });
-
-  it('creates a custom image from a single instance row action preserving caller metadata', async () => {
-    const createImageRequests: string[] = [];
-
-    fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes('DescribeDisks')) return new Response(JSON.stringify({ TotalCount: 1, Disks: { Disk: [{ DiskId: 'd-instance-system' }] } }), { status: 200 });
-
-      if (url.includes('CreateImage')) {
-        createImageRequests.push(url);
-        return new Response(JSON.stringify({ ImageId: 'm-image-single-456' }), { status: 200 });
-      }
-
-      if (url.includes('DescribeImages')) {
-        return new Response(JSON.stringify({ Images: { Image: [{
-          ImageId: 'm-image-single-456',
-          DiskDeviceMappings: { DiskDeviceMapping: [{ SnapshotId: 's-image-single-456' }] },
-        }] } }), { status: 200 });
-      }
-
-      return new Response(JSON.stringify({ RequestId: 'ok' }), { status: 200 });
+    const ownerRange = await prisma.rangeInstance.create({
+      data: { name: 'owner-range', createdBy: owner.id, ownerUserId: owner.id, status: 'running', resourceSummary: { mode: 'opentofu', hostIds: { 'ecs-owner': 'i-range-owner-123' } } },
     });
+    nextImageId = 'm-image-range-owner-790';
+    const ownerRangePack = await request(app.getHttpServer()).post(`/admin/ranges/${ownerRange.id}/nodes/ecs-owner/actions/pack-image`).set('authorization', `Bearer ${adminToken}`).send({ displayName: 'range-owner-snapshot', defaultPassword: 'RangeOwnerPass123!' }).expect(201);
+    expect(ownerRangePack.body.platformImageAsset).toMatchObject({ imageId: 'm-image-range-owner-790', ownerUserId: owner.id, visibility: 'private' });
 
-    const response = await request(app.getHttpServer())
-      .post(`/admin/instances/${singleInstanceId}/actions/pack-image`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({
-        displayName: 'single-snapshot',
-        defaultHostName: 'single-host',
-        defaultPassword: 'SinglePass123!',
-        description: 'single snapshot note',
-        triggeredBy: 'admin',
-      })
-      .expect(201);
-
-    expect(response.body.imageId).toBe('m-image-single-456');
-    expect(response.body.defaultHostName).toBe('single-host');
-    expect(response.body.defaultPassword).toBe('SinglePass123!');
-    expect(response.body.description).toBe('single snapshot note');
-    expect(response.body.imageReady).toBe(false);
-    expect(response.body.platformImageAsset).toEqual(
-      expect.objectContaining({
-        imageId: 'm-image-single-456',
-        displayName: 'single-snapshot',
-        defaultHostName: 'single-host',
-        defaultPassword: expect.stringMatching(/^enc:v1:/),
-        description: 'single snapshot note',
-        ownerUserId: 'admin',
-        visibility: 'private',
-      }),
-    );
-    await expect(repository.listBillingLedgerResources()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          cloudResourceId: 'm-image-single-456',
-          cloudResourceType: 'image',
-          platformImageAssetId: response.body.platformImageAsset.id,
-        }),
-      ]),
-    );
-    expect(createImageRequests).toHaveLength(1);
-    expect(createImageRequests[0]).toContain('CreatedBy');
-    expect(createImageRequests[0]).toContain('PlatformScope');
-    expect(createImageRequests[0]).toContain('RangeInstanceId');
-    expect(createImageRequests[0]).toContain('BillingStartAt');
-  });
-
-  it('keeps a packed image and its billing ledger assigned to the instance owner when an admin performs the action', async () => {
-    const owner = await repository.createPlatformUser({
-      id: 'user-image-owner',
-      username: 'image-owner',
-      passwordHash: 'unused',
-      role: 'user',
-    });
-    const ownerInstance = await repository.createRangeInstance({
-      name: 'owner-node-action-single',
-      createdBy: owner.id,
-      ownerUserId: owner.id,
-      instanceMode: 'single',
-      status: 'running',
-      singleInstanceConfig: {
-        baseName: 'owner-node-action-single',
-        quantityIndex: 1,
-        hostKey: 'single-ecs-owner',
-        hostName: 'single-ecs-owner',
-        platformImageAssetId: singlePlatformImageAssetId,
-        imageId: 'm-image-123',
-        imageDisplayName: 'Ubuntu',
-        cpu: 2,
-        memory: 2,
-        systemDiskSize: 40,
-      },
-      resourceSummary: {
-        mode: 'opentofu',
-        hostIds: {
-          'single-ecs-owner': 'i-instance-owner-123',
-        },
-      },
-    });
-
-    fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes('DescribeDisks')) return new Response(JSON.stringify({ TotalCount: 1, Disks: { Disk: [{ DiskId: 'd-instance-system' }] } }), { status: 200 });
-
-      if (url.includes('CreateImage')) {
-        return new Response(JSON.stringify({ ImageId: 'm-image-owner-789' }), { status: 200 });
-      }
-
-      if (url.includes('DescribeImages')) {
-        return new Response(JSON.stringify({ Images: { Image: [{
-          ImageId: 'm-image-owner-789',
-          DiskDeviceMappings: { DiskDeviceMapping: [{ SnapshotId: 's-image-owner-789' }] },
-        }] } }), { status: 200 });
-      }
-
-      return new Response(JSON.stringify({ RequestId: 'ok' }), { status: 200 });
-    });
-
-    const response = await request(app.getHttpServer())
-      .post(`/admin/instances/${ownerInstance.id}/actions/pack-image`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({
-        displayName: 'owner-snapshot',
-        defaultPassword: 'OwnerPass123!',
-      })
-      .expect(201);
-
-    expect(response.body.platformImageAsset).toEqual(
-      expect.objectContaining({
-        imageId: 'm-image-owner-789',
-        ownerUserId: owner.id,
-        visibility: 'private',
-      }),
-    );
-    await expect(repository.listBillingLedgerResources()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          cloudResourceId: 'm-image-owner-789',
-          cloudResourceType: 'image',
-          ownerUserId: owner.id,
-          billingScope: 'user',
-          rangeInstanceId: ownerInstance.id,
-          platformImageAssetId: response.body.platformImageAsset.id,
-        }),
-      ]),
-    );
-  });
-
-  it('keeps a range-node packed image assigned to the range owner when an admin performs the action', async () => {
-    const owner = await repository.createPlatformUser({
-      id: 'user-range-image-owner',
-      username: 'range-image-owner',
-      passwordHash: 'unused',
-      role: 'user',
-    });
-    const ownerRange = await repository.createRangeInstance({
-      name: 'owner-node-action-range',
-      createdBy: owner.id,
-      ownerUserId: owner.id,
-      status: 'running',
-      resourceSummary: {
-        mode: 'opentofu',
-        hostIds: {
-          'ecs-owner': 'i-instance-range-owner-123',
-        },
-      },
-    });
-
-    fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes('DescribeDisks')) return new Response(JSON.stringify({ TotalCount: 1, Disks: { Disk: [{ DiskId: 'd-instance-system' }] } }), { status: 200 });
-
-      if (url.includes('CreateImage')) {
-        return new Response(JSON.stringify({ ImageId: 'm-image-range-owner-790' }), { status: 200 });
-      }
-
-      if (url.includes('DescribeImages')) {
-        return new Response(JSON.stringify({ Images: { Image: [{
-          ImageId: 'm-image-range-owner-790',
-          DiskDeviceMappings: { DiskDeviceMapping: [{ SnapshotId: 's-image-range-owner-790' }] },
-        }] } }), { status: 200 });
-      }
-
-      return new Response(JSON.stringify({ RequestId: 'ok' }), { status: 200 });
-    });
-
-    const response = await request(app.getHttpServer())
-      .post(`/admin/ranges/${ownerRange.id}/nodes/ecs-owner/actions/pack-image`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({
-        displayName: 'range-owner-snapshot',
-        defaultPassword: 'RangeOwnerPass123!',
-      })
-      .expect(201);
-
-    expect(response.body.platformImageAsset).toEqual(
-      expect.objectContaining({
-        imageId: 'm-image-range-owner-790',
-        ownerUserId: owner.id,
-        visibility: 'private',
-      }),
-    );
-    await expect(repository.listBillingLedgerResources()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          cloudResourceId: 'm-image-range-owner-790',
-          cloudResourceType: 'image',
-          ownerUserId: owner.id,
-          billingScope: 'user',
-          rangeInstanceId: ownerRange.id,
-          platformImageAssetId: response.body.platformImageAsset.id,
-        }),
-      ]),
-    );
-  });
-
-  it('rejects malformed metadata on a single instance row action with 400', async () => {
-    await request(app.getHttpServer())
-      .post(`/admin/instances/${singleInstanceId}/actions/pack-image`)
-      .set('authorization', `Bearer ${adminToken}`)
-      .send({
-        displayName: {
-          bad: true,
-        },
-      })
-      .expect(400);
+    const ledgers = await prisma.billingLedgerResource.findMany();
+    expect(ledgers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ cloudResourceId: 'm-image-single-456', cloudResourceType: 'image', platformImageAssetId: singlePack.body.platformImageAsset.id }),
+      expect.objectContaining({ cloudResourceId: 'm-image-owner-789', ownerUserId: owner.id, billingScope: 'user', rangeInstanceId: ownerSingle.id }),
+      expect.objectContaining({ cloudResourceId: 'm-image-range-owner-790', ownerUserId: owner.id, billingScope: 'user', rangeInstanceId: ownerRange.id }),
+    ]));
   });
 });

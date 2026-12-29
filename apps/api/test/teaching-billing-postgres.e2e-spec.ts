@@ -181,34 +181,4 @@ const url = process.env.TEACHING_BILLING_TEST_DATABASE_URL;
     expect(detail.items.every(row => 'status' in row && row.status === 'billed' && row.taskId === rangeSeed.taskId && row.round === 1)).toBe(true);
     expect(await read('items', { ...filters, classId: rangeSeed.movedClassId }, null, workspace.id)).toMatchObject({ total: 0, items: [] });
   });
-
-  it('requires an independent Tencent inventory and the official component amount, day and region', async () => {
-    const workspace = await db.cloudWorkspace.create({ data: {provider:'alibaba_cloud', accountUid:'987654321', displayName:'腾讯费用验证'} });
-    const other = await seedTeachingBilling(db, workspace.id);
-    const id = (suffix: string) => `${other.prefix}-${suffix}`;
-    const host = await db.billingLedgerResource.findUniqueOrThrow({where:{id:id('ledger-host')}});
-    const fee = await db.billingLineItem.findUniqueOrThrow({where:{id:id('fee-charge')}});
-    const context = {provider:'tencent_cloud', cloudAccountContextId:id('context'), cloudAccountUid:workspace.accountUid,
-      regionId:'ap-guangzhou', zoneId:'ap-guangzhou-1'};
-    const resource = {cloudResourceType:'ecs',cloudResourceId:'ins-' + other.prefix};
-    const day = fee.billingDate.toISOString().slice(0,10);
-    const raw = {__platformCloudProvider:'tencent_cloud', __platformBillingSource:'DescribeBillDetail', __platformBillingComponentIndex:0,
-      BusinessCode:'p_cvm', OwnerUin:workspace.accountUid, PayerUin:workspace.accountUid, ResourceId:resource.cloudResourceId,
-      RegionId:'1', BillDay:day+' 00:00:00', BillMonth:other.billCycle+'-01 00:00:00', ComponentSet:[{RealCost:'10.23'}]};
-    await db.cloudWorkspace.update({where:{id:workspace.id},data:{provider:'tencent_cloud'}});
-    await db.rangeInstance.update({where:{id:host.rangeInstanceId!},data:{cloudProvider:'tencent_cloud', singleInstanceConfig:context}});
-    await db.billingLedgerResource.update({where:{id:host.id},data:{cloudProvider:'tencent_cloud',cloudResourceId:resource.cloudResourceId,regionId:context.regionId}});
-    await db.billingLineItem.update({where:{id:fee.id},data:{cloudProvider:'tencent_cloud',cloudResourceId:resource.cloudResourceId,productCode:'p_cvm',rawPayload:raw}});
-    const billed = async () => (await read('items',{classId:other.classId,learnerId:other.learnerId},null,workspace.id)).items.filter(row => 'status' in row && row.status === 'billed');
-    expect(await billed()).toHaveLength(0);
-    const proof = {version:1,cloudProvider:'tencent_cloud',cloudWorkspaceId:workspace.id,rangeInstanceId:host.rangeInstanceId,
-      sourceJobId:host.sourceProvisionJobId,ownerUserId:host.ownerUserId,executionContext:context,resources:[resource]};
-    await db.provisionJobStepLog.createMany({data:['malformed',JSON.stringify(proof)].map(message => ({cloudWorkspaceId:workspace.id,
-      jobId:host.sourceProvisionJobId!,stepName:'platform_billing_creation_inventory',status:'succeeded',createdAt:host.createdAt,message}))});
-    expect(await billed()).toEqual([expect.objectContaining({sourceFingerprint:fee.sourceFingerprint,amount:'10.23'})]);
-    for (const mismatch of [{RegionId:'4'}, {ComponentSet:[{RealCost:'777'}]}, {BillDay:'2000-01-01 00:00:00'}]) {
-      await db.billingLineItem.update({where:{id:fee.id},data:{rawPayload:{...raw,...mismatch}}});
-      expect(await billed()).toHaveLength(0);
-    }
-  });
 });

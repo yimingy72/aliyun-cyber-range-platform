@@ -1,5 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@aliyun-cyber-range/database/generated/client';
+import { accountAccessInclude } from '@aliyun-cyber-range/database/account-lifecycle';
 import { assertAuthorizationManagers } from '../src/authorization/authorization-invariants';
+import { importCredentialAvailable } from '../src/teaching/import-credential-policy';
+import { learnerAccountActions, teacherDisableReason } from '../src/teaching/learner-account-policy';
+import { resolveLearnerInstanceTarget } from '../src/teaching/learner-instance-scope';
+import { TeachingInstancesService } from '../src/teaching/teaching-instances.service';
 import { PRESET_ROLES, customizablePermissions } from '../src/authorization/permission-catalog';
 import {
   assertCanRevoke,
@@ -137,5 +145,126 @@ describe('platform access decisions', () => {
     const comparison = compareAccess(profile, [], 'platform.settings.manage', { type: 'platform' });
     expect(comparison).toMatchObject({ legacy: true, platform: false, match: false });
     expect(modulesFor([grant({ userId: 'learner', roleKey: 'learner', scopeType: 'platform', scopeId: '' })], 'learner')).toEqual(['assessment']);
+  });
+});
+
+describe('multi-class learner enrollment isolation and deterministic ordering', () => {
+  const prevRbac = process.env.PLATFORM_RBAC_MODE;
+  const prevIssuer = process.env.OIDC_ISSUER;
+  beforeEach(() => {
+    process.env.PLATFORM_RBAC_MODE = 'enforce';
+    process.env.OIDC_ISSUER = 'https://sso.example.com/realms/cyber-range';
+  });
+  afterAll(() => {
+    if (prevRbac === undefined) delete process.env.PLATFORM_RBAC_MODE; else process.env.PLATFORM_RBAC_MODE = prevRbac;
+    if (prevIssuer === undefined) delete process.env.OIDC_ISSUER; else process.env.OIDC_ISSUER = prevIssuer;
+  });
+
+  it('orders classEnrollments deterministically and scopes deadline triggers by classId in migration SQL', () => {
+    expect(accountAccessInclude.classEnrollments.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
+    const sql = fs.readFileSync(
+      path.resolve(__dirname, '../../../packages/database/prisma/migrations/20261228160000_scope_assessment_deadline_triggers_by_class/migration.sql'),
+      'utf8',
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION "theory_assessment_cap_membership_deadline"()');
+    expect(sql).toContain('task."classId" = NEW."classId"');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION "theory_assessment_cap_class_deadline"()');
+    expect(sql).toContain('IF NEW."deletedAt" IS NOT NULL');
+    expect(sql).toContain('task."classId" = NEW."id"');
+    expect(sql).toContain('GREATEST(');
+  });
+
+  it('enforces multi-class delete/disable/enable rules and second-class import credential lookup', () => {
+    const future = new Date(Date.now() + 86_400_000);
+    const past = new Date(Date.now() - 60_000);
+    const mkClass = (id: string, expiresAt: Date) => ({
+      id, deletedAt: null, expiresAt, cloudWorkspaceId: 'ws-1',
+      cloudWorkspace: { id: 'ws-1', archivedAt: null, isReadOnly: false, accountUid: 'acc-1' },
+    });
+    const baseUser: any = {
+      id: 'learner-1', lifecycleType: 'class_managed', cloudWorkspaceId: 'ws-1', role: 'user', isPlatformManager: false,
+      oidcIssuer: process.env.OIDC_ISSUER!, oidcSubject: 'sub-1', status: 'active', accountDeletedAt: null,
+      identitySyncVersion: 1, credentialVersion: 1, identityActiveOperationId: null, identityDisabledByOperationId: null,
+      accessBlockReasons: [], classTeacherSeats: [],
+      roleAssignments: [{ status: 'active', scopeType: 'platform', role: { key: 'learner', permissions: [{ permission: 'account.self.read' }] } }],
+      classEnrollments: [
+        { id: 'enr-a', classId: 'class-a', username: 'stu-a', normalizedUsername: 'stu-a', removedAt: null, legacyReviewRequired: false, class: mkClass('class-a', future) },
+        { id: 'enr-b', classId: 'class-b', username: 'stu-b', normalizedUsername: 'stu-b', removedAt: null, legacyReviewRequired: false, class: mkClass('class-b', future) },
+      ],
+    };
+    const perms = ['teaching.learner.disable', 'teaching.learner.enable', 'teaching.learner.reset_password', 'teaching.learner.delete'];
+    const grants = [
+      grant({ id: 'g-1', userId: 'teacher-b', roleKey: 'teacher', permissions: perms, scopeType: 'class', scopeId: 'class-b' }),
+      grant({ id: 'g-2', userId: 'teacher-both', roleKey: 'teacher', permissions: perms, scopeType: 'workspace', scopeId: 'ws-1' }),
+    ];
+
+    expect(learnerAccountActions(baseUser, 'teacher-b', grants, new Set(['class-b'])).allowedActions.delete).toBe(false);
+    expect(learnerAccountActions(baseUser, 'teacher-both', grants, new Set(['class-a', 'class-b'])).allowedActions.delete).toBe(true);
+
+    const disabledByB = { ...baseUser, status: 'disabled', identityDisabledByOperationId: 'op-dis-b', accessBlockReasons: [teacherDisableReason('class-b')] };
+    expect(learnerAccountActions(disabledByB, 'teacher-both', grants, new Set(['class-a'])).allowedActions).toMatchObject({ disable: false, enable: false });
+    expect(learnerAccountActions(disabledByB, 'teacher-b', grants, new Set(['class-b'])).allowedActions).toMatchObject({ disable: false, enable: true });
+    const disabledByExpiredB = { ...disabledByB, classEnrollments: [baseUser.classEnrollments[0], { ...baseUser.classEnrollments[1], class: mkClass('class-b', past) }] };
+    expect(learnerAccountActions(disabledByExpiredB, 'teacher-b', grants, new Set(['class-b'])).allowedActions.enable).toBe(false);
+
+    const op: any = { id: 'op-1', targetUserId: 'learner-1', type: 'learner_create', state: 'completed', issuer: process.env.OIDC_ISSUER!, externalSubject: 'sub-1', credentialVersion: 1, savedEncryptedCredential: 'enc', passwordSetAt: new Date() };
+    expect(importCredentialAvailable(op, baseUser, 'teacher-b', 'class-b')).toBe(true);
+    expect(importCredentialAvailable(op, baseUser, 'teacher-c', 'class-c')).toBe(false);
+  });
+
+  it('resolves exact target classId in resolveLearnerInstanceTarget and TeachingInstancesService.powerFacts', async () => {
+    const now = Date.now();
+    const classAExpiry = new Date(now + 7_200_000);
+    const classBExpiry = new Date(now + 1_800_000);
+    const classBExpired = new Date(now - 60_000);
+    const mkEnrollment = (id: string, exp: Date) => ({
+      id: `enr-${id}`, classId: id, username: `stu-${id}`, normalizedUsername: `stu-${id}`, removedAt: null, legacyReviewRequired: false,
+      class: { id, name: id, code: id, expiresAt: exp, deletedAt: null, cloudWorkspaceId: 'ws-1', cloudWorkspace: { id: 'ws-1', archivedAt: null, isReadOnly: false, accountUid: 'acc-1' } },
+    });
+    const makeTx = (expB: Date) => ({
+      $queryRaw: jest.fn(async () => [{
+        id: 'learner-1', status: 'active', lifecycleType: 'class_managed', cloudWorkspaceId: 'ws-1', accountDeletedAt: null, accessBlockReasons: [],
+        classDisabledByOperationId: null, identityDisabledByOperationId: null, oidcIssuer: process.env.OIDC_ISSUER!, oidcSubject: 'sub-1',
+        enrollments: [
+          { ...mkEnrollment('class-a', classAExpiry), class: { ...mkEnrollment('class-a', classAExpiry).class, expiresAt: classAExpiry.toISOString() } },
+          { ...mkEnrollment('class-b', expB), class: { ...mkEnrollment('class-b', expB).class, expiresAt: expB.toISOString() } },
+        ],
+        roles: [{ key: 'learner', permissions: ['module.assessment.access', 'learning.task.participate'] }],
+        overrides: [], pendingPhases: [],
+      }]),
+      theoryAssessmentAttempt: {
+        findFirst: jest.fn(async () => ({
+          taskId: 'task-b', startedAt: new Date(now - 60_000), deadline: new Date(now + 3_600_000),
+          paperSnapshot: { paperVersionId: 'pv-1', questions: [{ id: 'q-prac-1', type: 'practical' }] },
+          participant: { task: { kind: 'practice', classId: 'class-b', opensAt: new Date(now - 120_000), closesAt: new Date(now + 3_600_000), paperVersionId: 'pv-1', questions: [{ id: 'q-prac-1', type: 'practical' }], environmentLimit: 2, class: { expiresAt: expB } } },
+        })),
+      },
+    });
+    const ok = await resolveLearnerInstanceTarget(makeTx(classBExpiry) as any, 'learner-1', 'ws-1', { attemptId: 'att-b', paperItemId: 'q-prac-1' });
+    expect(ok.classId).toBe('class-b');
+    expect(ok.deadline.toISOString()).toBe(classBExpiry.toISOString());
+    await expect(resolveLearnerInstanceTarget(makeTx(classBExpired) as any, 'learner-1', 'ws-1', { attemptId: 'att-b', paperItemId: 'q-prac-1' })).rejects.toThrow(NotFoundException);
+
+    const updatedAt = new Date(now - 60_000);
+    const row = {
+      id: 'inst-class-b', name: 'lab-b', status: 'running', cloudWorkspaceId: 'ws-1', cloudProvider: 'openstack', ownerUserId: 'learner-1', creatorUserId: 'learner-1',
+      teachingAttemptId: 'att-b', teachingPaperItemId: 'q-1', instanceMode: 'single',
+      singleInstanceConfig: { executionBackend: 'opentofu', hostKey: 'host', cloudAccountContextId: 'ctx-1', cloudAccountUid: 'acc-1', regionId: 'RegionOne' },
+      singleInstanceBatchId: null, accessEntry: null, resourceSummary: { mode: 'opentofu', hostIds: { host: '22222222-2222-4222-8222-222222222222' } },
+      powerControl: null, updatedAt, expiresAt: classAExpiry, lastJob: null,
+      teachingAttempt: {
+        userId: 'learner-1', state: 'in_progress', startedAt: updatedAt, deadline: classAExpiry, environmentCloseRequestedAt: null,
+        participant: { revokedAt: null, task: { kind: 'practice', classId: 'class-b', paperVersionId: 'pv-1', publishedAt: updatedAt, opensAt: updatedAt, closesAt: classAExpiry, class: { deletedAt: null, cloudWorkspaceId: 'ws-1', expiresAt: classBExpiry, cloudWorkspace: { provider: 'openstack', accountUid: 'acc-1' } } } },
+      },
+      teachingPaperItem: { paperVersionId: 'pv-1', questionVersion: { type: 'practical' } },
+    };
+    const powerTx = {
+      cloudAccountContext: { findMany: jest.fn(async () => [{ id: 'ctx-1', accountUid: 'acc-1', cloudWorkspaceId: 'ws-1', provider: 'openstack', regionId: 'RegionOne', updatedAt }]) },
+      provisionJob: { findMany: jest.fn(async () => []) },
+      identityProvisioning: { findMany: jest.fn(async () => []) },
+      platformUser: { findMany: jest.fn(async () => [{ id: 'learner-1', status: 'active', lifecycleType: 'class_managed', cloudWorkspaceId: 'ws-1', accountDeletedAt: null, accessBlockReasons: [], oidcIssuer: process.env.OIDC_ISSUER!, oidcSubject: 'sub-1', roleAssignments: [{ role: { key: 'learner', permissions: [{ permission: 'module.assessment.access' }, { permission: 'learning.task.participate' }] } }], classEnrollments: [mkEnrollment('class-a', classAExpiry), mkEnrollment('class-b', classBExpiry)] }]) },
+    };
+    const facts = await (new TeachingInstancesService({} as any, {} as any, {} as any) as any).powerFacts(powerTx, [row], 'reboot', undefined, true);
+    expect(facts.get('inst-class-b').deadline).toBe(classBExpiry.getTime());
   });
 });

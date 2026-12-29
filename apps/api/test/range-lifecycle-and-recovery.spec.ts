@@ -1,6 +1,8 @@
 import { PlatformApiClient } from '../../../packages/platform-api-client/src/client';
 import { AdminAuthGuard } from '../src/admin/admin-auth.guard';
-import type { CreateIdempotentOperationInput, RangeInstanceRecord, RangeLaunchReceipt } from '../src/admin/admin.repository';
+import type { CreateIdempotentOperationInput, RangeInstanceRecord, RangeLaunchReceipt } from '../src/admin/admin-record.types';
+import { collectPlatformImageAssetQuery, getRangeTemplateByIdQuery } from '../src/database/admin-queries';
+import { AdminTransactionsService, listRangeLaunchReceiptsQuery } from '../src/database/admin-transactions.service';
 import * as imageCapacity from '../src/admin/aliyun-image-capacity';
 import { syncRangeInstanceBillingLedger } from '../src/admin/billing-ledger-sync';
 import { rangePackedImageArtifactSummaries } from '../src/admin/packed-image-diagnostic';
@@ -22,7 +24,7 @@ import { assertWorkspaceCanApply, type WorkspaceState } from '../src/provisionin
 import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
 import { assertApprovedRangeUpdatePlan, preserveDeployedRangeHostFacts, type RangeChangeApproval } from '../src/provisioning/range-update-plan-safety';
 import { teachingGraphFields } from '../src/teaching/teaching-topology-draft';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 import { compileTemplateTopology, type ScenarioGraphDraft, type TemplateAuthoringMetadata } from '@aliyun-cyber-range/scenario-runtime/compiled';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -37,14 +39,13 @@ const actor = { id: 'owner', role: 'user' as const };
 const scope = { cloudWorkspaceId: 'template-copy-workspace', provider: 'alibaba_cloud' as const, accountUid: '1001', cloudAccountContextId: 'context-a' };
 
 async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud') {
- const repository = createMemoryAdminRepository();
+ const { prisma, adminTx } = createPrismaStub();
  const actualScope = { ...scope, provider };
  const run = <T>(work: () => T) => runInCloudWorkspace(actualScope, work);
  const metadata: TemplateAuthoringMetadata = { name: 'Original', slug: 'original', version: 'v1', cloudProvider: provider, iacType: 'opentofu', modulePathOrRef: `infra/opentofu/modules/${provider === 'alibaba_cloud' ? 'alicloud' : 'tencentcloud'}-enterprise-range`, primaryVpcCidr: '10.0.0.0/16', defaultRegion: provider === 'alibaba_cloud' ? 'cn-hangzhou' : 'ap-nanjing', defaultZoneId: provider === 'alibaba_cloud' ? 'cn-hangzhou-h' : 'ap-nanjing-1' };
  return run(async () => {
-  await repository.upsertImageSnapshots({ provider, accountUid: scope.accountUid, regionId: metadata.defaultRegion!, scope: 'public', snapshots: [{ imageId: 'img-entry', sourceImageName: 'Image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }] });
-  const [snapshot] = await repository.listImageSnapshots({ imageId: 'img-entry' });
-  const asset = await repository.collectPlatformImageAsset({ snapshotId: snapshot.id, displayName: 'Image', ownerUserId: actor.id, visibility: 'private' });
+  const snapshot = await prisma.cloudImageSnapshot.create({ data: { provider, accountUid: scope.accountUid, accountScopeKey: scope.accountUid, regionId: metadata.defaultRegion!, scope: 'public', imageId: 'img-entry', sourceImageName: 'Image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() } });
+  const asset = await collectPlatformImageAssetQuery(prisma, { snapshotId: snapshot.id, displayName: 'Image', ownerUserId: actor.id, visibility: 'private' });
   const graph: ScenarioGraphDraft = { schemaVersion: '2.0.0', nodes: [
    { id: 'router', kind: 'router', label: 'Router', routeRole: 'vpc', egressType: 'none', bindEip: false },
    { id: 'switch', kind: 'switch', label: 'Switch', zoneKey: 'dmz', cidr: '10.0.1.0/24', purpose: 'public-entry', aclRules: [], nat: { snatEnabled: provider === 'tencent_cloud', dnatMappings: [{ key: 'ssh', targetHostId: 'entry', externalPort: 22, internalPort: 22, protocol: 'tcp' }] } },
@@ -52,12 +53,12 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
   ], edges: [{ id: 'a', fromNodeId: 'router', toNodeId: 'switch', relationType: 'manual' }, { id: 'b', fromNodeId: 'switch', toNodeId: 'entry', relationType: 'manual' }] };
   (graph as any).runtimeCredentials = { password: 'TopLevel-Runtime!123' }; (graph.nodes[2] as any).cloudInstanceId = 'i-annotated'; (graph.nodes[2] as any).nics[0].networkInterfaceId = 'eni-annotated';
   const compiled = JSON.parse(JSON.stringify(compileTemplateTopology(graph, metadata)));
-  const source = await repository.createRangeTemplate({ ...compiled, name: 'Original', slug: 'original', version: 'v1', modulePathOrRef: metadata.modulePathOrRef, cloudProvider: provider, createdBy: 'author', ownerUserId: 'author', visibility: 'platform' });
-  const instance = await repository.createRangeInstance({ name: 'Running', expiresAt: '2099-01-01T00:00:00Z', status: 'running', instanceMode: 'range', ownerUserId: actor.id, templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 });
+  const source = await adminTx.createRangeTemplate({ ...compiled, name: 'Original', slug: 'original', version: 'v1', modulePathOrRef: metadata.modulePathOrRef, cloudProvider: provider, createdBy: 'author', ownerUserId: 'author', visibility: 'platform' });
+  const instance = await prisma.rangeInstance.create({ data: { name: 'Running', expiresAt: new Date('2099-01-01T00:00:00Z'), status: 'running', instanceMode: 'range', ownerUserId: actor.id, templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 } as any }) as unknown as RangeInstanceRecord;
   const worker = { dispatch: jest.fn() };
   const system = { getExecutionAccountContext: jest.fn().mockResolvedValue({ provider, defaultRegion: metadata.defaultRegion, defaultZoneId: metadata.defaultZoneId, accountUid: scope.accountUid, cloudAccountContextId: scope.cloudAccountContextId, accountUidResolved: true }) };
-  const service = new RangeInstancesService(repository, new RangeTemplatesService(repository, system as any), system as any, {} as any, worker as any);
-  return { repository, source, instance, service, worker, run, asset, system };
+  const service = new RangeInstancesService(prisma, new RangeTemplatesService(prisma, system as any, adminTx), system as any, {} as any, worker as any);
+  return { prisma, adminTx, source, instance, service, worker, run, asset, system };
  });
 }
 
@@ -70,40 +71,45 @@ describe('preview-bound runtime apply', () => {
    expect(preview).toMatchObject({ kind: 'expected-topology-diff', addedHosts: [], deletedHosts: [], ruleChanges: [] });
    expect(preview.previewToken).toBeTruthy(); expect(preview.sourceDigest).toMatch(/^[A-Za-z0-9_-]{43}$/);
    expect(JSON.stringify(preview)).not.toMatch(/Runtime-Password|Legacy-Password|TopLevel-Runtime|runtimeCredentials|initScript/);
-   expect(f.worker.dispatch).not.toHaveBeenCalled(); expect(await f.repository.listProvisionJobs()).toHaveLength(0);
+   expect(f.worker.dispatch).not.toHaveBeenCalled(); expect(await f.prisma.provisionJob.findMany()).toHaveLength(0);
    const job = await f.service.applyDraft(f.instance.id, { ...payload, previewToken: preview.previewToken }, actor);
    expect(job.topologySnapshot?.changeApproval).toMatchObject({ version: 1, addedHostKeys: [], deletedHostKeys: [] });
    expect(f.worker.dispatch).toHaveBeenCalledTimes(1); expect(f.worker.dispatch).toHaveBeenCalledWith(job.id);
    await expect(f.service.applyDraft(f.instance.id, { ...payload, previewToken: preview.previewToken }, actor)).rejects.toThrow();
-   expect(await f.repository.listProvisionJobs()).toHaveLength(1);
+   expect(await f.prisma.provisionJob.findMany()).toHaveLength(1);
   });
  });
  it.each(['revision', 'host-id', 'expiry', 'last-job', 'account', 'actor', 'expired-token'] as const)('rejects stale %s authorization before enqueuing or touching resources', async cause => {
   const f = await fixture(); await f.run(async () => {
    const preview = await f.service.previewDraft(f.instance.id, payload, actor);
-   if (cause === 'revision') await f.repository.updateRangeInstance(f.instance.id, { draftRevision: 2 });
-   if (cause === 'host-id') await f.repository.updateRangeInstance(f.instance.id, { resourceSummary: { ...f.instance.resourceSummary!, hostIds: { entry: 'i-replacement' } } });
-   if (cause === 'expiry') await f.repository.updateRangeInstance(f.instance.id, { expiresAt: new Date('2098-01-01') });
-   if (cause === 'last-job') await f.repository.updateRangeInstance(f.instance.id, { lastJobId: 'other-job' });
-   if (cause === 'account') await f.repository.updateRangeInstance(f.instance.id, { resourceSummary: { ...f.instance.resourceSummary!, executionContext: { ...f.instance.resourceSummary!.executionContext!, cloudAccountUid: 'different' } } });
-   if (cause === 'expired-token') { const actual = f.repository.getOperationConfirmationById.bind(f.repository); jest.spyOn(f.repository, 'getOperationConfirmationById').mockImplementation(async id => { const current = await actual(id); return current ? { ...current, expiresAt: new Date(0) } : null; }); }
+   if (cause === 'revision') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { draftRevision: 2 } });
+   if (cause === 'host-id') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { resourceSummary: { ...f.instance.resourceSummary!, hostIds: { entry: 'i-replacement' } } as any } });
+   if (cause === 'expiry') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { expiresAt: new Date('2098-01-01') } });
+   if (cause === 'last-job') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { lastJobId: 'other-job' } });
+   if (cause === 'account') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { resourceSummary: { ...f.instance.resourceSummary!, executionContext: { ...f.instance.resourceSummary!.executionContext!, cloudAccountUid: 'different' } } as any } });
+   if (cause === 'expired-token') await f.prisma.operationConfirmation.update({ where: { id: preview.previewToken }, data: { expiresAt: new Date(0) } });
    await expect(f.service.applyDraft(f.instance.id, { ...payload, previewToken: preview.previewToken }, cause === 'actor' ? { id: 'admin', role: 'admin' } : actor)).rejects.toThrow();
-   expect(await f.repository.listProvisionJobs()).toHaveLength(0); expect(f.worker.dispatch).not.toHaveBeenCalled();
+   expect(await f.prisma.provisionJob.findMany()).toHaveLength(0); expect(f.worker.dispatch).not.toHaveBeenCalled();
   });
  });
  it('rejects a source mutation after service checks at the atomic enqueue boundary', async () => {
   const f = await fixture(); await f.run(async () => {
    const preview = await f.service.previewDraft(f.instance.id, payload, actor);
-   const enqueue = f.repository.applyRangeInstanceDraft.bind(f.repository);
-   jest.spyOn(f.repository, 'applyRangeInstanceDraft').mockImplementation(async input => { await f.repository.updateRangeInstance(f.instance.id, { expiresAt: new Date('2098-01-01') }); return enqueue(input); });
-   await expect(f.service.applyDraft(f.instance.id, { ...payload, previewToken: preview.previewToken }, actor)).rejects.toThrow();
-   expect(await f.repository.listProvisionJobs()).toHaveLength(0);
-   expect((await f.repository.getOperationConfirmationById(preview.previewToken))!.consumedAt).toBeNull();
+   const origApply = AdminTransactionsService.prototype.applyRangeInstanceDraft;
+   const spy = jest.spyOn(AdminTransactionsService.prototype, 'applyRangeInstanceDraft').mockImplementation(async function (this: AdminTransactionsService, input) {
+    await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { expiresAt: new Date('2098-01-01') } });
+    return origApply.call(this, input);
+   });
+   try {
+    await expect(f.service.applyDraft(f.instance.id, { ...payload, previewToken: preview.previewToken }, actor)).rejects.toThrow();
+   } finally { spy.mockRestore(); }
+   expect(await f.prisma.provisionJob.findMany()).toHaveLength(0);
+   expect((await f.prisma.operationConfirmation.findUnique({ where: { id: preview.previewToken } }))!.consumedAt).toBeNull();
   });
  });
  it('allows old disabled images for a rule-only update and never recreates an old host to regain availability', async () => {
   const f = await fixture(); await f.run(async () => {
-   await f.repository.setPlatformImageAssetEnabled(f.asset.id, false);
+   await f.prisma.platformImageAsset.update({ where: { id: f.asset.id }, data: { enabled: false } });
    const graph = structuredClone(f.instance.runtimeTopologyGraph!) as unknown as ScenarioGraphDraft;
    const switchNode = graph.nodes.find(node => node.kind === 'switch')! as any;
    switchNode.aclRules = [{ key: 'deny', direction: 'inbound', protocol: 'tcp', portRange: '445/445', sourceCidr: '0.0.0.0/0', policy: 'drop', priority: 10 }];
@@ -269,14 +275,13 @@ const scope = { cloudWorkspaceId: 'template-copy-workspace', provider: 'alibaba_
 const scoped = <T>(work: () => T) => runInCloudWorkspace(scope, work);
 
 async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cloud', teaching = false) {
- const repository = createMemoryAdminRepository();
+ const { prisma, adminTx } = createPrismaStub();
  const actualScope = { ...scope, provider };
  const run = <T>(work: () => T) => runInCloudWorkspace(actualScope, work);
  const metadata: TemplateAuthoringMetadata = { name: 'Original', slug: 'original', version: 'v1', cloudProvider: provider, iacType: 'opentofu', modulePathOrRef: `infra/opentofu/modules/${provider === 'alibaba_cloud' ? 'alicloud' : 'tencentcloud'}-enterprise-range`, primaryVpcCidr: '10.0.0.0/16', defaultRegion: provider === 'alibaba_cloud' ? 'cn-hangzhou' : 'ap-nanjing', defaultZoneId: provider === 'alibaba_cloud' ? 'cn-hangzhou-h' : 'ap-nanjing-1' };
  return run(async () => {
-  await repository.upsertImageSnapshots({ provider, accountUid: scope.accountUid, regionId: metadata.defaultRegion!, scope: 'public', snapshots: [{ imageId: 'img-entry', sourceImageName: 'Image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }] });
-  const [snapshot] = await repository.listImageSnapshots({ imageId: 'img-entry' });
-  const asset = await repository.collectPlatformImageAsset({ snapshotId: snapshot.id, displayName: 'Image', ownerUserId: actor.id, visibility: 'private' });
+  const snapshot = await prisma.cloudImageSnapshot.create({ data: { provider, accountUid: scope.accountUid, accountScopeKey: scope.accountUid, regionId: metadata.defaultRegion!, scope: 'public', imageId: 'img-entry', sourceImageName: 'Image', status: 'Available', isAvailable: true, lastSyncedAt: new Date() } });
+  const asset = await collectPlatformImageAssetQuery(prisma, { snapshotId: snapshot.id, displayName: 'Image', ownerUserId: actor.id, visibility: 'private' });
   const graph: ScenarioGraphDraft = { schemaVersion: '2.0.0', nodes: [
    { id: 'router', kind: 'router', label: 'Router', routeRole: 'vpc', egressType: 'none', bindEip: false },
    { id: 'switch', kind: 'switch', label: 'Switch', zoneKey: 'dmz', cidr: '10.0.1.0/24', purpose: 'public-entry', aclRules: [], nat: { snatEnabled: provider === 'tencent_cloud', dnatMappings: [{ key: 'ssh', targetHostId: 'entry', externalPort: 22, internalPort: 22, protocol: 'tcp' }] } },
@@ -284,12 +289,12 @@ async function fixture(provider: 'alibaba_cloud' | 'tencent_cloud' = 'alibaba_cl
   ], edges: [{ id: 'a', fromNodeId: 'router', toNodeId: 'switch', relationType: 'manual' }, { id: 'b', fromNodeId: 'switch', toNodeId: 'entry', relationType: 'manual' }] };
   (graph as any).runtimeCredentials = { password: 'TopLevel-Runtime!123' }; (graph.nodes[2] as any).cloudInstanceId = 'i-annotated'; (graph.nodes[2] as any).nics[0].networkInterfaceId = 'eni-annotated';
   const compiled = JSON.parse(JSON.stringify(compileTemplateTopology(graph, metadata)));
-  const source = await repository.createRangeTemplate({ ...compiled, name: 'Original', slug: 'original', version: 'v1', modulePathOrRef: metadata.modulePathOrRef, cloudProvider: provider, createdBy: 'author', ownerUserId: 'author', visibility: 'platform' });
-  const instance = await repository.createRangeInstance({ name: 'Running', status: 'running', instanceMode: 'range', ownerUserId: actor.id, ...(teaching ? { teachingAttemptId: 'round', teachingPaperItemId: 'item', expiresAt: new Date(Date.now() + 3600_000).toISOString() } : {}), templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 });
+  const source = await adminTx.createRangeTemplate({ ...compiled, name: 'Original', slug: 'original', version: 'v1', modulePathOrRef: metadata.modulePathOrRef, cloudProvider: provider, createdBy: 'author', ownerUserId: 'author', visibility: 'platform' });
+  const instance = await prisma.rangeInstance.create({ data: { name: 'Running', status: 'running', cloudProvider: provider, instanceMode: 'range', ownerUserId: actor.id, ...(teaching ? { teachingAttemptId: 'round', teachingPaperItemId: 'item', expiresAt: new Date(Date.now() + 3600_000) } : {}), templateId: source.id, sourceTemplateVersionId: source.currentDraftVersionId, templateSlugSnapshot: 'original', templateVersionSnapshot: 'v1', templateModulePathSnapshot: metadata.modulePathOrRef, runtimeTopologyGraph: compiled.topologyGraph, runtimeScenarioTemplateSpec: compiled.scenarioTemplateSpec, runtimeCompiledProvisionSpec: compiled.compiledProvisionSpec, runtimeCredentials: { entry: { username: 'root', password: 'Runtime-Password!123' } }, resourceSummary: { mode: 'opentofu', vpcId: 'vpc-original', hostIds: { entry: 'i-original' }, executionContext: { provider, cloudAccountContextId: scope.cloudAccountContextId, cloudAccountUid: scope.accountUid, regionId: metadata.defaultRegion!, zoneId: metadata.defaultZoneId! } }, draftTopologyGraph: compiled.topologyGraph, draftTopologySpec: compiled.topologySpec, draftScenarioTemplateSpec: compiled.scenarioTemplateSpec, draftCompiledProvisionSpec: compiled.compiledProvisionSpec, draftRevision: 1 } as any }) as unknown as RangeInstanceRecord;
   const worker = { dispatch: jest.fn() };
   const system = { getExecutionAccountContext: jest.fn().mockResolvedValue({ provider, defaultRegion: metadata.defaultRegion, defaultZoneId: metadata.defaultZoneId, accountUid: scope.accountUid, cloudAccountContextId: scope.cloudAccountContextId, accountUidResolved: true }) };
-  const service = new RangeInstancesService(repository, new RangeTemplatesService(repository, system as any), system as any, {} as any, worker as any);
-  return { repository, source, instance, service, worker, run, asset, system };
+  const service = new RangeInstancesService(prisma, new RangeTemplatesService(prisma, system as any, adminTx), system as any, {} as any, worker as any);
+  return { prisma, adminTx, source, instance, service, worker, run, asset, system };
  });
 }
 
@@ -299,7 +304,7 @@ describe('save runtime draft as new private template', () => {
   const binding = { classId: 'class', workspaceId: scope.cloudWorkspaceId, learnerId: actor.id, attemptId: 'round', paperItemId: 'item', deadline: f.instance.expiresAt!.toISOString() };
   const permit = { check: async () => ({ scope: binding, source: { provider: scope.provider, cloudAccountUid: scope.accountUid, cloudAccountContextId: scope.cloudAccountContextId,
     nodes: [{ key: 'entry', imageSource: { assetId: f.asset.id } }] } }), guard: () => async () => {}, templateAuthor: async () => {} };
-  const ranges = new RangeInstancesService(f.repository, new RangeTemplatesService(f.repository, f.system as never), f.system as never, {} as never, f.worker as never,
+  const ranges = new RangeInstancesService(f.prisma, new RangeTemplatesService(f.prisma, f.system as never, f.adminTx), f.system as never, {} as never, f.worker as never,
     undefined, undefined, permit as never);
   const call = (action: Parameters<typeof ranges.teachingDraft>[3], body?: Parameters<typeof ranges.teachingDraft>[4]) => ranges.teachingDraft(operator, scope.cloudWorkspaceId, f.instance.id, action, body);
   const edits = teachingGraphFields(f.instance.runtimeTopologyGraph!);
@@ -310,32 +315,32 @@ describe('save runtime draft as new private template', () => {
   expect(JSON.stringify(preview)).not.toContain('Password!');
   const copyInput = { expectedDraftRevision: 2, expectedTemplateRevision: f.source.revision, name: '教学副本', requestId: 'a1234567-abcd-4abc-9abc-123456789012' };
   await expect(call('copy', copyInput)).rejects.toThrow('无权使用所选镜像');
-  await f.run(() => f.repository.updatePlatformImageAsset(f.asset.id, { displayName: '教学镜像', visibility: 'platform' }));
+  await f.run(() => f.prisma.platformImageAsset.update({ where: { id: f.asset.id }, data: { displayName: '教学镜像', visibility: 'platform' } }));
   const copy = await call('copy', copyInput);
   if (!('templateId' in copy) || !copy.templateId) throw new Error('Missing copy');
-  expect(JSON.stringify(await f.run(() => f.repository.getRangeTemplateById(copy.templateId!)))).not.toContain('Password!');
+  expect(JSON.stringify(await f.run(() => getRangeTemplateByIdQuery(f.prisma, copy.templateId!)))).not.toContain('Password!');
   expect(await call('sync', { expectedDraftRevision: 2, expectedTemplateRevision: f.source.revision })).toMatchObject({ templateId: f.source.id });
   await expect(call('apply', { expectedDraftRevision: 1, previewToken: preview.previewToken })).rejects.toThrow();
   expect(await call('apply', { expectedDraftRevision: 2, previewToken: preview.previewToken })).toHaveProperty('jobId');
   const changed = structuredClone(f.instance.runtimeTopologyGraph!); (changed.nodes as Record<string,unknown>[])[2].initScript = 'private author change';
-  await f.run(() => f.repository.updateRangeInstance(f.instance.id, { status: 'running', draftTopologyGraph: changed, draftRevision: 3 }));
+  await f.run(() => f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { status: 'running', draftTopologyGraph: changed as any, draftRevision: 3 } }));
   await expect(call('discard', { expectedDraftRevision: 3 })).rejects.toThrow();
   await expect(call('save', { expectedDraftRevision: 3, graph: edits })).rejects.toThrow();
  });
  it.each(['alibaba_cloud', 'tencent_cloud'] as const)('preserves original %s template/version/instance and strips runtime credentials', async provider => {
   const f = await fixture(provider);
   await f.run(async () => {
-   const before = await f.repository.getRangeInstanceById(f.instance.id);
-   const original = await f.repository.getRangeTemplateById(f.source.id);
+   const before = await f.prisma.rangeInstance.findUnique({ where: { id: f.instance.id } });
+   const original = await getRangeTemplateByIdQuery(f.prisma, f.source.id);
    const result = await f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: 1 }, actor, 'copy-1');
-   const copy = await f.repository.getRangeTemplateById(result.templateId as string);
+   const copy = await getRangeTemplateByIdQuery(f.prisma, result.templateId as string);
    expect(copy).toMatchObject({ name: 'Copy', ownerUserId: actor.id, createdBy: actor.id, visibility: 'private', revision: 1, currentPublishedVersionId: null, cloudProvider: provider });
    expect(copy!.id).not.toBe(f.source.id); expect(copy!.slug).not.toBe(f.source.slug);
    expect(copy!.versions).toHaveLength(1); expect(copy!.currentDraftVersion).toMatchObject({ status: 'draft' });
    expect(copy!.scenarioTemplateSpec).toMatchObject({ metadata: { name: 'Copy', slug: copy!.slug }, topology: { defaultRegion: provider === 'alibaba_cloud' ? 'cn-hangzhou' : 'ap-nanjing' } });
    for (const forbidden of ['Runtime-Password', 'Legacy-Password', 'vpc-original', 'i-original', 'runtimeCredentials', 'workspaceDir', 'customPassword', 'TopLevel-Runtime', 'i-annotated', 'eni-annotated']) expect(JSON.stringify(copy)).not.toContain(forbidden);
-   expect(await f.repository.getRangeTemplateById(f.source.id)).toEqual(original);
-   expect(await f.repository.getRangeInstanceById(f.instance.id)).toEqual(before);
+   expect(await getRangeTemplateByIdQuery(f.prisma, f.source.id)).toEqual(original);
+   expect(await f.prisma.rangeInstance.findUnique({ where: { id: f.instance.id } })).toMatchObject({ ...before, updatedAt: expect.any(Date) });
    expect(f.worker.dispatch).not.toHaveBeenCalled();
    expect(f.system.getExecutionAccountContext).toHaveBeenCalledWith({ cloudAccountContextId: scope.cloudAccountContextId });
   });
@@ -345,9 +350,9 @@ describe('save runtime draft as new private template', () => {
   const regions = [{ kind: 'manual', id: 'copy-area', title: '教学标注', color: '#247a51',
     borderStyle: 'dashed', fill: 'none', x: 12, y: 24, width: 200, height: 100 }];
   await f.run(async () => {
-   await f.repository.updateRangeInstance(f.instance.id, { draftTopologyGraph: { ...f.instance.draftTopologyGraph, regions } });
+   await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { draftTopologyGraph: { ...f.instance.draftTopologyGraph, regions } as any } });
    const result = await f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: 1 }, actor, 'copy-visual-regions');
-   const copy = await f.repository.getRangeTemplateById(result.templateId as string);
+   const copy = await getRangeTemplateByIdQuery(f.prisma, result.templateId as string);
    expect(copy?.currentDraftVersion?.topologyGraph?.regions).toEqual(regions);
    expect(f.worker.dispatch).not.toHaveBeenCalled();
   });
@@ -361,34 +366,39 @@ describe('save runtime draft as new private template', () => {
   const f = await fixture(); await f.run(async () => {
    const payload = { name: 'Copy', expectedDraftRevision: 1 };
    const first = await f.service.saveAsNewTemplate(f.instance.id, payload, actor, 'stable');
-   await f.repository.updateRangeInstance(f.instance.id, { draftRevision: 2, draftTopologyGraph: null });
+   await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { draftRevision: 2, draftTopologyGraph: null as any } });
    expect(await f.service.saveAsNewTemplate(f.instance.id, payload, actor, 'stable')).toEqual(first);
-   expect(await f.repository.listRangeTemplates()).toHaveLength(2);
+   expect(await f.prisma.rangeTemplate.findMany()).toHaveLength(2);
    await expect(f.service.saveAsNewTemplate(f.instance.id, { ...payload, name: 'Different' }, actor, 'stable')).rejects.toThrow('another request');
   });
  });
  it.each(['other-owner', 'stale', 'missing', 'wrong-account', 'disabled-image'] as const)('rejects %s without creating a template or job', async cause => {
   const f = await fixture(); await f.run(async () => {
-   if (cause === 'missing') await f.repository.updateRangeInstance(f.instance.id, { draftTopologyGraph: null });
-   if (cause === 'wrong-account') await f.repository.updateRangeInstance(f.instance.id, { resourceSummary: { mode: 'opentofu', executionContext: { provider: 'alibaba_cloud', cloudAccountContextId: 'different', cloudAccountUid: '1001', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' } } });
-   if (cause === 'disabled-image') await f.repository.setPlatformImageAssetEnabled(f.asset.id, false);
+   if (cause === 'missing') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { draftTopologyGraph: null as any } });
+   if (cause === 'wrong-account') await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { resourceSummary: { mode: 'opentofu', executionContext: { provider: 'alibaba_cloud', cloudAccountContextId: 'different', cloudAccountUid: '1001', regionId: 'cn-hangzhou', zoneId: 'cn-hangzhou-h' } } as any } });
+   if (cause === 'disabled-image') await f.prisma.platformImageAsset.update({ where: { id: f.asset.id }, data: { enabled: false } });
    await expect(f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: cause === 'stale' ? 2 : 1 }, cause === 'other-owner' ? { id: 'other', role: 'user' } : actor, 'rejected')).rejects.toThrow();
-   expect(await f.repository.listRangeTemplates()).toHaveLength(1); expect(await f.repository.listProvisionJobs()).toHaveLength(0);
+   expect(await f.prisma.rangeTemplate.findMany()).toHaveLength(1); expect(await f.prisma.provisionJob.findMany()).toHaveLength(0);
   });
  });
  it('rejects a changed default region for the same UID instead of exporting unusable images', async () => {
   const f = await fixture(); await f.run(async () => {
    f.system.getExecutionAccountContext.mockResolvedValue({ provider: 'alibaba_cloud', accountUid: scope.accountUid, accountUidResolved: true, cloudAccountContextId: 'beijing-context', defaultRegion: 'cn-beijing', defaultZoneId: 'cn-beijing-h' });
    await expect(f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: 1 }, actor, 'region-change')).rejects.toThrow('地域');
-   expect(await f.repository.listRangeTemplates()).toHaveLength(1);
+   expect(await f.prisma.rangeTemplate.findMany()).toHaveLength(1);
   });
  });
  it('atomically rejects source revision change after compilation', async () => {
   const f = await fixture(); await f.run(async () => {
-   const create = f.repository.createRangeTemplateFromInstance.bind(f.repository);
-   jest.spyOn(f.repository, 'createRangeTemplateFromInstance').mockImplementation(async input => { await f.repository.updateRangeInstance(f.instance.id, { draftRevision: 2 }); return create(input); });
-   await expect(f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: 1 }, actor, 'race')).rejects.toThrow('changed');
-   expect(await f.repository.listRangeTemplates()).toHaveLength(1);
+   const origCreate = AdminTransactionsService.prototype.createRangeTemplateFromInstance;
+   const spy = jest.spyOn(AdminTransactionsService.prototype, 'createRangeTemplateFromInstance').mockImplementation(async function (this: AdminTransactionsService, input) {
+    await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { draftRevision: 2 } });
+    return origCreate.call(this, input);
+   });
+   try {
+    await expect(f.service.saveAsNewTemplate(f.instance.id, { name: 'Copy', expectedDraftRevision: 1 }, actor, 'race')).rejects.toThrow('changed');
+   } finally { spy.mockRestore(); }
+   expect(await f.prisma.rangeTemplate.findMany()).toHaveLength(1);
   });
  });
  it('keeps workspace isolation even for administrators', async () => {
@@ -400,340 +410,72 @@ describe('save runtime draft as new private template', () => {
 
 describe('range-instances-retry', () => {
 describe('RangeInstancesService retry flow', () => {
-  it('moves failed creates into history while keeping destroy failures in the active list', async () => {
-    const repository = createMemoryAdminRepository();
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      {
-        serialize: async <T>(handler: () => Promise<T>) => handler(),
-        getPool: () => [],
-        allocate: () => null,
-      } as never,
-      {
-        dispatch: () => undefined,
-      } as never,
-    );
+  const mkService = (prisma: any, adminTx: any, dispatched: string[] = []) => new RangeInstancesService(
+    prisma, new RangeTemplatesService(prisma, undefined, adminTx), {} as never,
+    { serialize: async <T>(h: () => Promise<T>) => h(), getPool: () => [], allocate: () => null } as never,
+    { dispatch: (id: string) => dispatched.push(id) } as never,
+  );
 
+  it('moves failed creates into history while keeping destroy failures in the active list', async () => runInCloudWorkspace({ cloudWorkspaceId: 'ws-retry', provider: 'alibaba_cloud', accountUid: '1001' }, async () => {
+    const { prisma, adminTx } = createPrismaStub();
+    const service = mkService(prisma, adminTx);
     const [running, failedCreate, failedDestroy, destroyed] = await Promise.all([
-      repository.createRangeInstance({ name: 'running-range', status: 'running' }),
-      repository.createRangeInstance({ name: 'failed-create-range', status: 'create_failed' }),
-      repository.createRangeInstance({ name: 'failed-destroy-range', status: 'destroy_failed' }),
-      repository.createRangeInstance({ name: 'destroyed-range', status: 'destroyed' }),
+      prisma.rangeInstance.create({ data: { name: 'running-range', status: 'running' } }),
+      prisma.rangeInstance.create({ data: { name: 'failed-create-range', status: 'create_failed' } }),
+      prisma.rangeInstance.create({ data: { name: 'failed-destroy-range', status: 'destroy_failed' } }),
+      prisma.rangeInstance.create({ data: { name: 'destroyed-range', status: 'destroyed' } }),
     ]);
-
     const administrator = { id: 'admin', role: 'admin' } as const;
-    await expect(service.list(administrator, 'active', 'all')).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: running.id }),
-        expect.objectContaining({ id: failedDestroy.id }),
-      ]),
-    );
-    await expect(service.list(administrator, 'active', 'all')).resolves.not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: failedCreate.id }),
-        expect.objectContaining({ id: destroyed.id }),
-      ]),
-    );
-    await expect(service.list(administrator, 'history', 'all')).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: failedCreate.id, status: 'create_failed' }),
-        expect.objectContaining({ id: destroyed.id, status: 'destroyed' }),
-      ]),
-    );
-  });
+    await expect(service.list(administrator, 'active', 'all')).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: running.id }), expect.objectContaining({ id: failedDestroy.id })]));
+    await expect(service.list(administrator, 'active', 'all')).resolves.not.toEqual(expect.arrayContaining([expect.objectContaining({ id: failedCreate.id }), expect.objectContaining({ id: destroyed.id })]));
+    await expect(service.list(administrator, 'history', 'all')).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: failedCreate.id, status: 'create_failed' }), expect.objectContaining({ id: destroyed.id, status: 'destroyed' })]));
+  }));
 
-  it('rejects starting a draft range without a future expiration time', async () => {
-    const repository = createMemoryAdminRepository();
+  it('rejects draft start, retry, past expiry launch, and direct Alibaba image launch', async () => {
+    const { prisma, adminTx } = createPrismaStub();
     const dispatched: string[] = [];
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      {
-        serialize: async <T>(handler: () => Promise<T>) => handler(),
-        getPool: () => [],
-        allocate: () => null,
-      } as never,
-      {
-        dispatch: (jobId: string) => dispatched.push(jobId),
-      } as never,
-    );
-    const instance = await repository.createRangeInstance({
-      name: 'unbounded-draft',
-      templateId: 'missing-template',
-      status: 'draft',
+    const service = mkService(prisma, adminTx, dispatched);
+    const draft = await prisma.rangeInstance.create({ data: { name: 'unbounded-draft', templateId: 'missing', status: 'draft' } });
+    const failed = await prisma.rangeInstance.create({ data: { name: 'unbounded-retry', templateId: 'missing', status: 'create_failed' } });
+    await expect(service.triggerCreate(draft.id, 'admin')).rejects.toThrow('到期时间');
+    await expect(service.triggerRetry(failed.id, 'admin')).rejects.toThrow('到期时间');
+    await expect(service.launch({ templateId: 'missing', name: 'expired-range', expiresAt: '2020-01-01T00:00:00.000Z' }, { id: 'user-1', role: 'user' })).rejects.toThrow('到期时间');
+    const template = await adminTx.createRangeTemplate({
+      name: 'Legacy', slug: 'legacy-image-template-service-spec', version: 'v1', createdBy: 'user-1', ownerUserId: 'user-1', modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range',
+      topologySpec: { vpcCidr: '10.92.0.0/16', networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.92.10.0/24' }], hosts: [{ key: 'entry-host', name: '入口 ECS', zoneKey: 'dmz', role: 'entry', privateIp: '10.92.10.10' }], publicEntry: { hostKey: 'entry-host', protocols: [{ protocol: 'ssh', port: 22 }] } },
+      topologyGraph: { schemaVersion: '2.0.0', nodes: [{ id: 'entry-host', kind: 'ecs', label: '入口 ECS', imageId: 'ubuntu_22_04_x64_20G_alibase_20260615.vhd', imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase_20260615.vhd' } }], edges: [] },
     });
-
-    await expect(service.triggerCreate(instance.id, 'admin')).rejects.toThrow('到期时间');
+    await expect(service.launch({ templateId: template.id, name: 'legacy-range', expiresAt: new Date(Date.now() + 30 * 24 * 3600_000).toISOString() }, { id: 'user-1', role: 'user' })).rejects.toThrow('入口 ECS 请选择镜像');
     expect(dispatched).toEqual([]);
   });
 
-  it('rejects retrying a failed range without a future expiration time', async () => {
-    const repository = createMemoryAdminRepository();
+  it('creates a retry job, resets failed create back to pending_create, and blocks concurrent destroy while active', async () => {
+    const { prisma, adminTx } = createPrismaStub();
     const dispatched: string[] = [];
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      {
-        serialize: async <T>(handler: () => Promise<T>) => handler(),
-        getPool: () => [],
-        allocate: () => null,
-      } as never,
-      {
-        dispatch: (jobId: string) => dispatched.push(jobId),
-      } as never,
-    );
-    const instance = await repository.createRangeInstance({
-      name: 'unbounded-retry',
-      templateId: 'missing-template',
-      status: 'create_failed',
+    const snap = await prisma.cloudImageSnapshot.create({ data: { provider: 'alibaba_cloud', accountUid: null, accountScopeKey: '', regionId: 'cn-hangzhou', scope: 'custom', imageId: 'm-retry-image', sourceImageName: 'Retry image', status: 'Available', isAvailable: true, lastSyncedAt: new Date('2026-07-21T00:00:00.000Z') } });
+    const imageAsset = await collectPlatformImageAssetQuery(prisma, { snapshotId: snap.id, displayName: 'Retry image', visibility: 'platform' });
+    const service = mkService(prisma, adminTx, dispatched);
+    const template = await adminTx.createRangeTemplate({
+      name: 'Retry Template', slug: 'retry-template-service-spec', version: 'v1', modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range',
+      topologySpec: { vpcCidr: '10.90.0.0/16', networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.90.10.0/24', isPublicEntry: true }, { key: 'office', name: 'Office', purpose: 'user-workstations', cidr: '10.90.20.0/24' }, { key: 'server', name: 'Server', purpose: 'application-servers', cidr: '10.90.30.0/24' }], hosts: [{ key: 'dmz-entry', name: 'DMZ Entry', zoneKey: 'dmz', role: 'entry', privateIp: '10.90.10.10', exposePublic: true }, { key: 'office-client', name: 'Office Client', zoneKey: 'office', role: 'workstation', privateIp: '10.90.20.10' }, { key: 'server-app', name: 'Server App', zoneKey: 'server', role: 'app', privateIp: '10.90.30.10' }], publicEntry: { hostKey: 'dmz-entry', protocols: [{ protocol: 'ssh', port: 22 }] } },
+      topologyGraph: { schemaVersion: '2.0.0', nodes: ['dmz-entry', 'office-client', 'server-app'].map(id => ({ id, kind: 'ecs', label: id, platformImageAssetId: imageAsset.id, image: imageAsset.displayName, imageName: imageAsset.displayName, imageId: imageAsset.imageId, imageStrategy: { mode: 'fixed', imageId: imageAsset.imageId } })), edges: [] },
     });
-
-    await expect(service.triggerRetry(instance.id, 'admin')).rejects.toThrow('到期时间');
-    expect(dispatched).toEqual([]);
-  });
-
-  it('rejects launching a range with an expiration time in the past', async () => {
-    const repository = createMemoryAdminRepository();
-    const dispatched: string[] = [];
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      {
-        serialize: async <T>(handler: () => Promise<T>) => handler(),
-        getPool: () => [],
-        allocate: () => null,
-      } as never,
-      {
-        dispatch: (jobId: string) => dispatched.push(jobId),
-      } as never,
-    );
-
-    await expect(
-      service.launch(
-        {
-          templateId: 'missing-template',
-          name: 'expired-range',
-          expiresAt: '2020-01-01T00:00:00.000Z',
-        },
-        { id: 'user-1', role: 'user' },
-      ),
-    ).rejects.toThrow('到期时间');
-    expect(dispatched).toEqual([]);
-  });
-
-  it('blocks launching a legacy template that directly references an Alibaba Cloud image', async () => {
-    const repository = createMemoryAdminRepository();
-    const dispatched: string[] = [];
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      {
-        serialize: async <T>(handler: () => Promise<T>) => handler(),
-        getPool: () => [],
-        allocate: () => null,
-      } as never,
-      {
-        dispatch: (jobId: string) => dispatched.push(jobId),
-      } as never,
-    );
-    const template = await repository.createRangeTemplate({
-      name: 'Legacy image template',
-      slug: 'legacy-image-template-service-spec',
-      version: 'v1',
-      createdBy: 'user-1',
-      ownerUserId: 'user-1',
-      modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range',
-      topologySpec: {
-        vpcCidr: '10.92.0.0/16',
-        networkZones: [{ key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.92.10.0/24' }],
-        hosts: [{ key: 'entry-host', name: '入口 ECS', zoneKey: 'dmz', role: 'entry', privateIp: '10.92.10.10' }],
-        publicEntry: { hostKey: 'entry-host', protocols: [{ protocol: 'ssh', port: 22 }] },
-      },
-      topologyGraph: {
-        schemaVersion: '2.0.0',
-        nodes: [
-          {
-            id: 'entry-host',
-            kind: 'ecs',
-            label: '入口 ECS',
-            imageId: 'ubuntu_22_04_x64_20G_alibase_20260615.vhd',
-            imageStrategy: { mode: 'fixed', imageId: 'ubuntu_22_04_x64_20G_alibase_20260615.vhd' },
-          },
-        ],
-        edges: [],
-      },
-    });
-
-    await expect(
-      service.launch(
-        {
-          templateId: template.id,
-          name: 'legacy-range',
-          expiresAt: new Date(Date.now() + 30 * 24 * 3600_000).toISOString(),
-        },
-        { id: 'user-1', role: 'user' },
-      ),
-    ).rejects.toThrow('入口 ECS 请选择镜像');
-    expect(dispatched).toEqual([]);
-  });
-
-  it('creates a retry job and resets a failed create instance back to pending_create', async () => {
-    const repository = createMemoryAdminRepository();
-    const cidrPoolService = {
-      serialize: async <T>(handler: () => Promise<T>) => handler(),
-      getPool: () => [],
-      allocate: () => null,
-    };
-    const dispatched: string[] = [];
-    const provisioningWorkerService = {
-      dispatch: (jobId: string) => {
-        dispatched.push(jobId);
-      },
-    };
-
-    await repository.upsertImageSnapshots({
-      provider: 'alibaba_cloud',
-      accountUid: null,
-      regionId: 'cn-hangzhou',
-      scope: 'custom',
-      snapshots: [
-        {
-          imageId: 'm-retry-image',
-          sourceImageName: 'Retry image',
-          status: 'Available',
-          isAvailable: true,
-          lastSyncedAt: new Date('2026-07-21T00:00:00.000Z'),
-        },
-      ],
-    });
-    const [imageSnapshot] = await repository.listImageSnapshots({
-      provider: 'alibaba_cloud',
-      accountUid: null,
-      regionId: 'cn-hangzhou',
-      scope: 'custom',
-      imageId: 'm-retry-image',
-    });
-    const imageAsset = await repository.collectPlatformImageAsset({
-      snapshotId: imageSnapshot!.id,
-      displayName: 'Retry image',
-      visibility: 'platform',
-    });
-    const service = new RangeInstancesService(
-      repository,
-      new RangeTemplatesService(repository),
-      {} as never,
-      cidrPoolService as never,
-      provisioningWorkerService as never,
-    );
-
-    const template = await repository.createRangeTemplate({
-      name: 'Retry Template',
-      slug: 'retry-template-service-spec',
-      version: 'v1',
-      modulePathOrRef: 'infra/opentofu/modules/alicloud-enterprise-range',
-      topologySpec: {
-        vpcCidr: '10.90.0.0/16',
-        networkZones: [
-          { key: 'dmz', name: 'DMZ', purpose: 'public-entry', cidr: '10.90.10.0/24', isPublicEntry: true },
-          { key: 'office', name: 'Office', purpose: 'user-workstations', cidr: '10.90.20.0/24' },
-          { key: 'server', name: 'Server', purpose: 'application-servers', cidr: '10.90.30.0/24' },
-        ],
-        hosts: [
-          { key: 'dmz-entry', name: 'DMZ Entry', zoneKey: 'dmz', role: 'entry', privateIp: '10.90.10.10', exposePublic: true },
-          { key: 'office-client', name: 'Office Client', zoneKey: 'office', role: 'workstation', privateIp: '10.90.20.10' },
-          { key: 'server-app', name: 'Server App', zoneKey: 'server', role: 'app', privateIp: '10.90.30.10' },
-        ],
-        publicEntry: { hostKey: 'dmz-entry', protocols: [{ protocol: 'ssh', port: 22 }] },
-      },
-      topologyGraph: {
-        schemaVersion: '2.0.0',
-        nodes: ['dmz-entry', 'office-client', 'server-app'].map((id) => ({
-          id,
-          kind: 'ecs',
-          label: id,
-          platformImageAssetId: imageAsset.id,
-          image: imageAsset.displayName,
-          imageName: imageAsset.displayName,
-          imageId: imageAsset.imageId,
-          imageStrategy: { mode: 'fixed', imageId: imageAsset.imageId },
-        })),
-        edges: [],
-      },
-    });
-    await repository.publishRangeTemplateToPlatform(template.id, template.revision);
-
-    const instance = await repository.createRangeInstance({
-      name: '重试实例',
-      templateId: template.id,
-      status: 'create_failed',
-      allocatedCidr: '10.90.0.0/16',
-      errorSummary: 'OpenTofu plan failed',
-      expiresAt: '2030-07-22T00:00:00.000Z',
-    });
-    const failedJob = await repository.createProvisionJob({
-      rangeInstanceId: instance.id,
-      jobType: 'create',
-      triggeredBy: 'admin',
-    });
-    await repository.updateProvisionJob(failedJob.id, {
-      status: 'failed',
-      retryCount: 0,
-      errorSummary: 'OpenTofu plan failed',
-    });
-    await repository.updateRangeInstance(instance.id, {
-      lastJobId: failedJob.id,
-    });
+    await adminTx.publishRangeTemplateToPlatform(template.id, template.revision);
+    const instance = await prisma.rangeInstance.create({ data: { name: '重试实例', templateId: template.id, status: 'create_failed', allocatedCidr: '10.90.0.0/16', errorSummary: 'OpenTofu plan failed', expiresAt: new Date('2030-07-22T00:00:00.000Z') } });
+    const failedJob = await prisma.provisionJob.create({ data: { rangeInstanceId: instance.id, jobType: 'create', triggeredBy: 'admin', status: 'failed', retryCount: 0, errorSummary: 'OpenTofu plan failed' } });
+    await prisma.rangeInstance.update({ where: { id: instance.id }, data: { lastJobId: failedJob.id } });
 
     const retryJob = await service.triggerRetry(instance.id, 'admin');
-
-    expect(retryJob).toEqual(
-      expect.objectContaining({
-        rangeInstanceId: instance.id,
-        jobType: 'retry',
-        status: 'pending',
-        retryCount: 1,
-      }),
-    );
-
-    await expect(repository.getRangeInstanceById(instance.id)).resolves.toEqual(
-      expect.objectContaining({
-        id: instance.id,
-        status: 'pending_create',
-        errorSummary: null,
-        lastJobId: retryJob.id,
-      }),
-    );
+    expect(retryJob).toMatchObject({ rangeInstanceId: instance.id, jobType: 'retry', status: 'pending', retryCount: 1 });
+    expect(await prisma.rangeInstance.findUnique({ where: { id: instance.id } })).toMatchObject({ id: instance.id, status: 'pending_create', errorSummary: null, lastJobId: retryJob.id });
     expect(dispatched).toEqual([retryJob.id]);
 
-    await repository.updateRangeInstance(instance.id, {
-      status: 'create_failed',
-      errorSummary: 'OpenTofu apply partially created cloud resources',
-    });
-
+    await prisma.rangeInstance.update({ where: { id: instance.id }, data: { status: 'create_failed', errorSummary: 'partial' } });
     await expect(service.triggerDestroy(instance.id, 'admin')).rejects.toThrow('active operation');
-    await repository.updateProvisionJob(retryJob.id, { status: 'failed', finishedAt: new Date() });
+    await prisma.provisionJob.update({ where: { id: retryJob.id }, data: { status: 'failed', finishedAt: new Date() } });
     const destroyJob = await service.triggerDestroy(instance.id, 'admin');
-
-    expect(destroyJob).toEqual(
-      expect.objectContaining({
-        rangeInstanceId: instance.id,
-        jobType: 'destroy',
-        status: 'pending',
-      }),
-    );
-    await expect(repository.getRangeInstanceById(instance.id)).resolves.toEqual(
-      expect.objectContaining({
-        id: instance.id,
-        status: 'pending_destroy',
-        lastJobId: destroyJob.id,
-      }),
-    );
+    expect(destroyJob).toMatchObject({ rangeInstanceId: instance.id, jobType: 'destroy', status: 'pending' });
+    expect(await prisma.rangeInstance.findUnique({ where: { id: instance.id } })).toMatchObject({ id: instance.id, status: 'pending_destroy', lastJobId: destroyJob.id });
     expect(dispatched).toEqual([retryJob.id, destroyJob.id]);
   });
 });
@@ -792,17 +534,17 @@ describe('range batch membership from durable launch receipts', () => {
 
 describe('batch list integration and receipt visibility', () => {
   it('projects batch membership but never exposes keys or saved credentials, and preserves owner/view isolation', async () => {
-    const repository = createMemoryAdminRepository();
+    const { prisma } = createPrismaStub();
     await runInCloudWorkspace(scope, async () => {
-      const first = await repository.createRangeInstance({ name: '批量靶场-1', ownerUserId: 'owner-a', instanceMode: 'range', status: 'running', expiresAt: '2099-01-01T00:00:00Z' });
-      const second = await repository.createRangeInstance({ name: '批量靶场-2', ownerUserId: 'owner-a', instanceMode: 'range', status: 'destroyed' });
-      const foreign = await repository.createRangeInstance({ name: '他人的靶场', ownerUserId: 'owner-b', instanceMode: 'range', status: 'running' });
+      const first = await prisma.rangeInstance.create({ data: { name: '批量靶场-1', ownerUserId: 'owner-a', instanceMode: 'range', status: 'running', expiresAt: new Date('2099-01-01T00:00:00Z') } });
+      const second = await prisma.rangeInstance.create({ data: { name: '批量靶场-2', ownerUserId: 'owner-a', instanceMode: 'range', status: 'destroyed' } });
+      const foreign = await prisma.rangeInstance.create({ data: { name: '他人的靶场', ownerUserId: 'owner-b', instanceMode: 'range', status: 'running' } });
       for (const [index, record] of [first, second].entries()) {
-        const operation = await repository.createIdempotentOperation({ actorUserId: 'owner-a', toolName: 'web_range_instance_launch',
-          idempotencyKey: `${batch}-${index + 1}`, argumentsHash: 'fixture', operationId: `launch-${index}` });
-        await repository.updateIdempotentOperation(operation.id, { status: 'succeeded', result: { id: record.id, runtimeCredentials: { host: { password: 'fixture-secret-not-public' } } } });
+        await prisma.idempotentOperation.create({ data: { actorUserId: 'owner-a', toolName: 'web_range_instance_launch',
+          idempotencyKey: `${batch}-${index + 1}`, argumentsHash: 'fixture', operationId: `launch-${index}`, status: 'succeeded',
+          result: { id: record.id, runtimeCredentials: { host: { password: 'fixture-secret-not-public' } } } } });
       }
-      const service = new RangeInstancesService(repository, {} as never, {} as never, {} as never, {} as never);
+      const service = new RangeInstancesService(prisma, {} as never, {} as never, {} as never, {} as never);
       const active = await service.list({ id: 'owner-a', role: 'user' });
       expect(active.map(record => record.id)).toEqual([first.id]);
       expect(active[0].launchBatch).toMatchObject({ name: '批量靶场', quantity: 2, index: 1 });
@@ -813,15 +555,14 @@ describe('batch list integration and receipt visibility', () => {
       expect(history[0].launchBatch!.id).toEqual(active[0].launchBatch!.id);
       expect((await service.list({ id: 'owner-b', role: 'user' })).map(record => record.id)).toEqual([foreign.id]);
     });
-    expect(await runInCloudWorkspace({ ...scope, cloudWorkspaceId: 'workspace-b' }, () => repository.listRangeLaunchReceipts(['any-id']))).toEqual([]);
+    expect(await runInCloudWorkspace({ ...scope, cloudWorkspaceId: 'workspace-b' }, () => listRangeLaunchReceiptsQuery(prisma, ['any-id']))).toEqual([]);
   });
   it('ignores failed intakes and receipts from other operations', async () => runInCloudWorkspace(scope, async () => {
-    const repository = createMemoryAdminRepository();
+    const { prisma } = createPrismaStub();
     for (const toolName of ['web_range_instance_launch', 'web_single_instance_batch_launch']) {
-      const op = await repository.createIdempotentOperation({ actorUserId: 'owner-a', toolName, idempotencyKey: `${batch}-1`, argumentsHash: 'fixture', operationId: toolName });
-      await repository.updateIdempotentOperation(op.id, { status: toolName === 'web_range_instance_launch' ? 'failed' : 'succeeded', result: { id: 'range-1' } });
+      await prisma.idempotentOperation.create({ data: { actorUserId: 'owner-a', toolName, idempotencyKey: `${batch}-1`, argumentsHash: 'fixture', operationId: toolName, status: toolName === 'web_range_instance_launch' ? 'failed' : 'succeeded', result: { id: 'range-1' } } });
     }
-    expect(await repository.listRangeLaunchReceipts(['range-1'])).toEqual([]);
+    expect(await listRangeLaunchReceiptsQuery(prisma, ['range-1'])).toEqual([]);
   }));
 });
 });
@@ -834,18 +575,18 @@ const context = { user: { id: 'owner-a', username: 'owner-a', role: 'user' as co
 const metadata = { requestId: 'request', idempotencyKey: 'original-recovery-key', confirmationId: null };
 
 async function fixture() {
-  const repository = createMemoryAdminRepository();
-  const instance = await repository.createRangeInstance({ name: 'failed range', instanceMode: 'range', status: 'create_failed', ownerUserId: context.user.id });
-  const service = new OperationControlService(repository);
+  const { prisma, adminTx } = createPrismaStub();
+  const instance = await prisma.rangeInstance.create({ data: { name: 'failed range', instanceMode: 'range', status: 'create_failed', ownerUserId: context.user.id } });
+  const service = new OperationControlService(prisma, adminTx);
   const operation = service.prepareRangeRecoveryIntake(context, metadata, instance.id, 'retry');
   const queue = async (intakeOperation: CreateIdempotentOperationInput) => {
-    const job = await repository.queueRangeInstanceJob({ rangeInstanceId: instance.id, jobType: 'retry', triggeredBy: context.user.id,
+    const job = await adminTx.queueRangeInstanceJob({ rangeInstanceId: instance.id, jobType: 'retry', triggeredBy: context.user.id,
       expectedStatus: 'create_failed', expectedOwnerUserId: context.user.id, nextStatus: 'pending_create', intakeOperation });
     if (!job) throw new ConflictException('Range state changed');
     return job;
   };
   const intake = (execute = queue) => service.executeRangeRecoveryIntake({ context, metadata, rangeInstanceId: instance.id, trigger: 'retry', execute });
-  return { repository, instance, service, operation, queue, intake };
+  return { prisma, adminTx, instance, service, operation, queue, intake };
 }
 
 describe('durable range recovery intake', () => {
@@ -863,33 +604,33 @@ describe('durable range recovery intake', () => {
   it('never creates a second job for the same key even when the first job has already failed', async () => runInCloudWorkspace(scope, async () => {
     const f = await fixture();
     const id = await f.intake();
-    await f.repository.updateProvisionJob(id, { status: 'failed' });
-    await f.repository.updateRangeInstance(f.instance.id, { status: 'create_failed' });
+    await f.prisma.provisionJob.update({ where: { id }, data: { status: 'failed' } });
+    await f.prisma.rangeInstance.update({ where: { id: f.instance.id }, data: { status: 'create_failed' } });
     const validation = jest.fn().mockRejectedValue(new BadRequestException('expired since the first request'));
     await expect(f.intake(validation)).resolves.toBe(id);
     expect(validation).not.toHaveBeenCalled();
-    expect(await f.repository.listProvisionJobs()).toHaveLength(1);
+    expect(await f.prisma.provisionJob.findMany()).toHaveLength(1);
   }));
 
   it('keeps the receipt accepted after the actual worker failure finalizer and returns it from recovery GET', async () => runInCloudWorkspace(scope, async () => {
     const f = await fixture();
     const id = await f.intake();
-    const claim = await f.repository.claimRangeProvisionJob(id, new Date());
-    const instance = (await f.repository.getRangeInstanceById(f.instance.id))!;
-    const worker = new ProvisioningWorkerService(f.repository, {} as never, {} as never) as unknown as {
+    const claim = await f.adminTx.claimRangeProvisionJob(id, new Date());
+    const instance = (await f.prisma.rangeInstance.findUnique({ where: { id: f.instance.id } }))!;
+    const worker = new ProvisioningWorkerService(f.prisma, {} as never, {} as never) as unknown as {
       failJob: (job: NonNullable<typeof claim>, range: typeof instance, message: string) => Promise<void> };
     await worker.failJob(claim!, instance, 'fixture capacity failure');
-    expect((await f.repository.getProvisionJobById(id))!.status).toBe('failed');
+    expect((await f.prisma.provisionJob.findUnique({ where: { id } }))!.status).toBe('failed');
     expect(await f.service.readRangeRecoveryIntake(f.operation)).toMatchObject({ status: 'succeeded', result: { id } });
     await expect(f.intake()).resolves.toBe(id);
     const controller = new RangesController({
-      getById: async () => f.repository.getRangeInstanceById(f.instance.id),
-      getRecordedRecoveryJob: async () => f.repository.getProvisionJobById(id),
+      getById: async () => f.prisma.rangeInstance.findUnique({ where: { id: f.instance.id } }),
+      getRecordedRecoveryJob: async () => f.prisma.provisionJob.findUnique({ where: { id } }),
     } as never, {} as never, f.service);
     await expect(controller.recoveryStatus({ adminUser: context.user, authContext: context,
       headers: { 'x-idempotency-key': metadata.idempotencyKey } } as never, f.instance.id, 'retry'))
       .resolves.toEqual({ state: 'accepted', jobId: id });
-    expect(await f.repository.listProvisionJobs()).toHaveLength(1);
+    expect(await f.prisma.provisionJob.findMany()).toHaveLength(1);
   }));
 
   it('fences a delayed original handler after a same-key validation rejection', async () => runInCloudWorkspace(scope, async () => {
@@ -901,7 +642,7 @@ describe('durable range recovery intake', () => {
     expect(await f.service.readRangeRecoveryIntake(f.operation)).toMatchObject({ status: 'failed', errorCode: 'HTTP_400' });
     release();
     expect(await original).toBeInstanceOf(ConflictException);
-    expect(await f.repository.listProvisionJobs()).toHaveLength(0);
+    expect(await f.prisma.provisionJob.findMany()).toHaveLength(0);
   }));
 
   it('keeps the accepted receipt after a response is lost and safely replays it', async () => runInCloudWorkspace(scope, async () => {
@@ -911,7 +652,7 @@ describe('durable range recovery intake', () => {
     const recorded = await f.service.readRangeRecoveryIntake(f.operation);
     expect(recorded).toMatchObject({ status: 'succeeded' });
     expect(await f.intake()).toBe(recorded!.result!.id);
-    expect(await f.repository.listProvisionJobs()).toHaveLength(1);
+    expect(await f.prisma.provisionJob.findMany()).toHaveLength(1);
   }));
 
   it('does not expose another actor or workspace receipt or bind the key to another range', async () => runInCloudWorkspace(scope, async () => {
@@ -1089,18 +830,18 @@ describe.each(['ranges', 'instances'])('Web %s launch durable intake', kind => {
   const workspace = { cloudWorkspaceId: 'workspace-a', provider: 'alibaba_cloud' as const, accountUid: 'account-a' };
   let app: any;
   let launch: jest.Mock;
-  let repository: ReturnType<typeof createMemoryAdminRepository>;
+  let stub: ReturnType<typeof createPrismaStub>;
   const payload = { name: 'same launch', templateId: 'template-a', quantity: 2 };
   const toolName = kind === 'ranges' ? 'web_range_instance_launch' : 'web_single_instance_batch_launch';
   beforeEach(async () => {
-    repository = createMemoryAdminRepository();
+    stub = createPrismaStub();
     launch = jest.fn().mockResolvedValue(kind === 'ranges'
       ? { id: 'range-a', lastJobId: 'job-a', status: 'pending_create', runtimeCredentials: { host: { password: 'generated-secret' } } }
       : { batch: { id: 'batch-a' }, instances: [{ id: 'member-a', runtimeCredentials: { host: { password: 'generated-secret' } } }] });
     const module = await Test.createTestingModule({ controllers: [RangesController, SingleInstancesController], providers: [
       { provide: RangeInstancesService, useValue: { launch } }, { provide: SingleInstancesService, useValue: { launch } },
       { provide: RangeInstanceNodeActionsService, useValue: {} }, { provide: SingleInstanceNetworkService, useValue: {} },
-      { provide: OperationControlService, useValue: new OperationControlService(repository) },
+      { provide: OperationControlService, useValue: new OperationControlService(stub.prisma, stub.adminTx) },
     ] }).overrideGuard(AdminAuthGuard).useValue({ canActivate(context: any) {
       const req = context.switchToHttp().getRequest();
       req.adminUser = { id: req.headers['x-test-user'] ?? 'alice', role: 'user' };
@@ -1116,11 +857,10 @@ describe.each(['ranges', 'instances'])('Web %s launch durable intake', kind => {
 
   it('replays the same accepted result after the original HTTP response is lost without retaining credentials', async () => {
     const accepted = await post(app).send(payload).expect(201);
-    // The client discards the first response and submits the exact same logical request again.
     const retried = await post(app).send(payload).expect(201);
     expect(retried.body).toEqual(accepted.body);
     expect(launch).toHaveBeenCalledTimes(1);
-    const saved = await runInCloudWorkspace(workspace, () => repository.getIdempotentOperation('alice', toolName, 'stable-request'));
+    const saved = await runInCloudWorkspace(workspace, () => stub.prisma.idempotentOperation.findFirst({ where: { actorUserId: 'alice', toolName, idempotencyKey: 'stable-request' } }));
     expect(saved?.result).toEqual(accepted.body);
     expect(JSON.stringify(saved)).not.toContain('generated-secret');
   });
@@ -1155,8 +895,8 @@ describe.each(['ranges', 'instances'])('Web %s launch durable intake', kind => {
   });
 
   it('replays the accepted receipt when the response fails after resource intake completed', async () => {
-    const append = repository.appendOperationAuditEvent;
-    jest.spyOn(repository, 'appendOperationAuditEvent').mockImplementationOnce(append)
+    const append = stub.prisma.operationAuditEvent.create;
+    jest.spyOn(stub.prisma.operationAuditEvent, 'create').mockImplementationOnce(append as any)
       .mockRejectedValueOnce(new Error('audit persistence unavailable after intake'));
     await post(app).send(payload).expect(500);
     const response = await post(app).send(payload).expect(201);

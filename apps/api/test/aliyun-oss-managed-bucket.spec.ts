@@ -7,7 +7,7 @@ import { BillingOssBindingService } from '../src/admin/billing-oss-binding.servi
 import { aliyunOssBindingCoversBillingDay, readAliyunOssDedicatedBilling } from '../src/admin/billing-oss-binding-proof';
 import { CreateBillingOssBucketDto } from '../src/admin/dto/billing-oss-binding.dto';
 import type { SystemCloudAccountContext } from '../src/admin/system-config.service';
-import { createMemoryAdminRepository } from './support/create-memory-admin-repository';
+import { createPrismaStub } from './support/prisma-stub';
 
 const scope = { cloudWorkspaceId: 'create-oss-space', provider: 'alibaba_cloud' as const, accountUid: '1672470067548805',
   cloudAccountContextId: 'create-oss-context', actorUserId: 'manager', isPlatformManager: true };
@@ -41,9 +41,9 @@ function fixture() {
       || where.id !== context.cloudAccountContextId || where.imageImportBucket !== context.imageImportBucket) return { count: 0 };
     context.imageImportBucket = data.imageImportBucket; return { count: 1 };
   }) } };
-  const repository = createMemoryAdminRepository();
+  const stub = createPrismaStub();
   const config = { getSelectedAccountContext: jest.fn(async () => ({ ...context })) };
-  const bindings = new BillingOssBindingService(repository, config as never);
+  const bindings = new BillingOssBindingService(stub.prisma, config as never);
   const service = new AliyunOssManagedBucketService(prisma as never, bindings);
   let remoteName = '', birth = '2026-10-12T03:04:00.000Z', owner = scope.accountUid, privateAcl = true;
   let unknown = false, unknownAbsent = false, rejected = false, corsFail = false, stsOwner = scope.accountUid, preExisting = false, nonEmpty = false;
@@ -73,9 +73,9 @@ function fixture() {
     if (!url.search && options?.method === 'GET') return response(`<ListBucketResult><Name>${name}</Name><IsTruncated>false</IsTruncated>${nonEmpty ? '<Contents><Key>other-business</Key></Contents>' : ''}</ListBucketResult>`);
     throw new Error('Unexpected OSS request');
   });
-  return { service, bindings, repository, prisma, context, fetchMock, row: () => copy(row), creates: () => creates,
+  return { service, bindings, prisma, context, fetchMock, row: () => copy(row), creates: () => creates,
     create: () => runInCloudWorkspace(scope, () => service.create(payload)),
-    ledger: () => runInCloudWorkspace(scope, async () => (await repository.listBillingLedgerResources())[0]),
+    ledger: () => runInCloudWorkspace(scope, async () => (await stub.prisma.billingLedgerResource.findMany())[0] as any),
     settings: (values: { unknown?: boolean; unknownAbsent?: boolean; rejected?: boolean; corsFail?: boolean; stsOwner?: string; owner?: string; privateAcl?: boolean; preExisting?: boolean; birth?: string; nonEmpty?: boolean; tags?: Record<string, string> }) => {
       if (values.unknown !== undefined) unknown = values.unknown; if (values.unknownAbsent !== undefined) unknownAbsent = values.unknownAbsent;
       if (values.rejected !== undefined) rejected = values.rejected; if (values.corsFail !== undefined) corsFail = values.corsFail;

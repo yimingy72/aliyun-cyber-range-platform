@@ -1,30 +1,29 @@
-import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-
 import { compileTemplateTopology } from '@aliyun-cyber-range/scenario-runtime/compiled';
-import { PrismaAdminRepository } from '../src/database/prisma-admin.repository';
-import { PrismaService } from '../src/database/prisma.service';
-import { RangeInstancesService } from '../src/admin/range-instances.service';
-import { RangeTemplatesService } from '../src/admin/range-templates.service';
-import { RangeInstanceNodeActionsService } from '../src/admin/range-instance-node-actions.service';
+import type { ProvisionJobTopologySnapshot } from '../src/admin/admin-record.types';
 import { PackedImagesService } from '../src/admin/packed-images.service';
 import { ProvisionJobsService } from '../src/admin/provision-jobs.service';
-import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
-import { OpenTofuRangeProvisioner } from '../src/provisioning/open-tofu-range-provisioner';
+import { RangeInstanceNodeActionsService } from '../src/admin/range-instance-node-actions.service';
+import { RangeInstancesService } from '../src/admin/range-instances.service';
+import { RangeTemplatesService } from '../src/admin/range-templates.service';
+import { runInCloudWorkspace } from '../src/auth/cloud-workspace-scope';
+import { collectPlatformImageAssetQuery, getRangeTemplateByIdQuery } from '../src/database/admin-queries';
+import { AdminTransactionsService, rangeInstanceUpdateData } from '../src/database/admin-transactions.service';
+import { PrismaService } from '../src/database/prisma.service';
 import { CidrPoolService } from '../src/provisioning/cidr-pool.service';
-import { rangeTemplatePayload } from './support/range-api-fixture';
-import type { ProvisionJobTopologySnapshot } from '../src/admin/admin.repository';
-
+import { OpenTofuRangeProvisioner } from '../src/provisioning/open-tofu-range-provisioner';
+import { ProvisioningWorkerService } from '../src/provisioning/provisioning-worker.service';
 import { desiredResources } from '../src/provisioning/range-update-plan-safety';
+import { rangeTemplatePayload } from './support/range-api-fixture';
 
 const describeWithDatabase = process.env.DATABASE_URL ? describe : describe.skip;
 
 describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
   let prisma: PrismaService;
-  let repository: PrismaAdminRepository;
+  let adminTx: AdminTransactionsService;
   let root: string;
   let config: any;
   let alice: any;
@@ -36,9 +35,6 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
   let workers: ProvisioningWorkerService[];
   let apply: jest.Mock;
   let cloudCalls: Array<{ action: string; instanceId: string | null }>;
-  // Real Alibaba resource ids are a lowercase prefix plus alphanumerics. The
-  // platform now verifies exact physical identities and reconciles the OpenTofu
-  // plan and state with its persisted inventory, so the fixture models them.
   const rangePrefixes: Record<string, string> = {
     alicloud_instance: 'i', alicloud_vpc: 'vpc', alicloud_vswitch: 'vsw', alicloud_security_group: 'sg',
     alicloud_network_interface: 'eni', alicloud_network_interface_attachment: 'eniattach', alicloud_security_group_rule: 'sgr',
@@ -88,19 +84,19 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     description: 'Range owner isolation fixture', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h',
   };
 
-  beforeAll(async () => { prisma = new PrismaService(); await prisma.$connect(); repository = new PrismaAdminRepository(prisma); });
+  beforeAll(async () => { prisma = new PrismaService(); await prisma.$connect(); adminTx = new AdminTransactionsService(prisma); });
   afterAll(async () => { await prisma.$disconnect(); });
 
   beforeEach(async () => {
     const suffix = randomUUID();
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'range-owner-isolation-'));
-    alice = await repository.createPlatformUser({ id: `alice-${suffix}`, username: `alice-${suffix}`, passwordHash: 'unused-test-hash', role: 'user' });
-    bob = await repository.createPlatformUser({ id: `bob-${suffix}`, username: `bob-${suffix}`, passwordHash: 'unused-test-hash', role: 'user' });
-    await repository.upsertImageSnapshots({ provider: 'alibaba_cloud', accountUid: 'test-account', regionId: 'cn-hangzhou', scope: 'public',
+    alice = await prisma.platformUser.create({ data: { id: `alice-${suffix}`, username: `alice-${suffix}`, loginUsername: `alice-${suffix}`, passwordHash: 'unused-test-hash', role: 'user' } });
+    bob = await prisma.platformUser.create({ data: { id: `bob-${suffix}`, username: `bob-${suffix}`, loginUsername: `bob-${suffix}`, passwordHash: 'unused-test-hash', role: 'user' } });
+    await adminTx.upsertImageSnapshots({ provider: 'alibaba_cloud', accountUid: 'test-account', regionId: 'cn-hangzhou', scope: 'public',
       snapshots: [{ imageId: `m-fixture${suffix.replaceAll('-', '')}`, sourceImageName: 'Fixture Linux', osType: 'linux', status: 'Available', isAvailable: true, lastSyncedAt: new Date() }],
     });
-    const [snapshot] = await repository.listImageSnapshots({ imageId: `m-fixture${suffix.replaceAll('-', '')}` });
-    asset = await repository.collectPlatformImageAsset({ snapshotId: snapshot!.id, displayName: 'Fixture Linux', ownerUserId: alice.id, visibility: 'platform' });
+    const [snapshot] = await prisma.cloudImageSnapshot.findMany({ where: { imageId: `m-fixture${suffix.replaceAll('-', '')}` } });
+    asset = await collectPlatformImageAssetQuery(prisma, { snapshotId: snapshot!.id, displayName: 'Fixture Linux', ownerUserId: alice.id, visibility: 'platform' });
     config = { getSnapshot: async () => ({ accessKeyId: 'test-ak', accessKeySecret: 'test-sk', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h' }),
       getExecutionAccountContext: async () => ({ provider: 'alibaba_cloud', accessKeyId: 'test-ak', accessKeySecret: 'test-sk', defaultRegion: 'cn-hangzhou', defaultZoneId: 'cn-hangzhou-h', accountUid: 'test-account', accountUidResolved: true, cloudAccountContextId: 'fixture-context' }),
     };
@@ -115,8 +111,6 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
         return new Response(JSON.stringify({ RequestId: 'capacity-receipt', TotalCount: 1, Images: { Image: [{ ImageId: query.get('ImageId'), Status: 'Available', Size: 40 }] } }), { status: 200 });
       }
       if (query.get('Action') === 'DescribeVpcAttribute') {
-        // This fixture models cloud absence after its mocked destroy. A get API
-        // reports a missing exact ID via a receipt, not an empty list payload.
         return new Response(JSON.stringify({ RequestId: 'fixture-vpc-absence', Code: 'InvalidVpcId.NotFound' }), { status: 404 });
       }
       if (query.get('Action') === 'DescribeInstances') {
@@ -195,9 +189,9 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
       env: { OPENTOFU_INSTANCE_TYPE: 'ecs.mock.large' },
       availableImageIdResolver: async () => asset.imageId,
     });
-    workers = [new ProvisioningWorkerService(repository, provisioner, config), new ProvisioningWorkerService(repository, provisioner, config)];
-    templates = new RangeTemplatesService(repository, config);
-    service = new RangeInstancesService(repository, templates, config, new CidrPoolService(), workers[0]);
+    workers = [new ProvisioningWorkerService(prisma, provisioner, config), new ProvisioningWorkerService(prisma, provisioner, config)];
+    templates = new RangeTemplatesService(prisma, config, adminTx);
+    service = new RangeInstancesService(prisma, templates, config, new CidrPoolService(), workers[0]);
   });
 
   afterEach(async () => { jest.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
@@ -235,7 +229,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
 
   async function sharedTemplate() {
     const compiled = compile(graph());
-    const template = await repository.createRangeTemplate({ ...compiled, ...metadata, slug: `range-${randomUUID()}`, ownerUserId: alice.id });
+    const template = await adminTx.createRangeTemplate({ ...compiled, ...metadata, slug: `range-${randomUUID()}`, ownerUserId: alice.id });
     await templates.publishToPlatform(template.id, template.revision, alice);
     return template;
   }
@@ -248,7 +242,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
       service.launch({ templateId: template.id, name: 'Bob range', expiresAt }, bob),
     ]);
     await Promise.all([workers[0].process(a.lastJobId!), workers[1].process(b.lastJobId!)]);
-    return { template, a: (await repository.getRangeInstanceById(a.id))!, b: (await repository.getRangeInstanceById(b.id))! };
+    return { template, a: (await prisma.rangeInstance.findUnique({ where: { id: a.id } })) as any, b: (await prisma.rangeInstance.findUnique({ where: { id: b.id } })) as any };
   }
 
   it('keeps concurrent Alice/Bob 2-ECS workspaces, outputs, control and ledger ownership separate', async () => {
@@ -280,26 +274,26 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     await expect(service.getAccessById(a.id, bob)).rejects.toMatchObject({ status: 403 });
     await expect(service.triggerDestroy(a.id, bob)).rejects.toMatchObject({ status: 403 });
     await expect(service.discardDraft(a.id, bob)).rejects.toMatchObject({ status: 403 });
-    const nodeActions = new RangeInstanceNodeActionsService(repository, config, {} as PackedImagesService);
+    const nodeActions = new RangeInstanceNodeActionsService(prisma, config, {} as PackedImagesService);
     const callsBefore = cloudCalls.length;
     await expect(nodeActions.run(a.id, 'dmz-entry', 'stop', {}, bob)).rejects.toMatchObject({ status: 403 });
     expect(cloudCalls).toHaveLength(callsBefore);
     await nodeActions.run(a.id, 'dmz-entry', 'stop', {}, alice);
     expect(cloudCalls.at(-1)).toEqual({ action: 'StopInstance', instanceId: a.resourceSummary!.hostIds!['dmz-entry'] });
-    const jobs = new ProvisionJobsService(repository);
+    const jobs = new ProvisionJobsService(prisma);
     await expect(jobs.getById(a.lastJobId!, bob)).rejects.toMatchObject({ status: 403 });
     expect(JSON.stringify(await jobs.getById(a.lastJobId!, alice))).not.toContain('"runtimeCredentials"');
-    const allLedgers = await repository.listBillingLedgerResources();
+    const allLedgers = await prisma.billingLedgerResource.findMany();
     expect(allLedgers.filter(row => row.rangeInstanceId === a.id && row.cloudResourceType === 'disk')).toHaveLength(4);
     expect(allLedgers.filter(row => row.rangeInstanceId === b.id && row.cloudResourceType === 'disk')).toHaveLength(4);
     expect(allLedgers.filter(row => row.rangeInstanceId === a.id).every(row => row.ownerUserId === alice.id)).toBe(true);
     expect(allLedgers.filter(row => row.rangeInstanceId === b.id).every(row => row.ownerUserId === bob.id)).toBe(true);
     const bobState = await fs.readFile(path.join(root, b.id, 'terraform.tfstate'), 'utf8');
     const destroy = await service.triggerDestroy(a.id, alice); await workers[0].process(destroy.id);
-    expect((await repository.getRangeInstanceById(a.id))!.status).toBe('destroyed');
-    expect((await repository.getRangeInstanceById(b.id))!.status).toBe('running');
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.status).toBe('destroyed');
+    expect((await prisma.rangeInstance.findUnique({ where: { id: b.id } }))!.status).toBe('running');
     expect(await fs.readFile(path.join(root, b.id, 'terraform.tfstate'), 'utf8')).toBe(bobState);
-    const ledgersAfter = await repository.listBillingLedgerResources();
+    const ledgersAfter = await prisma.billingLedgerResource.findMany();
     expect(ledgersAfter.filter(row => row.rangeInstanceId === a.id).every(row => row.releasedAt !== null)).toBe(true);
     expect(ledgersAfter.filter(row => row.rangeInstanceId === b.id).every(row => row.releasedAt === null)).toBe(true);
   });
@@ -309,47 +303,45 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const statePath = path.join(root, a.id, 'terraform.tfstate');
     const stateBefore = await fs.readFile(statePath, 'utf8');
     const frozenHostId = a.resourceSummary!.hostIds!['office-backend'];
-    // A legacy row without frozen definitions can only resolve the current
-    // template; that is not proof the deployed range may be replayed.
-    await repository.updateRangeInstance(a.id, { status: 'create_failed', runtimeTopologyGraph: null,
-      runtimeCompiledProvisionSpec: null, sourceTemplateVersionId: null });
-    const retry = await repository.createProvisionJob({ rangeInstanceId: a.id, jobType: 'retry', triggeredBy: alice.id, retryCount: 1 });
-    await repository.updateRangeInstance(a.id, { lastJobId: retry.id });
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: rangeInstanceUpdateData({ status: 'create_failed', runtimeTopologyGraph: null,
+      runtimeCompiledProvisionSpec: null, sourceTemplateVersionId: null }) });
+    const retry = await prisma.provisionJob.create({ data: { rangeInstanceId: a.id, jobType: 'retry', triggeredBy: alice.id, retryCount: 1 } });
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { lastJobId: retry.id } });
     await workers[0].process(retry.id);
 
-    const after = (await repository.getRangeInstanceById(a.id))!;
-    expect((await repository.getProvisionJobById(retry.id))!.status).toBe('failed');
+    const after: any = (await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!;
+    expect((await prisma.provisionJob.findUnique({ where: { id: retry.id } }))!.status).toBe('failed');
     expect(after.status).toBe('destroy_failed');
     expect(after.errorSummary).toContain('confirmed preview');
     expect(after.errorSummary).toContain('preserved; recovery is required');
     expect(await fs.readFile(statePath, 'utf8')).toBe(stateBefore);
     expect(cloudCalls.some(call => call.action === 'DeleteInstances')).toBe(false);
     expect(after.resourceSummary!.hostIds!['office-backend']).toBe(frozenHostId);
-    expect((await repository.listBillingLedgerResources()).filter(row => row.rangeInstanceId === a.id).every(row => row.releasedAt === null)).toBe(true);
+    expect((await prisma.billingLedgerResource.findMany()).filter(row => row.rangeInstanceId === a.id).every(row => row.releasedAt === null)).toBe(true);
   });
 
   it('preserves an applied range when the apply-intent write fails before any apply', async () => {
     const { a } = await launchBoth();
     const statePath = path.join(root, a.id, 'terraform.tfstate');
     const stateBefore = await fs.readFile(statePath, 'utf8');
-    await repository.updateRangeInstance(a.id, { status: 'create_failed' });
-    const retry = await repository.createProvisionJob({ rangeInstanceId: a.id, jobType: 'retry', triggeredBy: alice.id, retryCount: 1 });
-    await repository.updateRangeInstance(a.id, { lastJobId: retry.id });
-    const original = repository.updateRangeInstanceForProvisionJob.bind(repository);
-    const spy = jest.spyOn(repository, 'updateRangeInstanceForProvisionJob').mockImplementation(async (jobId, startedAt, data) => {
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { status: 'create_failed' } });
+    const retry = await prisma.provisionJob.create({ data: { rangeInstanceId: a.id, jobType: 'retry', triggeredBy: alice.id, retryCount: 1 } });
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { lastJobId: retry.id } });
+    const original = AdminTransactionsService.prototype.updateRangeInstanceForProvisionJob;
+    const spy = jest.spyOn(AdminTransactionsService.prototype, 'updateRangeInstanceForProvisionJob').mockImplementation(async function (this: AdminTransactionsService, jobId, startedAt, data) {
       if ((data as { resourceSummary?: { creationAttempted?: boolean } }).resourceSummary?.creationAttempted) {
         throw new Error('simulated apply-intent write failure');
       }
-      return original(jobId, startedAt, data);
+      return original.call(this, jobId, startedAt, data);
     });
     try { await workers[0].process(retry.id); } finally { spy.mockRestore(); }
 
-    const after = (await repository.getRangeInstanceById(a.id))!;
+    const after: any = (await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!;
     expect(after.status).toBe('destroy_failed');
     expect(after.errorSummary).toContain('preserved; recovery is required');
     expect(await fs.readFile(statePath, 'utf8')).toBe(stateBefore);
     expect(cloudCalls.some(call => call.action === 'DeleteInstances')).toBe(false);
-    expect((await repository.listBillingLedgerResources()).filter(row => row.rangeInstanceId === a.id).every(row => row.releasedAt === null)).toBe(true);
+    expect((await prisma.billingLedgerResource.findMany()).filter(row => row.rangeInstanceId === a.id).every(row => row.releasedAt === null)).toBe(true);
   });
 
   it('allows only one concurrent same-instance apply/destroy and defers expiration while update is active', async () => {
@@ -359,18 +351,18 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
       service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice), service.triggerDestroy(a.id, alice),
     ]);
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    expect((await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
-    const active = (await repository.listProvisionJobs()).find(job => job.rangeInstanceId === a.id && job.status === 'pending')!;
+    expect((await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
+    const active = (await prisma.provisionJob.findMany()).find(job => job.rangeInstanceId === a.id && job.status === 'pending')!;
     await workers[0].process(active.id);
     if (active.jobType === 'destroy') return;
-    const next = await service.saveDraft(a.id, draftInput(compile(graph()), (await repository.getRangeInstanceById(a.id))!.draftRevision!), alice);
+    const next = await service.saveDraft(a.id, draftInput(compile(graph()), (await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.draftRevision!), alice);
     const update = await service.applyDraft(a.id, { expectedDraftRevision: next.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: next.draftRevision! }, alice)).previewToken }, alice);
-    await repository.updateRangeInstance(a.id, { expiresAt: new Date(Date.now() - 1000) });
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await workers[0].processExpiredInstances(new Date());
-    expect((await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
+    expect((await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
     await workers[0].process(update.id);
     await workers[0].processExpiredInstances(new Date());
-    expect((await repository.getRangeInstanceById(a.id))!.status).toBe('pending_destroy');
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.status).toBe('pending_destroy');
   });
 
   it('freezes the graph, image and private IP accepted at launch before a later template edit', async () => {
@@ -378,42 +370,41 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const launched = await service.launch({ templateId: template.id, name: 'Frozen Alice', expiresAt: new Date(Date.now() + 3600000).toISOString() }, alice);
     const edited = graph(); const entry = edited.nodes.find((node: any) => node.id === 'dmz-entry');
     entry.privateIp = '10.0.10.40'; entry.nics[0].privateIp = entry.privateIp;
-    await templates.validateAndSave(template.id, { ...compile(edited), expectedRevision: (await repository.getRangeTemplateById(template.id))!.revision }, alice);
+    await templates.validateAndSave(template.id, { ...compile(edited), expectedRevision: (await getRangeTemplateByIdQuery(prisma, template.id))!.revision }, alice);
     await workers[0].process(launched.lastJobId!);
     const vars = JSON.parse(await fs.readFile(path.join(root, launched.id, 'range.auto.tfvars.json'), 'utf8'));
     expect(vars.hosts.find((host: any) => host.key === 'dmz-entry').private_ip).toBe('10.0.10.10');
-    expect((await repository.getRangeInstanceById(launched.id))!.runtimeTopologyGraph!.nodes).toEqual((launched.runtimeTopologyGraph as any).nodes);
+    expect(((await prisma.rangeInstance.findUnique({ where: { id: launched.id } })) as any)!.runtimeTopologyGraph!.nodes).toEqual((launched.runtimeTopologyGraph as any).nodes);
   });
 
   it('atomically arbitrates create/retry and destroy/retry requests against the same state', async () => {
     const { a } = await launchBoth();
-    // Simulate database completion failure after a fully persisted apply; recovery keeps the original identity and state.
-    await repository.updateRangeInstance(a.id, { status: 'create_failed', accessEntry: null });
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: rangeInstanceUpdateData({ status: 'create_failed', accessEntry: null }) });
     const creates = await Promise.allSettled([service.triggerCreate(a.id, alice), service.triggerRetry(a.id, alice)]);
     expect(creates.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    let pending = (await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status));
+    let pending = (await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status));
     expect(pending).toHaveLength(1); await workers[0].process(pending[0].id);
-    expect((await repository.getRangeInstanceById(a.id))!.status).toBe('running');
-    await repository.updateRangeInstance(a.id, { status: 'destroy_failed' });
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.status).toBe('running');
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { status: 'destroy_failed' } });
     const destroys = await Promise.allSettled([service.triggerDestroy(a.id, alice), service.triggerRetry(a.id, alice)]);
     expect(destroys.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-    pending = (await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status));
+    pending = (await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status));
     expect(pending).toHaveLength(1); await workers[0].process(pending[0].id);
-    expect((await repository.getRangeInstanceById(a.id))!.status).toBe('destroyed');
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.status).toBe('destroyed');
   });
 
   it('does not enqueue expiry or control a node while an update is pending', async () => {
     const { a } = await launchBoth();
     const saved = await service.saveDraft(a.id, draftInput(compile(graph())), alice);
     const update = await service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice);
-    await repository.updateRangeInstance(a.id, { expiresAt: new Date(Date.now() - 1000) });
-    const actions = new RangeInstanceNodeActionsService(repository, config, {} as PackedImagesService);
+    await prisma.rangeInstance.update({ where: { id: a.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    const actions = new RangeInstanceNodeActionsService(prisma, config, {} as PackedImagesService);
     await expect(actions.run(a.id, 'dmz-entry', 'stop', {}, alice)).rejects.toMatchObject({ status: 409 });
     await workers[0].processExpiredInstances(new Date());
-    expect((await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
+    expect((await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
     await workers[0].process(update.id); await workers[0].processExpiredInstances(new Date());
-    expect((await repository.getRangeInstanceById(a.id))!.status).toBe('pending_destroy');
-    expect((await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.status).toBe('pending_destroy');
+    expect((await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && ['pending', 'running'].includes(job.status))).toHaveLength(1);
   });
 
   it('rejects foreign private/disabled images for newly added hosts while preserving already deployed hosts', async () => {
@@ -428,7 +419,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const preview = await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice);
     await prisma.platformImageAsset.update({ where: { id: asset.id }, data: { enabled: false } });
     await expect(service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: preview.previewToken }, alice)).rejects.toMatchObject({ status: 400 });
-    expect((await repository.listProvisionJobs()).filter(job => job.rangeInstanceId === a.id && job.jobType === 'update')).toHaveLength(0);
+    expect((await prisma.provisionJob.findMany()).filter(job => job.rangeInstanceId === a.id && job.jobType === 'update')).toHaveLength(0);
   });
 
   it('generates credentials for newly added ECS while preserving existing passwords and keeping them out of public jobs', async () => {
@@ -439,8 +430,8 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     edited.nodes.push(added); edited.edges.push({ id: 'office-new', fromNodeId: 'switch-office', toNodeId: added.id, relationType: 'manual' });
     const saved = await service.saveDraft(a.id, draftInput(compile(edited)), alice);
     const job = await service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice); await workers[0].process(job.id);
-    expect((await repository.getProvisionJobById(job.id))!.status).toBe('succeeded');
-    const instance = (await repository.getRangeInstanceById(a.id))!;
+    expect((await prisma.provisionJob.findUnique({ where: { id: job.id } }))!.status).toBe('succeeded');
+    const instance: any = (await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!;
     expect(Object.keys(instance.runtimeCredentials!)).toEqual(expect.arrayContaining(['dmz-entry', 'office-backend', 'new-backend']));
     expect(instance.runtimeCredentials!['new-backend'].password === 'ChangedFixture123!').toBe(true);
     expect(instance.runtimeCredentials!['dmz-entry'].password === a.runtimeCredentials!['dmz-entry'].password).toBe(true);
@@ -448,7 +439,7 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const vars = JSON.parse(await fs.readFile(path.join(root, a.id, 'range.auto.tfvars.json'), 'utf8'));
     expect(Object.keys(vars.host_passwords)).toHaveLength(3);
     expect(vars.host_passwords['dmz-entry'] === instance.runtimeCredentials!['dmz-entry'].password).toBe(true);
-    const publicJob = await new ProvisionJobsService(repository).getById(job.id, alice);
+    const publicJob = await new ProvisionJobsService(prisma).getById(job.id, alice);
     expect(JSON.stringify(publicJob).includes('ChangedFixture123!')).toBe(false);
   });
 
@@ -456,20 +447,20 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const { a } = await launchBoth();
     const saved = await service.saveDraft(a.id, draftInput(compile(graph())), alice);
     const update = await service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice);
-    const oldStart = new Date(Date.now() - 600000); await repository.claimRangeProvisionJob(update.id, oldStart);
-    await repository.heartbeatRangeProvisionJob(update.id, oldStart, oldStart);
-    await repository.requeueInterruptedProvisionJobs(new Date(Date.now() - 300000));
-    const newStart = new Date(); await repository.claimRangeProvisionJob(update.id, newStart);
-    expect(await repository.updateRangeInstanceForProvisionJob(update.id, oldStart, { name: 'stale overwrite', resourceSummary: null })).toBeNull();
-    expect((await repository.getRangeInstanceById(a.id))!.resourceSummary).toMatchObject({ creationAttempted: true, executionContext: { cloudAccountUid: 'test-account' } });
-    expect(await repository.updateRangeProvisionJob(update.id, oldStart, { status: 'failed' })).toBe(false);
-    expect((await repository.getRangeInstanceById(a.id))!.name).not.toBe('stale overwrite');
-    const stale = await repository.createProvisionJob({ rangeInstanceId: a.id, jobType: 'update', triggeredBy: alice.id,
-      topologySnapshot: (await repository.getProvisionJobById(update.id))!.topologySnapshot as ProvisionJobTopologySnapshot,
-    });
+    const oldStart = new Date(Date.now() - 600000); await adminTx.claimRangeProvisionJob(update.id, oldStart);
+    await adminTx.heartbeatRangeProvisionJob(update.id, oldStart, oldStart);
+    await adminTx.requeueInterruptedProvisionJobs(new Date(Date.now() - 300000));
+    const newStart = new Date(); await adminTx.claimRangeProvisionJob(update.id, newStart);
+    expect(await adminTx.updateRangeInstanceForProvisionJob(update.id, oldStart, { name: 'stale overwrite', resourceSummary: null })).toBeNull();
+    expect(((await prisma.rangeInstance.findUnique({ where: { id: a.id } })) as any)!.resourceSummary).toMatchObject({ creationAttempted: true, executionContext: { cloudAccountUid: 'test-account' } });
+    expect(await adminTx.updateRangeProvisionJob(update.id, oldStart, { status: 'failed' })).toBe(false);
+    expect((await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.name).not.toBe('stale overwrite');
+    const stale = await prisma.provisionJob.create({ data: { rangeInstanceId: a.id, jobType: 'update', triggeredBy: alice.id,
+      topologySnapshot: (await prisma.provisionJob.findUnique({ where: { id: update.id } }))!.topologySnapshot as ProvisionJobTopologySnapshot as any,
+    } });
     const count = apply.mock.calls.length;
     await workers[1].process(stale.id);
-    expect((await repository.getProvisionJobById(stale.id))!.status).toBe('cancelled');
+    expect((await prisma.provisionJob.findUnique({ where: { id: stale.id } }))!.status).toBe('cancelled');
     expect(apply.mock.calls).toHaveLength(count);
   });
 
@@ -478,12 +469,12 @@ describeWithDatabase('PostgreSQL multi-user range lifecycle isolation', () => {
     const saved = await service.saveDraft(a.id, draftInput(compile(graph(), { publicEntryProtocols: [{ protocol: 'http', port: 8080 }] })), alice);
     const job = await service.applyDraft(a.id, { expectedDraftRevision: saved.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: saved.draftRevision! }, alice)).previewToken }, alice); await workers[0].process(job.id);
     expect(await service.getById(a.id, alice)).toMatchObject({ runtimeTopologySpec: { publicEntry: { protocols: [{ protocol: 'http', port: 8080 }] } } });
-    const snapshot = await repository.getImageSnapshotById(asset.sourceSnapshotId);
+    const snapshot = await prisma.cloudImageSnapshot.findUnique({ where: { id: asset.sourceSnapshotId } });
     await prisma.cloudImageSnapshot.update({ where: { id: snapshot!.id }, data: { osType: 'windows' } });
-    const next = await service.saveDraft(a.id, draftInput(compile(graph()), (await repository.getRangeInstanceById(a.id))!.draftRevision!), alice);
+    const next = await service.saveDraft(a.id, draftInput(compile(graph()), (await prisma.rangeInstance.findUnique({ where: { id: a.id } }))!.draftRevision!), alice);
     const windowsJob = await service.applyDraft(a.id, { expectedDraftRevision: next.draftRevision!, previewToken: (await service.previewDraft(a.id, { expectedDraftRevision: next.draftRevision! }, alice)).previewToken }, alice); await workers[0].process(windowsJob.id);
-    expect((await repository.getRangeInstanceById(a.id))!.runtimeCredentials!['dmz-entry'].username).toBe(a.runtimeCredentials!['dmz-entry'].username);
-    const vnc = await new RangeInstanceNodeActionsService(repository, config, {} as PackedImagesService).run(a.id, 'dmz-entry', 'open-vnc', {}, alice);
+    expect(((await prisma.rangeInstance.findUnique({ where: { id: a.id } })) as any)!.runtimeCredentials!['dmz-entry'].username).toBe(a.runtimeCredentials!['dmz-entry'].username);
+    const vnc = await new RangeInstanceNodeActionsService(prisma, config, {} as PackedImagesService).run(a.id, 'dmz-entry', 'open-vnc', {}, alice);
     expect((vnc as { webTerminalUrl: string }).webTerminalUrl).toContain('isWindows=true');
   });
 });
