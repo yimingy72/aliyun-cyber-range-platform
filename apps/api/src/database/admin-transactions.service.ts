@@ -227,7 +227,7 @@ export function buildRangeInstanceCreateData(input: CreateRangeInstanceInput) {
     draftRevision: input.draftRevision ?? 0,
     draftUpdatedBy: input.draftUpdatedBy ?? null,
     draftUpdatedAt: input.draftUpdatedAt ?? null,
-    status: input.status ?? 'pending_create',
+    status: input.status ?? 'draft',
     instanceMode: input.instanceMode ?? 'range',
     singleInstanceBatchId: input.singleInstanceBatchId ?? null,
     singleInstanceConfig: nullableJson(input.singleInstanceConfig),
