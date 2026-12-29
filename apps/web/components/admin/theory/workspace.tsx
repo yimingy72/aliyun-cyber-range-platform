@@ -9,21 +9,18 @@ import { createAdminHeaders, isVncProxySessionEndpoint, readJson, resolveSameOri
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { allowedTheoryPermission, directoryCachePrefix, readTheoryDirectory } from '@/lib/theory-directory-read';
-import { adminMinuteFormatter } from '@/lib/admin-screen';
+import { formatAdminMinute } from '@/lib/admin-screen';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { canAccessAdminPath, parseAdminReturnTo } from '@/lib/admin-modules';
 import { papersPath, questionsPath } from '@/lib/teaching-content-paths';
+import { downloadBlob, getErrorMessage } from '@/lib/ui-utils';
 import { cn } from '@/lib/utils';
-import {
-  AdminDataTable,
-  AdminDataTableCell,
-  AdminDataTableState,
-  type AdminDataColumn,
-} from '../shared/admin-data-table';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from '../shared/admin-data-table';
 import { AdminPageHeader } from '../shared/admin-page-header';
 import { AdminPaginatedList } from '../shared/admin-paginated-list';
 import { AdminNotice } from '../shared/admin-notice';
 import { TableLoadingState } from '../shared/table-loading-state';
+import { useLatestRef, useMountedRef } from '../shared/use-async-helpers';
 import { useTeachingWorkspaceScope } from '../teaching-workspace-scope';
 import { useAdminData } from '../use-admin-data';
 import { selectionScoresPath } from './content-model';
@@ -32,18 +29,25 @@ import styles from './workspace.module.css';
 export { papersPath, questionsPath };
 export const tasksPath = '/admin/teaching/tasks';
 export const assessmentPath = '/admin/assessment';
-export function dateLabel(value: string | null | undefined) {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? date.toLocaleString('zh-CN') : adminMinuteFormatter.format(date);
-}
-export const reason = (error: unknown) => (error instanceof Error ? error.message : '暂时无法完成，请重试。');
+export const dateLabel = (value: string | null | undefined) => formatAdminMinute(value, '—');
+export const reason = (error: unknown) => getErrorMessage(error, '暂时无法完成，请重试。');
 export type PageData<T> = { items: T[]; total: number; page: number; pageSize: number };
+
+export function useDraftSnapshot(snapshot: string, enabled: boolean, alwaysDirty = false) {
+  const initialRef = useRef<string | null>(null);
+  if (initialRef.current === null) initialRef.current = snapshot;
+  const savedRef = useRef(false);
+  const isDirty = enabled && !savedRef.current && (alwaysDirty || snapshot !== initialRef.current);
+  const markSaved = (nextSnapshot = snapshot) => {
+    savedRef.current = true;
+    initialRef.current = nextSnapshot;
+  };
+  return { isDirty, markSaved };
+}
 
 export function useTheoryRequest(learner = false) {
   const { session, workspace, source, profile, writableWorkspace } = useTeachingWorkspaceScope();
-  const tokenRef = useRef(session.token);
-  tokenRef.current = session.token;
+  const tokenRef = useLatestRef(session.token);
   const sessionKey = session.token ? `${session.profile?.id ?? ''}:${session.sessionGeneration ?? 0}` : '';
   const workspaceId = learner ? null : workspace?.id;
   const cache = useAdminScreenCache();
@@ -59,12 +63,9 @@ export function useTheoryRequest(learner = false) {
       const effectiveBaseUrl = isProxySessionEndpoint ? resolveSameOriginProxyApiBaseUrl(baseUrl) : baseUrl;
       try {
         const response = await fetch(`${effectiveBaseUrl}${path}`, {
-          method,
-          headers,
+          method, headers, cache: 'no-store', signal,
           ...(isProxySessionEndpoint ? { credentials: 'include' as const } : {}),
-          cache: 'no-store',
           ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }),
-          signal,
         });
         if (response.status === 204) return undefined as T;
         return await readJson<T>(response, activeToken);
@@ -73,7 +74,7 @@ export function useTheoryRequest(learner = false) {
         if (method !== 'GET' && path !== selectionScoresPath) cache?.invalidate(baseUrl, latestToken, directoryCachePrefix[learner ? 'learning' : 'teaching']);
       }
     },
-    [sessionKey, workspaceId, source, learner, cache],
+    [sessionKey, workspaceId, source, learner, cache, tokenRef],
   );
   const downloadAttachment = useCallback(async (path: string, name: string, signal?: AbortSignal, method: 'GET' | 'POST' = 'GET') => {
     const activeToken = readAdminSession()?.token ?? tokenRef.current;
@@ -84,13 +85,8 @@ export function useTheoryRequest(learner = false) {
     if (!response.ok) await readJson<never>(response, activeToken);
     const contents = await response.blob();
     signal?.throwIfAborted();
-    const url = URL.createObjectURL(contents);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [sessionKey, workspaceId, source]);
+    downloadBlob(contents, name, 1000);
+  }, [sessionKey, workspaceId, source, tokenRef]);
   const allowed = useCallback(
     (permission: string, classId?: string) => allowedTheoryPermission(profile, workspace?.id, permission, classId),
     [profile, workspace?.id],
@@ -119,13 +115,7 @@ export function useTheoryDirectory<T>(request: ReturnType<typeof useTheoryReques
 export function useTheoryRead<T>(request: ReturnType<typeof useTheoryRequest>['request'], path: string | null, keepWhileUpdating = false) {
   const [generation, setGeneration] = useState(0);
   const retry = useCallback(() => setGeneration(value => value + 1), []);
-  const [result, setResult] = useState<{
-    path: string;
-    request: typeof request;
-    generation: number;
-    data?: T;
-    error?: string;
-  } | null>(null);
+  const [result, setResult] = useState<{ path: string; request: typeof request; generation: number; data?: T; error?: string } | null>(null);
   useEffect(() => {
     if (!path) return;
     const abort = new AbortController();
@@ -140,22 +130,16 @@ export function useTheoryRead<T>(request: ReturnType<typeof useTheoryRequest>['r
     });
     return () => abort.abort();
   }, [path, request, generation]);
-  const current =
-    result?.path === path && result.request === request && (result.generation === generation || keepWhileUpdating && result.data !== undefined) ? result : undefined;
+  const current = result?.path === path && result.request === request
+    && (result.generation === generation || (keepWhileUpdating && result.data !== undefined)) ? result : undefined;
   return { data: current?.data, error: current?.error, retry };
 }
 
 export function useTheoryMutation() {
-  const alive = useRef(true);
+  const alive = useMountedRef();
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
   async function run<T>(operation: () => Promise<T>, accept: (result: T) => void) {
     if (lock.current) return;
     lock.current = true;
@@ -175,11 +159,7 @@ export function useTheoryMutation() {
 }
 
 export function WorkPage({ title, filters, actions, paginated = false, children }: {
-  title: string;
-  filters?: ReactNode;
-  actions?: ReactNode;
-  paginated?: boolean;
-  children: ReactNode;
+  title: string; filters?: ReactNode; actions?: ReactNode; paginated?: boolean; children: ReactNode;
 }) {
   return (
     <div className={cn('admin-screen', paginated && 'admin-pagination-screen')}>
@@ -191,33 +171,13 @@ export function WorkPage({ title, filters, actions, paginated = false, children 
   );
 }
 
-export function Choice({
-  label,
-  value,
-  values,
-  onChange,
-  disabled,
-  id,
-}: {
-  label: string;
-  value: string;
-  values: readonly (readonly [string, string])[];
-  onChange: (value: string) => void;
-  disabled?: boolean;
-  id?: string;
+export function Choice({ label, value, values, onChange, disabled, id }: {
+  label: string; value: string; values: readonly (readonly [string, string])[]; onChange: (value: string) => void; disabled?: boolean; id?: string;
 }) {
   return (
     <Select value={value} disabled={disabled} onValueChange={onChange}>
-      <SelectTrigger id={id} aria-label={label}>
-        <SelectValue placeholder={label} />
-      </SelectTrigger>
-      <SelectContent>
-        {values.map(([key, name]) => (
-          <SelectItem value={key} key={key}>
-            {name}
-          </SelectItem>
-        ))}
-      </SelectContent>
+      <SelectTrigger id={id} aria-label={label}><SelectValue placeholder={label} /></SelectTrigger>
+      <SelectContent>{values.map(([key, name]) => <SelectItem value={key} key={key}>{name}</SelectItem>)}</SelectContent>
     </Select>
   );
 }
@@ -234,15 +194,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function PageLink({
-  href,
-  children,
-  primary = false,
-}: {
-  href: string;
-  children: ReactNode;
-  primary?: boolean;
-}) {
+export function PageLink({ href, children, primary = false }: { href: string; children: ReactNode; primary?: boolean }) {
   return (
     <Button asChild size="sm" variant={primary ? 'default' : 'outline'}>
       <AdminRouteLink href={href}>{children}</AdminRouteLink>
@@ -252,72 +204,28 @@ export function PageLink({
 
 export function ErrorMessage({ message, retry }: { message?: string; retry?: () => void }) {
   return message ? (
-    <AdminNotice
-      tone="error"
-      actions={
-        retry ? (
-          <Button type="button" size="sm" variant="outline" onClick={retry}>
-            重试
-          </Button>
-        ) : undefined
-      }
-    >
+    <AdminNotice tone="error" actions={retry ? <Button type="button" size="sm" variant="outline" onClick={retry}>重试</Button> : undefined}>
       {message}
     </AdminNotice>
   ) : null;
 }
 
-export function RecordsTable<T>({
-  label,
-  scrollKey,
-  rangeDirectory,
-  columns,
-  rows,
-  error,
-  retry,
-  empty,
-  id,
-  cell,
-  footer,
-}: {
-  label: string;
-  scrollKey?: string;
-  rangeDirectory?: boolean;
-  columns: readonly AdminDataColumn[];
-  rows?: readonly T[];
-  error?: string;
-  retry: () => void;
-  empty: string;
-  id: (row: T) => string;
-  cell: (row: T, column: string) => ReactNode;
-  footer?: ReactNode;
+export function RecordsTable<T>({ label, scrollKey, rangeDirectory, columns, rows, error, retry, empty, id, cell, footer }: {
+  label: string; scrollKey?: string; rangeDirectory?: boolean; columns: readonly AdminDataColumn[];
+  rows?: readonly T[]; error?: string; retry: () => void; empty: string;
+  id: (row: T) => string; cell: (row: T, column: string) => ReactNode; footer?: ReactNode;
 }) {
   const table = (
     <AdminDataTable rangeDirectory={rangeDirectory} label={label} columns={columns}>
       {(tableColumns) =>
-        error ? (
-          <AdminDataTableState
-            columns={tableColumns}
-            variant="error"
-            title="加载失败"
-            description={error}
-            onRetry={retry}
-          />
-        ) : !rows ? (
-          <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={`正在加载${label}`} />
-        ) : rows.length ? (
-          rows.map((row) => (
-            <TableRow key={id(row)}>
-              {tableColumns.map((column) => (
-                <AdminDataTableCell key={column.id} column={column}>
-                  {cell(row, column.id)}
-                </AdminDataTableCell>
-              ))}
-            </TableRow>
-          ))
-        ) : (
-          <AdminDataTableState columns={tableColumns} variant="empty" title={empty} />
-        )
+        error ? <AdminDataTableState columns={tableColumns} variant="error" title="加载失败" description={error} onRetry={retry} />
+        : !rows ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={`正在加载${label}`} />
+        : rows.length ? rows.map((row) => (
+          <TableRow key={id(row)}>
+            {tableColumns.map((column) => <AdminDataTableCell key={column.id} column={column}>{cell(row, column.id)}</AdminDataTableCell>)}
+          </TableRow>
+        ))
+        : <AdminDataTableState columns={tableColumns} variant="empty" title={empty} />
       }
     </AdminDataTable>
   );

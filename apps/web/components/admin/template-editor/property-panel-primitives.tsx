@@ -57,32 +57,18 @@ export function PropertyCheckbox(props: React.ComponentProps<typeof Checkbox>) {
   return <Checkbox {...props} disabled={props.disabled || inheritedDisabled} />;
 }
 
-export function PropertySelect({
-  ariaLabel, disabled, emptyOptionLabel, onValueChange, options, value,
-}: {
-  ariaLabel: string; disabled?: boolean; emptyOptionLabel?: string;
-  onValueChange: (value: string) => void;
-  options: readonly { label: string; value: string; disabled?: boolean }[];
-  value: string;
+export function PropertySelect({ ariaLabel, disabled, emptyOptionLabel, onValueChange, options, value }: {
+  ariaLabel: string; disabled?: boolean; emptyOptionLabel?: string; onValueChange: (value: string) => void;
+  options: readonly { label: string; value: string; disabled?: boolean }[]; value: string;
 }) {
-  const inheritedDisabled = useContext(PropertyDisabledContext);
-  const isDisabled = Boolean(disabled || inheritedDisabled);
+  const isDisabled = Boolean(disabled || useContext(PropertyDisabledContext));
   return (
-    <AdminSelectField
-      ariaLabel={ariaLabel}
-      className="w-full"
-      disabled={isDisabled}
-      emptyOptionLabel={emptyOptionLabel}
-      onValueChange={(next) => { if (!isDisabled) onValueChange(next); }}
-      options={options}
-      value={value}
-    />
+    <AdminSelectField ariaLabel={ariaLabel} className="w-full" disabled={isDisabled} emptyOptionLabel={emptyOptionLabel}
+      onValueChange={(next) => { if (!isDisabled) onValueChange(next); }} options={options} value={value} />
   );
 }
 
-export function PropertyGroup({
-  title, disabled, description, action, actionClassName, formClassName, headClassName, children,
-}: {
+export function PropertyGroup({ title, disabled, description, action, actionClassName, formClassName, headClassName, children }: {
   title: string; disabled?: boolean; description?: string; action?: ReactNode;
   actionClassName?: string; formClassName?: string; headClassName?: string; children: ReactNode;
 }) {
@@ -93,112 +79,64 @@ export function PropertyGroup({
           <strong>{title}</strong>
           {description ? <span>{description}</span> : null}
         </div>
-        {action ? (
-          <div className={actionClassName ? `template-property-group-action ${actionClassName}` : 'template-property-group-action'}>
-            {action}
-          </div>
-        ) : null}
+        {action ? <div className={actionClassName ? `template-property-group-action ${actionClassName}` : 'template-property-group-action'}>{action}</div> : null}
       </div>
       <div className={formClassName ? `template-property-form ${formClassName}` : 'template-property-form'}>{children}</div>
     </PropertyFields>
   );
 }
 
-export function NodeIconGroup({
-  selectedNode, onUpdateNode, readOnly = false,
-}: {
+export function NodeIconGroup({ selectedNode, onUpdateNode, readOnly = false }: {
   selectedNode: TemplateNode; onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void; readOnly?: boolean;
 }) {
   return (
     <PropertyGroup title="节点图标" formClassName="template-property-form">
-      <TopologyNodeIconPicker
-        kind={selectedNode.kind}
-        value={selectedNode.icon}
-        disabled={readOnly}
-        onChange={(nextIcon) => {
-          const { icon: _prevIcon, ...rest } = selectedNode;
-          onUpdateNode(selectedNode.id, (nextIcon ? { ...rest, icon: nextIcon } : rest) as TemplateNode);
-        }}
-      />
+      <TopologyNodeIconPicker kind={selectedNode.kind} value={selectedNode.icon} disabled={readOnly} onChange={(nextIcon) => {
+        const { icon: _prevIcon, ...rest } = selectedNode;
+        onUpdateNode(selectedNode.id, (nextIcon ? { ...rest, icon: nextIcon } : rest) as TemplateNode);
+      }} />
     </PropertyGroup>
   );
 }
 
 export type NetworkRuleFieldSpec<T> = {
-  label: string;
-  ariaLabel: (index: number) => string;
-  className?: string;
-  kind: 'select' | 'text' | 'number';
-  getValue: (item: T) => string | number;
-  setValue: (item: T, raw: string) => T;
-  options?: readonly { label: string; value: string }[];
-  emptyOptionLabel?: string;
-  placeholder?: (item: T) => string | undefined;
-  isInvalid?: (item: T) => boolean;
-  afterField?: (item: T) => ReactNode;
+  label: string; ariaLabel: (index: number) => string; className?: string; kind: 'select' | 'text' | 'number';
+  getValue: (item: T) => string | number; setValue: (item: T, raw: string) => T;
+  options?: readonly { label: string; value: string }[]; emptyOptionLabel?: string;
+  placeholder?: (item: T) => string | undefined; isInvalid?: (item: T) => boolean; afterField?: (item: T) => ReactNode;
 };
 
 export function NetworkRuleListEditor<T extends { key: string }>({
-  items,
-  emptyText,
-  cardClassName = 'template-property-card',
+  items, emptyText, cardClassName = 'template-property-card',
   gridClassName = 'template-property-card-grid template-property-card-grid-compact',
-  titleFor,
-  deleteAriaLabelFor,
-  fields,
-  onChange,
+  titleFor, deleteAriaLabelFor, fields, onChange,
 }: {
-  items: readonly T[];
-  emptyText?: string;
-  cardClassName?: string;
-  gridClassName?: string;
-  titleFor: (index: number) => string;
-  deleteAriaLabelFor: (index: number) => string;
-  fields: readonly NetworkRuleFieldSpec<T>[];
-  onChange: (nextItems: T[]) => void;
+  items: readonly T[]; emptyText?: string; cardClassName?: string; gridClassName?: string;
+  titleFor: (index: number) => string; deleteAriaLabelFor: (index: number) => string;
+  fields: readonly NetworkRuleFieldSpec<T>[]; onChange: (nextItems: T[]) => void;
 }) {
   if (items.length === 0) return emptyText ? <p className="template-property-empty-note">{emptyText}</p> : null;
+  const updateItem = (key: string, fn: (entry: T) => T) => onChange(items.map((entry) => (entry.key === key ? fn(entry) : entry)));
   return (
     <>
       {items.map((item, index) => (
         <div key={item.key} className={cardClassName}>
           <div className="template-property-card-head">
             <strong className="template-property-card-title">{titleFor(index)}</strong>
-            <Button
-              variant="ghost"
-              type="button"
-              className="template-property-inline-button is-danger"
-              aria-label={deleteAriaLabelFor(index)}
-              onClick={() => onChange(items.filter((entry) => entry.key !== item.key))}
-            >
-              删除
-            </Button>
+            <Button variant="ghost" type="button" className="template-property-inline-button is-danger"
+              aria-label={deleteAriaLabelFor(index)} onClick={() => onChange(items.filter((e) => e.key !== item.key))}>删除</Button>
           </div>
           <div className={gridClassName}>
             {fields.map((field) => (
               <React.Fragment key={field.label}>
                 <PropertyField label={field.label} className={field.className}>
                   {field.kind === 'select' ? (
-                    <PropertySelect
-                      ariaLabel={field.ariaLabel(index)}
-                      value={String(field.getValue(item))}
-                      emptyOptionLabel={field.emptyOptionLabel}
-                      options={field.options ?? []}
-                      onValueChange={(nextValue) =>
-                        onChange(items.map((entry) => (entry.key === item.key ? field.setValue(entry, nextValue) : entry)))
-                      }
-                    />
+                    <PropertySelect ariaLabel={field.ariaLabel(index)} value={String(field.getValue(item))} emptyOptionLabel={field.emptyOptionLabel}
+                      options={field.options ?? []} onValueChange={(v) => updateItem(item.key, (e) => field.setValue(e, v))} />
                   ) : (
-                    <Input
-                      aria-label={field.ariaLabel(index)}
-                      aria-invalid={field.isInvalid?.(item) || undefined}
-                      type={field.kind === 'number' ? 'number' : undefined}
-                      placeholder={field.placeholder?.(item)}
-                      value={field.getValue(item)}
-                      onChange={(event) =>
-                        onChange(items.map((entry) => (entry.key === item.key ? field.setValue(entry, event.target.value) : entry)))
-                      }
-                    />
+                    <Input aria-label={field.ariaLabel(index)} aria-invalid={field.isInvalid?.(item) || undefined}
+                      type={field.kind === 'number' ? 'number' : undefined} placeholder={field.placeholder?.(item)}
+                      value={field.getValue(item)} onChange={(ev) => updateItem(item.key, (e) => field.setValue(e, ev.target.value))} />
                   )}
                 </PropertyField>
                 {field.afterField?.(item)}

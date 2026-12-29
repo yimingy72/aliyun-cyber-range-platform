@@ -1,7 +1,7 @@
 'use client';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker';
@@ -20,6 +20,7 @@ import { AdminFormField } from './shared/admin-form-field';
 import { AdminNotice } from './shared/admin-notice';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController, useDebouncedSearch, useMountedRef } from './shared/use-async-helpers';
 import { teachingErrorMessage } from './teaching-workspace-scope';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { localDateTime } from './teaching-display';
@@ -47,32 +48,32 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
   const [expiresAt, setExpiresAt] = useState(localDateTime(classRow.expiresAt).replace(' ', 'T'));
   const [impact, setImpact] = useState<TeachingClassImpact | null>(null);
   const [teacherQuery, setTeacherQuery] = useState('');
-  const [candidates, setCandidates] = useState<TeachingTeacher[]>([]);
-  const [candidateError, setCandidateError] = useState<string | null>(null);
-  const [candidateLoading, setCandidateLoading] = useState(false);
-  const [candidateAttempt, setCandidateAttempt] = useState(0);
   const [pendingTeacher, setPendingTeacher] = useState<TeachingTeacher | null>(null);
   const [busy, setBusy] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; request.current?.abort(); }; }, []);
+  const request = useAbortController();
+  const alive = useMountedRef();
+  const row = detail ?? classRow;
+  const canManage = Boolean(detail) && writable && !loadError && !lostAccess && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id);
   const clearUnauthorizedDetail = useCallback((failure: unknown) => {
     if (!(failure instanceof AdminApiError) || ![401, 403, 404].includes(failure.status)) return false;
     setLostAccess(true); setDetail(null); setName(''); setExpiresAt(''); setImpact(null);
-    setCandidates([]); setTeacherQuery(''); setPendingTeacher(null); setError(null);
+    setTeacherQuery(''); setPendingTeacher(null); setError(null);
     setLoadError(teachingErrorMessage(failure.message, isPlatformAdmin));
     return true;
   }, [isPlatformAdmin]);
+  const { items: candidates, setItems: setCandidates, error: candidateError, loading: candidateLoading, retry: retryCandidates } = useDebouncedSearch(
+    canManage && initialTab === 'teachers', teacherQuery,
+    async (q, signal) => (await fetchTeachingTeacherCandidates(apiBaseUrl, token, classRow.id, q, { workspaceId, signal })).filter(item => !row.teacherIds.includes(item.id)),
+    { fallbackError: '老师候选加载失败。', onError: (failure) => { if (clearUnauthorizedDetail(failure)) { setCandidates([]); return true; } return false; }, depsKey: `${apiBaseUrl}:${token}:${classRow.id}:${workspaceId}:${row.teacherIds.join('|')}:${presentation}` },
+  );
   const load = useCallback(async () => {
-    const controller = new AbortController(); request.current?.abort(); request.current = controller; setLoadError(null);
+    const controller = request.nextSignal(); setLoadError(null);
     try {
-      const row = await fetchTeachingClass(apiBaseUrl, token, classRow.id, { workspaceId, signal: controller.signal });
-      if (!controller.signal.aborted) { setDetail(row); setLostAccess(false); setName(row.name); setExpiresAt(localDateTime(row.expiresAt).replace(' ', 'T')); setImpact(null); }
+      const next = await fetchTeachingClass(apiBaseUrl, token, classRow.id, { workspaceId, signal: controller.signal });
+      if (!controller.signal.aborted) { setDetail(next); setLostAccess(false); setName(next.name); setExpiresAt(localDateTime(next.expiresAt).replace(' ', 'T')); setImpact(null); }
     } catch (failure) { if (!controller.signal.aborted && !clearUnauthorizedDetail(failure)) setLoadError(failure instanceof Error ? failure.message : '班级详情加载失败。'); }
-  }, [apiBaseUrl, token, classRow.id, workspaceId, clearUnauthorizedDetail]);
+  }, [apiBaseUrl, token, classRow.id, workspaceId, clearUnauthorizedDetail, request]);
   useEffect(() => { if (!initiallyLoaded) void load(); }, [load, initiallyLoaded]);
-  const row = detail ?? classRow;
-  const canManage = Boolean(detail) && writable && !loadError && !lostAccess && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id);
   const teachers = lostAccess ? [] : row.teachers ?? row.teacherIds.map(id => ({ id, loginUsername: id, displayName: null, effective: true }));
   const selectedCandidate = candidates.find(item => item.id === teacherQuery || `${item.displayName || item.loginUsername}（${item.loginUsername}）` === teacherQuery);
   const expiry = parseLocalDate(expiresAt);
@@ -81,23 +82,9 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
   const shortening = Boolean(expiry && (!row.expiresAt || expiry.getTime() < Date.parse(row.expiresAt)));
   const canSave = canManage && detail !== null && row.lifecycleVersion !== undefined && Boolean(name.trim() && expiry) && changed;
 
-  useEffect(() => {
-    if (!canManage || initialTab !== 'teachers') return;
-    if (candidates.some(item => item.id === teacherQuery)) { setCandidateLoading(false); return; }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      setCandidateLoading(true); setCandidateError(null);
-      void fetchTeachingTeacherCandidates(apiBaseUrl, token, classRow.id, teacherQuery, { workspaceId, signal: controller.signal })
-        .then(result => { if (!controller.signal.aborted) setCandidates(result.filter(item => !row.teacherIds.includes(item.id))); })
-        .catch(failure => { if (!controller.signal.aborted && !clearUnauthorizedDetail(failure)) { setCandidates([]); setCandidateError(failure instanceof Error ? failure.message : '老师候选加载失败。'); } })
-        .finally(() => { if (!controller.signal.aborted) setCandidateLoading(false); });
-    }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [apiBaseUrl, token, classRow.id, workspaceId, teacherQuery, canManage, row.teacherIds.join('|'), presentation, initialTab, candidateAttempt, clearUnauthorizedDetail]);
-
   async function run(action: (signal: AbortSignal) => Promise<unknown>, message: string, close = false) {
     if (busy || !canManage) return;
-    const controller = new AbortController(); request.current?.abort(); request.current = controller;
+    const controller = request.nextSignal();
     setBusy(true); setError(null);
     try {
       await action(controller.signal);
@@ -114,7 +101,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
   async function save() {
     if (!canSave || !expiry || busy) return;
     if (shortening && !impact) {
-      const controller = new AbortController(); request.current?.abort(); request.current = controller; setBusy(true); setError(null);
+      const controller = request.nextSignal(); setBusy(true); setError(null);
       try {
         const result = await fetchTeachingClassExpiryImpact(apiBaseUrl, token, row.id, expiry.toISOString(), { workspaceId, signal: controller.signal });
         if (!controller.signal.aborted) setImpact(result);
@@ -136,7 +123,7 @@ export function TeachingClassDetailDialog({ classRow, token, profile, workspaceI
   </>;
   const teacherContent = <section aria-label="任课老师管理" className="grid gap-3">
         <div className="flex min-w-0 flex-wrap items-end gap-2"><AdminFormField label="选择共管老师" className="w-64"><Combobox ariaLabel="共管老师" value={selectedCandidate ? `${selectedCandidate.displayName || selectedCandidate.loginUsername}（${selectedCandidate.loginUsername}）` : teacherQuery} selectedValue={selectedCandidate?.id} onValueChange={setTeacherQuery} disabled={busy || !canManage} placeholder="按姓名或用户名搜索" options={candidates.map(item => ({ value: item.id, label: `${item.displayName || item.loginUsername}（${item.loginUsername}）` }))} /></AdminFormField><Button variant="outline" disabled={busy || !canManage || !selectedCandidate} onClick={() => { if (selectedCandidate) void run(signal => bindClassTeacher(apiBaseUrl, token, row.id, selectedCandidate.id, { workspaceId, signal }), '已绑定共管老师。').then(succeeded => { if (succeeded) setTeacherQuery(''); }); }}>绑定老师</Button></div>
-        {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => setCandidateAttempt(value => value + 1)}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找可绑定老师" /> : null}
+        {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={retryCandidates}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找可绑定老师" /> : null}
         <AdminDataTable label="任课老师" columns={teacherColumns}>{tableColumns => !detail && !loadError ? <TableLoadingState columnCount={tableColumns.length} rowCount={2} label="正在加载任课老师" /> : teachers.length ? teachers.map(teacher => <TableRow key={teacher.id}>{tableColumns.map(column => <AdminDataTableCell column={column} key={column.id}>
           {column.id === 'teacher' ? <span className="whitespace-normal wrap-anywhere">{teacher.displayName || teacher.loginUsername}</span> : null}
           {column.id === 'status' ? <span className={`admin-pill admin-pill-${teacher.effective === false ? 'warning' : 'success'}`}>{teacher.effective === false ? '权限未生效' : '可管理'}</span> : null}

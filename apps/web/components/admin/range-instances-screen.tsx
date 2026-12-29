@@ -4,7 +4,6 @@ import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 're
 import { ChevronDown, ChevronRight, Download, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { createClientUuid } from '@/lib/client-uuid';
 import { instanceHistoryJobs } from '@/lib/instance-history';
 import { canUseRangePermission } from '@/lib/admin-modules';
@@ -17,10 +16,11 @@ import type { RangeExportItem } from '@/lib/range-instance-export';
 import { runWithConcurrency } from '@/lib/async-concurrency';
 import { scheduleVisibleTimeout } from '@/lib/visibility-polling';
 import { rangeListPermissionSuffix, rangeListReturnHref } from '@/lib/instance-list-source';
+import { getErrorMessage, replaceUrlQuery } from '@/lib/ui-utils';
 import { fetchRangeInstanceAccess, fetchRangeInstanceDetail, fetchRangeInstances, triggerRangeAction } from '@/lib/admin-api';
 import type { RangeInstance } from '@/lib/admin-types';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
-import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { AdminPaginationControls } from './admin-pagination';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { BatchCountTag, BatchStatusBadges, CompactTimeRange, InstanceListRow } from './instance-list-row';
 import styles from './instance-list.module.css';
@@ -33,10 +33,12 @@ import { AdminNotice } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { useAdminRouter } from './shared/admin-route-link';
+import { AdminSelectField } from './shared/admin-select-field';
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { PlatformMappedEntryCell, isPlatformPortMappingMode } from './shared/platform-port-mappings';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useLatestRef, useMountedRef, useTabbedPagination, useToggleIdList } from './shared/use-async-helpers';
 import { WorkbenchResourceContext, workbenchReturnHref } from './shared/workbench-resource-context';
 import { useAdminSession } from './use-admin-session';
 import {
@@ -60,6 +62,8 @@ import {
   type RangeListRecord,
   type RangeListSnapshot,
 } from './range-instances-dialogs';
+
+const RANGE_LIST_MODES = ['active', 'history'] as const;
 
 type RangeInstancesScreenProps = { apiBaseUrl?: string };
 
@@ -118,14 +122,13 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const actionSession = readAdminSession();
   const actionWorkspaceId = workspace?.id ?? readCloudWorkspaceSelection() ?? '';
   const actionScopeKey = JSON.stringify([apiBaseUrl, session.profile?.id, session.profile?.role, actionWorkspaceId, workspace?.isReadOnly, authSuffix, session.token ? 1 : 0, session.sessionGeneration ?? actionSession?.sessionGeneration, isPageActive]);
-  const tokenRef = useRef(session.token); tokenRef.current = session.token;
+  const tokenRef = useLatestRef(session.token);
   const actionContextRef = useRef({ scope: actionScopeKey });
   if (actionContextRef.current.scope !== actionScopeKey) actionContextRef.current = { scope: actionScopeKey };
-  const mountedRef = useRef(true);
+  const mountedRef = useMountedRef();
   const submittingRef = useRef<string | null>(null);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const recoveryScopeFor = (id: string) => ({ apiBaseUrl, userId: session.profile?.id ?? '', workspaceId: actionWorkspaceId, rangeId: id });
-  const pageActiveRef = useRef(isPageActive); pageActiveRef.current = isPageActive;
+  const pageActiveRef = useLatestRef(isPageActive);
 
   const [listMode, setListMode] = useState<RangeListMode>(() => readRangeListMode(searchParams.get('view')));
   const screenCache = useAdminScreenCache();
@@ -143,7 +146,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const [listErrors, setListErrors] = useState<RangeListRecord<string | null>>({ active: null, history: null });
   const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [expandedBatches, setExpandedBatches] = useState<string[]>([]);
+  const expandedBatches = useToggleIdList();
   const [batchDestroyTarget, setBatchDestroyTarget] = useState<{ name: string; instances: RangeInstance[]; skipped: number } | null>(null);
   const [batchProgress, setBatchProgress] = useState(0);
   const [exportTarget, setExportTarget] = useState<RangeInstanceGroup | null>(null);
@@ -160,15 +163,12 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
   const [isConfirmingDestroy, setIsConfirmingDestroy] = useState(false);
   useEffect(() => {
     submittingRef.current = null; setIsSubmittingAction(null); setIsConfirmingDestroy(false); setConfirmDestroyTarget(null);
-    setActionErrorMessage(null); setBatchDestroyTarget(null); setExpandedBatches([]); setActionNotice(null);
+    setActionErrorMessage(null); setBatchDestroyTarget(null); expandedBatches.clear(); setActionNotice(null);
     setExportTarget(null); setExportPending(false); setExportError(null); exportPendingRef.current = null;
-  }, [actionScopeKey]);
+  }, [actionScopeKey, expandedBatches.clear]);
 
-  const [listPages, setListPages] = useState<Record<RangeListMode, number>>(() => {
-    const p = Number(searchParams.get('page'));
-    return { active: 1, history: 1, [listMode]: Number.isSafeInteger(p) && p > 1 ? p : 1 };
-  });
-  const { pageSize, setPageSize } = useAdminPageSize();
+  const initialPageParam = Number(searchParams.get('page'));
+  const initialModePage = Number.isSafeInteger(initialPageParam) && initialPageParam > 1 ? initialPageParam : 1;
 
   const reloadRangeInstanceRows = (token: string, mode: RangeListMode, force = false) => {
     const load = async (): Promise<RangeListSnapshot> => {
@@ -260,9 +260,13 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
     return () => { live = false; cancelTimer?.(); };
   }, [apiBaseUrl, actionScopeKey, currentInstances, isPageActive, isSubmittingAction, listMode, screenCache, session.token]);
 
-  const activePagination = getPagination(visibleGroups.length, listPages[listMode], pageSize);
+  const { setViewPage, setActivePage, pageSize, setPageSize, pagination: activePagination } = useTabbedPagination(
+    RANGE_LIST_MODES,
+    listMode,
+    visibleGroups.length,
+    { initialPages: { [listMode]: initialModePage }, clampEnabled: loadedViews[listMode] },
+  );
   const pagedGroups = visibleGroups.slice(activePagination.startIndex, activePagination.endIndex);
-  useEffect(() => { if (loadedViews[listMode] && listPages[listMode] !== activePagination.page) setListPages((c) => ({ ...c, [listMode]: activePagination.page })); }, [activePagination.page, listMode, listPages, loadedViews]);
 
   const prefetchDetail = (instance: RangeInstance) => {
     if (!canViewDetail(instance)) return;
@@ -380,7 +384,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
       if (!isCurrentAction(context)) return;
       downloadRangeInstancesCsv(target.name, rangeInstancesCsv(target.isBatch ? target.name : '', items, includeCredentials));
       setExportTarget(null);
-    } catch (error) { if (isCurrentAction(context)) setExportError(`导出失败，未生成文件。${error instanceof Error ? error.message : '请稍后重试。'}`); }
+    } catch (error) { if (isCurrentAction(context)) setExportError(`导出失败，未生成文件。${getErrorMessage(error, '请稍后重试。')}`); }
     finally { if (exportPendingRef.current === marker) exportPendingRef.current = null; if (mountedRef.current && actionContextRef.current === context) setExportPending(false); }
   }
 
@@ -389,10 +393,10 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
 
   const setListModeWithUrl = (nextMode: RangeListMode) => {
     if (nextMode === listMode) return;
-    setListMode(nextMode); setSelectedStatus('all'); setListPages((c) => ({ ...c, [nextMode]: 1 }));
+    setListMode(nextMode); setSelectedStatus('all'); setViewPage(nextMode, 1);
     const next = new URLSearchParams(searchParams.toString()); next.delete('page'); next.delete('status');
     if (nextMode === 'history') next.set('view', 'history'); else next.delete('view');
-    const q = next.toString(); window.history.replaceState(null, '', q ? `${window.location.pathname}?${q}` : window.location.pathname);
+    replaceUrlQuery(window.location.pathname, next);
   };
   const retryListLoad = () => { setLoadingViews((c) => ({ ...c, [listMode]: true })); setListErrors((c) => ({ ...c, [listMode]: null })); setLoadAttempt((c) => c + 1); };
   const columns = listMode === 'history' ? RANGE_HISTORY_COLUMNS : RANGE_ACTIVE_COLUMNS;
@@ -412,7 +416,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
               label: value === 'destroy_failed' ? '待处理' : label, tone,
               value: loadedViews.active ? instancesByView.active.filter((i) => matchesStatus(i, value)).length : null,
               pressed: listMode === 'active' && selectedStatus === value,
-              onClick: () => { setListModeWithUrl('active'); setSelectedStatus(listMode === 'active' && selectedStatus === value ? 'all' : value); setListPages((c) => ({ ...c, active: 1 })); },
+              onClick: () => { setListModeWithUrl('active'); setSelectedStatus(listMode === 'active' && selectedStatus === value ? 'all' : value); setViewPage('active', 1); },
             })),
           }}
         />
@@ -421,25 +425,25 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
           <AdminListToolbar
             listTitle="实例清单"
             activeView={listMode}
-            onSearchChange={(v) => { setSearchName(v); setListPages((c) => ({ ...c, [listMode]: 1 })); }}
+            onSearchChange={(v) => { setSearchName(v); setActivePage(1); }}
             onViewChange={(v) => { if (v === 'active' || v === 'history') setListModeWithUrl(v); }}
             searchControls={<>
               {onOwnerChange && !creator ? <InstanceOwnerSelect owner={owner} onChange={onOwnerChange} /> : null}
               <InstanceSourceSelect source={source} onChange={onSourceChange} />
-              <Select value={selectedStatus} onValueChange={(v) => { setSelectedStatus(v); setListPages((c) => ({ ...c, [listMode]: 1 })); }}>
-                <SelectTrigger aria-label="筛选实例状态" className="min-w-36"><SelectValue /></SelectTrigger>
-                <SelectContent align="start" className="cel-range-status-options" position="popper">
-                  <SelectItem value="all">全部状态</SelectItem>
-                  {(listMode === 'active' ? activeStatusFilters : historyStatusFilters).map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <AdminSelectField
+                ariaLabel="筛选实例状态"
+                className="min-w-36"
+                value={selectedStatus}
+                options={[{ value: 'all', label: '全部状态' }, ...(listMode === 'active' ? activeStatusFilters : historyStatusFilters).map(({ value, label }) => ({ value, label }))]}
+                onValueChange={(v) => { setSelectedStatus(v); setActivePage(1); }}
+              />
             </>}
             searchLabel="筛选实例名"
             searchPlaceholder={source === 'class' ? '搜索实例、班级、学员或任务' : '搜索实例名'}
             searchValue={searchName}
             views={[{ value: 'active', label: '实例列表' }, { value: 'history', label: '实例历史' }]}
           >
-            <AdminPaginatedList className="mt-4" footer={visibleGroups.length ? <AdminPaginationControls label={`${listMode === 'history' ? '实例历史' : '实例列表'} 分页`} onPageSelect={(p) => setListPages((c) => ({ ...c, [listMode]: p }))} onPageSizeChange={(n) => { setPageSize(n); setListPages({ active: 1, history: 1 }); }} pageSize={pageSize} pagination={activePagination} /> : null}>
+            <AdminPaginatedList className="mt-4" footer={visibleGroups.length ? <AdminPaginationControls label={`${listMode === 'history' ? '实例历史' : '实例列表'} 分页`} onPageSelect={setActivePage} onPageSizeChange={setPageSize} pageSize={pageSize} pagination={activePagination} /> : null}>
               <div className="range-instance-list-table w-full min-w-0" data-instance-table={listMode === 'history' ? 'range-history' : 'range-active'} data-list-mode={listMode}>
                 <AdminDataTable rangeDirectory disableColumnCollapse columns={columns} contentVersion={tableContentVersions[listMode]} isRefreshing={isListLoading && hasLoadedList} label={listMode === 'history' ? '编排实例历史' : '编排实例列表'}>
                   {(tableColumns, visibleColumns) => {
@@ -448,7 +452,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     const retainedErr = listErrorMessage && hasLoadedList ? <AdminDataTableRevalidationNotice columns={tableColumns} description={listErrorMessage} key="retained-list-error" onRetry={retryListLoad} /> : null;
                     if (!visibleGroups.length) return retainedErr ?? <AdminDataTableState columns={tableColumns} description={hasListFilters ? '试试其他关键词，或查看全部状态。' : listMode === 'history' ? '实例完成销毁或创建失败后，会自动沉淀到这里。' : '实例会在编排中心页生成后进入这里。'} title={hasListFilters ? '没有符合条件的实例' : listMode === 'history' ? '还没有历史实例' : '还没有编排实例'} variant="empty" />;
 
-                    const toggleExpand = (id: string) => setExpandedBatches((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+                    const toggleExpand = expandedBatches.toggle;
                     const renderRow = (instance: ExtendedRangeInstance, opts: { indented?: boolean; groupId?: string; expanded?: boolean; idSuffix?: string } = {}) => {
                       const { indented = false, groupId, expanded = false, idSuffix = '' } = opts;
                       const fullAccess = canUseFullInstance(instance), canOpenDetail = canViewDetail(instance), name = getInstanceDisplayName(instance);
@@ -496,7 +500,7 @@ const RangeInstancesScreenList = memo(function RangeInstancesScreenList({
                     };
 
                     const rows = pagedGroups.flatMap((group) => {
-                      const expanded = expandedBatches.includes(group.id);
+                      const expanded = expandedBatches.ids.includes(group.id);
                       if (!group.isBatch) {
                         const i = group.instances[0]!;
                         return [renderRow(i, { groupId: group.id, expanded }), ...(expanded ? [renderRow(i, { indented: true, idSuffix: '-member' })] : [])];

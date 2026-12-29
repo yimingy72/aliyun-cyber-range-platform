@@ -29,6 +29,12 @@ export function isUnauthorizedAdminError(error: unknown) {
   return error instanceof AdminApiError && error.status === 401;
 }
 
+export function formatAdminMinute(value?: string | null, fallback = '—') {
+  if (!value) return fallback;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? fallback : adminMinuteFormatter.format(date);
+}
+
 export function formatAdminDateTime(value?: string | null) {
   if (!value) {
     return '暂无';

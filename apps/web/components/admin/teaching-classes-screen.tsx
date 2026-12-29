@@ -31,6 +31,7 @@ import { AdminPaginatedList } from './shared/admin-paginated-list';
 import styles from './teaching-lists.module.css';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController, useDebouncedSearch, useMountedRef } from './shared/use-async-helpers';
 import { localDateTime, teachingClassStatus } from './teaching-display';
 import { teachingErrorMessage, TeachingReadOnlyNotice, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { useAdminData } from './use-admin-data';
@@ -95,8 +96,7 @@ function TeachingClassesContent({ context, initialQuery, routeReady }: { context
   const [classSheet, setClassSheet] = useState<{ row: TeachingClass; mode: 'edit' | 'teachers' } | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const alive = useMountedRef();
   const canCreate = ready && session.isReady && Boolean(session.token) && profile?.id === session.profile?.id
     && canCreateTeachingClass(profile, workspace);
   const params = new URLSearchParams();
@@ -216,28 +216,18 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
   const [expiresAt, setExpiresAt] = useState(original ? localDateTime(original.expiresAt).replace(' ', 'T') : '');
   const [teachers, setTeachers] = useState<TeachingTeacher[]>([]);
   const [teacherQuery, setTeacherQuery] = useState('');
-  const [candidates, setCandidates] = useState<TeachingTeacher[]>([]);
-  const [candidateError, setCandidateError] = useState<string | null>(null);
-  const [candidateLoading, setCandidateLoading] = useState(false);
-  const [candidateAttempt, setCandidateAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [submitted, setSubmitted] = useState<ClassCreateRequest | null>(original);
-  const request = useRef<AbortController | null>(null);
+  const request = useAbortController();
   const running = useRef(false);
   const completed = useRef(false);
-  useEffect(() => () => request.current?.abort(), []);
   const leave = useUnsavedChanges({ when: () => !submitted && !completed.current && Boolean(name || expiresAt || teachers.length), onClose, pending });
-  useEffect(() => {
-    if (submitted || candidates.some(item => item.id === teacherQuery)) return;
-    const controller = new AbortController();
-    setCandidateLoading(true);
-    const timer = setTimeout(() => { setCandidateError(null); void fetchTeachingCreateTeacherCandidates(resolveAdminApiBaseUrl(), token, teacherQuery, { workspaceId, signal: controller.signal })
-      .then(rows => { if (!controller.signal.aborted) setCandidates(rows.filter(item => item.id !== actorId || mustChooseTeacher)); })
-      .catch(failure => { if (!controller.signal.aborted) { setCandidates([]); setCandidateError(failure instanceof Error ? failure.message : '老师候选加载失败。'); } })
-      .finally(() => { if (!controller.signal.aborted) setCandidateLoading(false); }); }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [token, workspaceId, teacherQuery, actorId, mustChooseTeacher, submitted, candidateAttempt]);
+  const { items: candidates, error: candidateError, loading: candidateLoading, retry: retryCandidates } = useDebouncedSearch(
+    !submitted, teacherQuery,
+    async (q, signal) => (await fetchTeachingCreateTeacherCandidates(resolveAdminApiBaseUrl(), token, q, { workspaceId, signal })).filter(item => item.id !== actorId || mustChooseTeacher),
+    { fallbackError: '老师候选加载失败。', depsKey: `${token}:${workspaceId}:${actorId}:${mustChooseTeacher}` },
+  );
   const selected = candidates.find(item => item.id === teacherQuery);
   const expiry = parseLocalDate(expiresAt);
   async function create() {
@@ -246,7 +236,7 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
     if (!submitted && (!input.name || expiry.getTime() <= Date.now() || mustChooseTeacher && !input.teacherIds.length)) return;
     try { sessionStorage.setItem(storageKey, JSON.stringify(input)); } catch { setError('无法保存本次创建记录，请检查浏览器存储后重试。'); return; }
     setSubmitted(input); running.current = true; setPending(true); setError(null);
-    const controller = new AbortController(); request.current = controller;
+    const controller = request.nextSignal();
     try {
       const row = await createTeachingClass(resolveAdminApiBaseUrl(), token, input.name, input.expiresAt, { workspaceId, signal: controller.signal, teacherIds: input.teacherIds, operationId: input.operationId });
       if (!controller.signal.aborted) { sessionStorage.removeItem(storageKey); completed.current = true; onCreated(row); }
@@ -268,7 +258,7 @@ function TeachingClassCreateDialog({ token, workspaceId, actorId, isPlatformAdmi
           <Button variant="outline" disabled={!selected || pending} onClick={() => { if (selected) { setTeachers(rows => [...rows, selected]); setTeacherQuery(''); } }}>添加</Button>
         </div></AdminFormField>
         {teachers.length > 0 && <ul className="grid gap-2">{teachers.map(teacher => <li key={teacher.id} className="flex items-center justify-between text-sm"><span>{teacher.displayName || teacher.loginUsername}</span><Button variant="ghost" size="sm" onClick={() => setTeachers(rows => rows.filter(item => item.id !== teacher.id))}>移除</Button></li>)}</ul>}
-        {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={() => setCandidateAttempt(value => value + 1)}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找老师" /> : null}
+        {candidateError ? <AdminNotice tone="error" actions={<Button size="sm" variant="outline" onClick={retryCandidates}>重试老师候选</Button>}>{teachingErrorMessage(candidateError, isPlatformAdmin)}</AdminNotice> : candidateLoading ? <ContentActivity label="正在查找老师" /> : null}
       </div>}
     </div>
   </div></TeachingConfigSheet>{leave.confirmation}</>;

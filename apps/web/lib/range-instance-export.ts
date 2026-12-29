@@ -1,5 +1,7 @@
+import { escapeCsvCell } from '@aliyun-cyber-range/scenario-runtime';
 import type { RangeInstance, RangeInstanceDetail } from './admin-types';
 import { formatAdminDateTime } from './admin-screen';
+import { downloadCsv } from './ui-utils';
 
 type Access = Pick<RangeInstance, 'id' | 'runtimeCredentials'>;
 export type RangeExportItem = { detail: RangeInstanceDetail; access?: Access };
@@ -29,11 +31,6 @@ function publicPorts(detail: RangeInstanceDetail, nodeId: string) {
     .map(entry => `${String(entry.protocol).toUpperCase()} ${entry.externalPort} → ${entry.internalPort}`).join(' / ');
 }
 
-function csvCell(value: string) {
-  const safe = /^[\s\u0000-\u001f]*[=+@-]/.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
-}
-
 export function rangeInstancesCsv(batchName: string, items: RangeExportItem[], includeCredentials = false) {
   const header = ['批次', '编排实例 ID', '编排实例名', '所属靶场', '平台状态', '公网 IP（DNAT IP）', '节点 ID', '节点名', '镜像',
     '节点私网 IP（平台配置）', '公网端口映射', '创建时间', '到期时间', ...(includeCredentials ? ['账号', '密码'] : [])];
@@ -51,15 +48,9 @@ export function rangeInstancesCsv(batchName: string, items: RangeExportItem[], i
         ...(includeCredentials ? [credential?.username ?? '', credential?.password ?? ''] : [])]);
     }
   }
-  return '\uFEFF' + lines.map(line => line.map(csvCell).join(',')).join('\r\n');
+  return '\uFEFF' + lines.map(line => line.map(cell => escapeCsvCell(cell)).join(',')).join('\r\n');
 }
 
 export function downloadRangeInstancesCsv(name: string, contents: string) {
-  const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8;' }));
-  const link = document.createElement('a');
-  try {
-    link.href = url;
-    link.download = `${name.trim().replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_') || 'range-instances'}-ranges.csv`;
-    document.body.appendChild(link); link.click();
-  } finally { link.remove(); URL.revokeObjectURL(url); }
+  downloadCsv(contents, `${name.trim().replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_') || 'range-instances'}-ranges.csv`);
 }

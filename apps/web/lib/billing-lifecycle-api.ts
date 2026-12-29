@@ -1,4 +1,4 @@
-import { apiRequest } from './api-client';
+import { apiRequest, type QueryParams } from './api-client';
 
 export type BillingRange = { startAt: string; endAt: string };
 export type BillingRequestContext = { apiBaseUrl: string; token: string; workspaceId: string | null; principalKey?: string };
@@ -6,97 +6,43 @@ export type BillingDocumentStatus = 'issued' | 'partial' | 'unissued' | 'not_app
 export type BillingAmount = { currency: string; pretaxAmount: number; pretaxAmountExact?: string };
 
 export type BillingEntry = {
-  id: string;
-  kind: 'single' | 'range' | 'platform_image' | 'platform_bucket' | 'resource' | 'platform_import';
-  name: string;
-  ownerUserId: string | null;
-  ownerUsername: string | null;
-  batch: { id: string; name: string } | null;
-  createdAt: string;
-  instanceStatus: string | null;
-  plannedExpiresAt: string | null;
-  releaseConfirmedAt: string | null;
+  id: string; kind: 'single' | 'range' | 'platform_image' | 'platform_bucket' | 'resource' | 'platform_import';
+  name: string; ownerUserId: string | null; ownerUsername: string | null; batch: { id: string; name: string } | null;
+  createdAt: string; instanceStatus: string | null; plannedExpiresAt: string | null; releaseConfirmedAt: string | null;
   lifecycleStatus: 'creating' | 'active' | 'partially_released' | 'released' | 'failed' | 'allocation_ended';
   reconciliationStatus: 'waiting' | 'no_bill' | 'partial' | 'current' | 'query_error' | 'source_pending';
-  amounts: BillingAmount[];
-  resourceCount: number;
-  pendingResourceCount: number;
-  lastQueriedAt: string | null;
-  lastVerifiedAt: string | null;
-  coveredThrough: string | null;
-  coveredByEntryId?: string | null;
-  issueMessage?: string | null;
-  sourceImportJobIds?: string[];
-  sourcePackedImageArtifactIds?: string[];
-  sourceInstanceId?: string | null;
-  sourceInstanceName?: string | null;
-  billingStatus?: BillingDocumentStatus;
-  billingNotRequired?: boolean;
-  rowType?: 'entry' | 'batch';
-  members?: BillingEntry[];
+  amounts: BillingAmount[]; resourceCount: number; pendingResourceCount: number;
+  lastQueriedAt: string | null; lastVerifiedAt: string | null; coveredThrough: string | null;
+  coveredByEntryId?: string | null; issueMessage?: string | null; sourceImportJobIds?: string[];
+  sourcePackedImageArtifactIds?: string[]; sourceInstanceId?: string | null; sourceInstanceName?: string | null;
+  billingStatus?: BillingDocumentStatus; billingNotRequired?: boolean; rowType?: 'entry' | 'batch'; members?: BillingEntry[];
 };
 
 export type BillingResource = {
-  ledgerId: string;
-  cloudResourceId: string;
-  cloudResourceType: string;
-  cloudProvider: string;
-  regionId: string;
-  billingStartAt: string;
-  releasedAt: string | null;
-  allocationEndedAt?: string | null;
+  ledgerId: string; cloudResourceId: string; cloudResourceType: string; cloudProvider: string; regionId: string;
+  billingStartAt: string; releasedAt: string | null; allocationEndedAt?: string | null;
   state: 'awaiting_query' | 'no_bill' | 'issued' | 'partial' | 'covered_by_parent' | 'query_error' | 'source_pending';
-  amounts: BillingAmount[];
-  coveredThrough: string | null;
-  lastQueriedAt: string | null;
-  lastVerifiedAt: string | null;
-  reasonCode: string | null;
-  reasonMessage: string | null;
-  nextQueryAt: string | null;
-  parentBillingResourceId: string | null;
-  queryTaskId?: string | null;
-  lastQueryAttemptId?: string | null;
+  amounts: BillingAmount[]; coveredThrough: string | null; lastQueriedAt: string | null; lastVerifiedAt: string | null;
+  reasonCode: string | null; reasonMessage: string | null; nextQueryAt: string | null;
+  parentBillingResourceId: string | null; queryTaskId?: string | null; lastQueryAttemptId?: string | null;
 };
 
 export type BillingEvent = {
-  id: string;
-  type: string;
-  title: string;
-  status: string;
-  at: string;
-  previousExpiresAt?: string | null;
-  requestedExpiresAt?: string | null;
-  effectiveExpiresAt?: string | null;
+  id: string; type: string; title: string; status: string; at: string;
+  previousExpiresAt?: string | null; requestedExpiresAt?: string | null; effectiveExpiresAt?: string | null;
 };
 
 export type BillingEntriesResult = BillingRange & {
-  version: 2;
-  mode: 'legacy' | 'shadow' | 'resource';
-  billingSource?: 'internal_estimate' | string;
-  billingSourceLabel?: string;
-  pricingStatus?: 'configured' | 'unconfigured';
-  pricingStatusLabel?: string;
-  items: BillingEntry[];
-  page: number;
-  pageSize: 20 | 50 | 100;
-  total: number;
+  version: 2; mode: 'legacy' | 'shadow' | 'resource';
+  billingSource?: 'internal_estimate' | string; billingSourceLabel?: string;
+  pricingStatus?: 'configured' | 'unconfigured'; pricingStatusLabel?: string;
+  items: BillingEntry[]; page: number; pageSize: 20 | 50 | 100; total: number;
   currencyTotals: Array<BillingAmount & { userPretaxAmount: number; platformPretaxAmount: number; userPretaxAmountExact?: string; platformPretaxAmountExact?: string }>;
-  pendingResourceCount: number;
-  pendingEntryCount?: number;
-  entryTotal?: number;
-  rowTotal?: number;
-  billingStatusCounts?: Partial<Record<BillingDocumentStatus,number>>;
-  filteredAmounts?: BillingAmount[];
+  pendingResourceCount: number; pendingEntryCount?: number; entryTotal?: number; rowTotal?: number;
+  billingStatusCounts?: Partial<Record<BillingDocumentStatus, number>>; filteredAmounts?: BillingAmount[];
   integrity?: { bookedRows: number; representedRows: number; unrepresentedRows: number };
-  queryStatus: {
-    lastRunAt: string | null;
-    nextRunAt: string | null;
-    queuedCount: number;
-    runningCount: number;
-    errorCount: number;
-    errorResourceCount?: number;
-  };
-  batchSummaries?: Array<{id: string; name: string; memberCount: number; pendingResourceCount: number; pendingEntryCount?: number; amounts: BillingAmount[]}>;
+  queryStatus: { lastRunAt: string | null; nextRunAt: string | null; queuedCount: number; runningCount: number; errorCount: number; errorResourceCount?: number };
+  batchSummaries?: Array<{ id: string; name: string; memberCount: number; pendingResourceCount: number; pendingEntryCount?: number; amounts: BillingAmount[] }>;
 };
 export type BillingCharge = { id: string; resourceId: string; resourceType: string; name: string; category: string;
   status: 'issued' | 'unissued' | 'unknown' | 'not_returned'; amounts: BillingAmount[]; usage: string | null; usageUnit: string | null;
@@ -127,47 +73,54 @@ export function readCachedBillingEntries(context: BillingRequestContext, query: 
 export function readCachedBillingDetail(context: BillingRequestContext, id: string, range: BillingRange) { return detailsCache.get(cacheKey(context,[id,range.startAt,range.endAt]))?.value; }
 export function clearBillingReadCache() { entriesCache.clear(); detailsCache.clear(); generations.clear(); }
 
-export async function fetchBillingEntries(context: BillingRequestContext, query: BillingEntriesQuery, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
-  const key = cacheKey(context, query), cached = entriesCache.get(key);
+async function cachedBillingFetch<T>(
+  cache: Map<string, { at: number; value: T }>,
+  context: BillingRequestContext,
+  keyData: unknown,
+  path: string,
+  query: QueryParams,
+  signal?: AbortSignal,
+  options: { refresh?: boolean } = {},
+): Promise<T> {
+  const key = cacheKey(context, keyData);
+  const cached = cache.get(key);
   if (!options.refresh && cached && Date.now() - cached.at < 30_000) return cached.value;
   const generation = ++cacheSequence;
   generations.set(key, generation);
   try {
-    const value = await apiRequest<BillingEntriesResult>(context.apiBaseUrl, context.token, '/admin/billing/entries', {
-      query: {
-        startAt: query.startAt,
-        endAt: query.endAt,
-        view: query.view,
-        userId: query.view === 'user' ? query.userId : undefined,
-        page: query.page,
-        pageSize: query.pageSize,
-        groupBy: query.groupBy,
-        billStatus: query.billStatus,
-      },
+    const value = await apiRequest<T>(context.apiBaseUrl, context.token, path, {
+      query,
       workspaceId: context.workspaceId,
       headers: options.refresh ? { 'cache-control': 'no-cache' } : undefined,
       cache: 'no-store',
       signal,
     });
-    if (!signal?.aborted && generations.get(key) === generation) { entriesCache.set(key, { at: Date.now(), value }); trim(entriesCache); }
+    if (!signal?.aborted && generations.get(key) === generation) {
+      cache.set(key, { at: Date.now(), value });
+      trim(cache);
+    }
     return value;
-  } finally { if (generations.get(key) === generation) generations.delete(key); }
+  } finally {
+    if (generations.get(key) === generation) generations.delete(key);
+  }
 }
 
-export async function fetchBillingEntryDetail(context: BillingRequestContext, entryId: string, range: BillingRange, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
-  const key = cacheKey(context, [entryId, range.startAt, range.endAt]), cached = detailsCache.get(key);
-  if (!options.refresh && cached && Date.now() - cached.at < 30_000) return cached.value;
-  const generation = ++cacheSequence;
-  generations.set(key, generation);
-  try {
-    const value = await apiRequest<BillingEntryDetail>(context.apiBaseUrl, context.token, `/admin/billing/entries/${encodeURIComponent(entryId)}`, {
-      query: { startAt: range.startAt, endAt: range.endAt },
-      workspaceId: context.workspaceId,
-      headers: options.refresh ? { 'cache-control': 'no-cache' } : undefined,
-      cache: 'no-store',
-      signal,
-    });
-    if (!signal?.aborted && generations.get(key) === generation) { detailsCache.set(key, { at: Date.now(), value }); trim(detailsCache); }
-    return value;
-  } finally { if (generations.get(key) === generation) generations.delete(key); }
+export function fetchBillingEntries(context: BillingRequestContext, query: BillingEntriesQuery, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
+  return cachedBillingFetch(entriesCache, context, query, '/admin/billing/entries', {
+    startAt: query.startAt,
+    endAt: query.endAt,
+    view: query.view,
+    userId: query.view === 'user' ? query.userId : undefined,
+    page: query.page,
+    pageSize: query.pageSize,
+    groupBy: query.groupBy,
+    billStatus: query.billStatus,
+  }, signal, options);
+}
+
+export function fetchBillingEntryDetail(context: BillingRequestContext, entryId: string, range: BillingRange, signal?: AbortSignal, options: { refresh?: boolean } = {}) {
+  return cachedBillingFetch(detailsCache, context, [entryId, range.startAt, range.endAt], `/admin/billing/entries/${encodeURIComponent(entryId)}`, {
+    startAt: range.startAt,
+    endAt: range.endAt,
+  }, signal, options);
 }

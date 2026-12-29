@@ -2,6 +2,7 @@
 
 import { LearnerTaskNavigationContext, type LearnerTaskNavigation } from './theory/learner-task-navigation';
 import { AdminNotice } from './shared/admin-notice';
+import { useLatestRef } from './shared/use-async-helpers';
 import type { ComponentProps, ReactNode, PointerEvent } from 'react';
 import dynamic from 'next/dynamic';
 import { AdminRouteIntentContext, AdminRouteLink as Link } from './shared/admin-route-link';
@@ -9,22 +10,11 @@ import { AdminRoutePlaceholder, AdminRouteTitleContext, ContentActivity } from '
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from 'react';
 import { BookOpen, ClipboardList, Boxes, ChevronRight, FileText, House, Layers, LayoutGrid, MenuIcon, Plug, Receipt, Server, Settings, ShieldCheck, CircleUserRound, KeyRound, LogOut, Users, Workflow } from 'lucide-react';
-
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
-import {
-  buildAdminOidcLogoutUrl,
-  clearPendingAdminOidcLogin,
-  parseAdminOidcSessionPayload,
-  readAdminOidcTokenExpiresAt,
-  refreshAdminOidcToken,
-} from '../../lib/admin-oidc';
+import { buildAdminOidcLogoutUrl, clearPendingAdminOidcLogin, parseAdminOidcSessionPayload, readAdminOidcTokenExpiresAt, refreshAdminOidcToken } from '../../lib/admin-oidc';
 import { resolveAdminOidcClientId, resolveAdminOidcIssuer } from '../../lib/admin-oidc-config';
-import {
-  invalidateAdminSessionForLogout,
-  readAdminSession,
-  writeAdminSession,
-} from '../../lib/admin-auth-storage';
+import { invalidateAdminSessionForLogout, readAdminSession, writeAdminSession } from '../../lib/admin-auth-storage';
 import { AdminScreenCacheProvider, type AdminScreenCacheContextValue } from '../../lib/admin-screen-cache';
 import { AdminPageCache, isClientDirectory, isDirectAdminEntry, preloadAdminScreen } from './admin-page-cache';
 import { contentCatalogSurface } from '../../lib/teaching-content-paths';
@@ -44,74 +34,33 @@ import './admin-workspace-shell.css';
 
 const AccountPasswordDialog = dynamic(() => import('./account-password-dialog').then(module => module.AccountPasswordDialog));
 
-type AdminWorkspaceShellProps = {
-  children: ReactNode;
-};
-
-interface AdminNavigationItem {
-  href: string;
-  label: string;
-  icon: typeof Boxes;
-}
-
-type AdminNavigationProps = {
-  items: readonly AdminNavigationItem[];
-  pathname: string;
-  pendingHref: string | null;
-  workbench?: boolean;
-};
+type AdminWorkspaceShellProps = { children: ReactNode };
+type AdminNavigationItem = { href: string; label: string; icon: typeof Boxes };
+type AdminNavigationProps = { items: readonly AdminNavigationItem[]; pathname: string; pendingHref: string | null; workbench?: boolean };
 
 const NAV_ICONS = {
-  '/admin/image-center': Layers,
-  '/admin/instances': Server,
-  '/admin/scenarios': Workflow,
-  '/admin/ranges': Boxes,
-  '/admin/billing': Receipt,
-  '/admin/billing/classes': Receipt,
-  '/admin/teaching/billing': Receipt,
-  '/admin/workbench': House,
-  '/admin/workbench/accounts': Users,
-  '/admin/workbench/roles': ShieldCheck,
-  '/admin/workbench/audit': FileText,
-  '/admin/workbench/settings': Settings,
-  '/admin/workbench/mcp': Plug,
-  '/admin/teaching/classes': Users,
-  '/admin/teaching/learners': Users,
-  '/admin/teaching/teachers': Users,
-  '/admin/teaching/papers': FileText,
-  '/admin/teaching/questions': BookOpen,
-  '/admin/teaching/tasks': ClipboardList,
-  '/admin/teaching/instances': Server,
-  '/admin/teaching/ranges': Boxes,
-  '/admin/assessment': ClipboardList,
-  '/admin/assessment/practice': Boxes,
-  '/admin/assessment/records': Receipt,
+  '/admin/image-center': Layers, '/admin/instances': Server, '/admin/scenarios': Workflow, '/admin/ranges': Boxes,
+  '/admin/billing': Receipt, '/admin/billing/classes': Receipt, '/admin/teaching/billing': Receipt,
+  '/admin/workbench': House, '/admin/workbench/accounts': Users, '/admin/workbench/roles': ShieldCheck,
+  '/admin/workbench/audit': FileText, '/admin/workbench/settings': Settings, '/admin/workbench/mcp': Plug,
+  '/admin/teaching/classes': Users, '/admin/teaching/learners': Users, '/admin/teaching/teachers': Users,
+  '/admin/teaching/papers': FileText, '/admin/teaching/questions': BookOpen, '/admin/teaching/tasks': ClipboardList,
+  '/admin/teaching/instances': Server, '/admin/teaching/ranges': Boxes,
+  '/admin/assessment': ClipboardList, '/admin/assessment/practice': Boxes, '/admin/assessment/records': Receipt,
 } as const;
 
-const MODULE_ICONS = {
-  workbench: LayoutGrid,
-  range: Layers,
-  teaching: Users,
-  assessment: ClipboardList,
-};
-
+const MODULE_ICONS = { workbench: LayoutGrid, range: Layers, teaching: Users, assessment: ClipboardList };
+const PRELOADABLE_DIRECTORIES = new Set(['/admin/workbench', '/admin/workbench/accounts', '/admin/ranges', '/admin/teaching/tasks', '/admin/assessment', '/admin/assessment/practice']);
 const ROUTE_PREVIEW_DELAY_MS = 80;
-// One related list per source. The active list gets the network and the main thread first.
 const relatedDirectory: Record<string, string> = {
-  '/admin/workbench/accounts': '/admin/workbench',
-  '/admin/workbench/roles': '/admin/workbench/accounts',
-  '/admin/scenarios': '/admin/ranges',
-  '/admin/instances': '/admin/ranges',
-  '/admin/ranges': '/admin/instances',
-  '/admin/teaching/classes': '/admin/teaching/tasks',
-  '/admin/teaching/papers': '/admin/teaching/tasks',
-  '/admin/assessment': '/admin/assessment/practice',
-  '/admin/assessment/practice': '/admin/assessment',
+  '/admin/workbench/accounts': '/admin/workbench', '/admin/workbench/roles': '/admin/workbench/accounts',
+  '/admin/scenarios': '/admin/ranges', '/admin/instances': '/admin/ranges', '/admin/ranges': '/admin/instances',
+  '/admin/teaching/classes': '/admin/teaching/tasks', '/admin/teaching/papers': '/admin/teaching/tasks',
+  '/admin/assessment': '/admin/assessment/practice', '/admin/assessment/practice': '/admin/assessment',
 };
 
-function routeLink(target: EventTarget | null) {
-  return target instanceof Element ? target.closest<HTMLAnchorElement>('a[data-admin-route-intent]') : null;
-}
+const routeLink = (target: EventTarget | null) =>
+  target instanceof Element ? target.closest<HTMLAnchorElement>('a[data-admin-route-intent]') : null;
 
 function loginHrefForPage(pathname: string) {
   const { search, hash } = window.location;
@@ -122,10 +71,7 @@ function loginHrefForPage(pathname: string) {
 function isNavigationItemActive(pathname: string, href: string) {
   if (pathname === '/admin/teaching/imports' || pathname.startsWith('/admin/teaching/imports/')) return href === '/admin/teaching/learners';
   if (href === '/admin/assessment' && ['/admin/assessment/records', '/admin/assessment/practice'].includes(pathname)) return false;
-  if (href === '/admin' || href === '/admin/workbench') {
-    return pathname === href;
-  }
-
+  if (href === '/admin' || href === '/admin/workbench') return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -134,32 +80,43 @@ function RelatedInstanceLink({ href, ...props }: ComponentProps<typeof Link>) {
   return <Link {...props} href={source === 'all' ? href : `${href}?source=${source}`} />;
 }
 
+function ModuleNav({ links, currentModule, pendingHref, mobile = false }: {
+  links: ReturnType<typeof moduleLinks>; currentModule?: string; pendingHref?: string | null; mobile?: boolean;
+}) {
+  return (
+    <nav aria-label="业务模块" className={mobile ? 'admin-mobile-module-nav' : 'cel-breadcrumb admin-module-nav'}>
+      {links.map((link) => {
+        const Icon = MODULE_ICONS[link.module];
+        return (
+          <Link key={link.module} href={link.href} data-area-tone={moduleTones[link.module]}
+            aria-busy={!mobile && pendingHref === link.href ? true : undefined}
+            aria-current={currentModule === link.module ? 'page' : undefined} prefetch={false} scroll={false}>
+            <Icon aria-hidden="true" className={mobile ? 'size-[18px] shrink-0' : 'admin-module-icon hidden shrink-0'} />
+            {link.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
 function AdminNavigation({ items, pathname, pendingHref, workbench = false }: AdminNavigationProps) {
   const renderLinks = (links: readonly AdminNavigationItem[]) =>
-      links.map((item) => {
-        const isActive = isNavigationItemActive(pathname, item.href);
-        const isPending = pendingHref === item.href;
-        const NavLink = (pathname === '/admin/instances' && item.href === '/admin/ranges') ||
-          (pathname === '/admin/ranges' && item.href === '/admin/instances') ? RelatedInstanceLink : Link;
-
-        return (
-          <NavLink
-            key={item.href}
-            data-slot="admin-navigation-item"
-            aria-busy={isPending || undefined}
-            aria-current={isActive ? 'page' : undefined}
-            className="admin-section-link"
-            data-pending={isPending || undefined}
-            href={item.href}
-            prefetch={false}
-            scroll={false}
-          >
-            <item.icon aria-hidden="true" size={18} />
-            <span>{workbench && item.href === '/admin/workbench' ? '工作台总览' : item.label}</span>
-            {isActive && <ChevronRight aria-hidden="true" className="ml-auto" size={15} />}
-          </NavLink>
-        );
-      });
+    links.map((item) => {
+      const isActive = isNavigationItemActive(pathname, item.href);
+      const isPending = pendingHref === item.href;
+      const NavLink = (pathname === '/admin/instances' && item.href === '/admin/ranges')
+        || (pathname === '/admin/ranges' && item.href === '/admin/instances') ? RelatedInstanceLink : Link;
+      return (
+        <NavLink key={item.href} data-slot="admin-navigation-item" aria-busy={isPending || undefined}
+          aria-current={isActive ? 'page' : undefined} className="admin-section-link"
+          data-pending={isPending || undefined} href={item.href} prefetch={false} scroll={false}>
+          <item.icon aria-hidden="true" size={18} />
+          <span>{workbench && item.href === '/admin/workbench' ? '工作台总览' : item.label}</span>
+          {isActive && <ChevronRight aria-hidden="true" className="ml-auto" size={15} />}
+        </NavLink>
+      );
+    });
 
   const groups = [
     { label: '我的工作台', links: items.filter(item => item.href === '/admin/workbench') },
@@ -169,9 +126,7 @@ function AdminNavigation({ items, pathname, pendingHref, workbench = false }: Ad
   return (
     <nav aria-label="后台导航" className="admin-section-nav">
       {workbench ? groups.filter(group => group.links.length > 0).map(({ label, links }) => (
-        <div className="workbench-nav-group" key={label} role="group" aria-label={label}>
-          {renderLinks(links)}
-        </div>
+        <div className="workbench-nav-group" key={label} role="group" aria-label={label}>{renderLinks(links)}</div>
       )) : renderLinks(items)}
     </nav>
   );
@@ -220,8 +175,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
   const [isNavigationOpen, setIsNavigationOpen] = useState(false);
   const [intentHref, showDestination] = useOptimistic(pathname);
   const [routing, startNavigation] = useTransition();
-  const routingRef = useRef(routing);
-  routingRef.current = routing;
+  const routingRef = useLatestRef(routing);
   const displayPath = intentHref.split(/[?#]/, 1)[0]!;
   const pendingHref = displayPath !== pathname ? displayPath : null;
   const [isRenewingSession, setIsRenewingSession] = useState(false);
@@ -243,16 +197,13 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
   const pathAllowed = canAccessAdminPath(navigationProfile, pathname, navigationContext);
   const visibleNavigationItems = useMemo(() => (currentModule ? navigationForModule(currentModule, navigationProfile, navigationContext) : [])
     .map(item => ({ ...item, icon: NAV_ICONS[item.href as keyof typeof NAV_ICONS] ?? Boxes })), [currentModule, navigationProfile, navigationContext]);
-  const hideEmptyNavigation = Boolean(cloudWorkspace?.profile && cloudWorkspace.profile.id === session.profile?.id
-    && visibleNavigationItems.length === 0);
+  const hideEmptyNavigation = Boolean(cloudWorkspace?.profile && cloudWorkspace.profile.id === session.profile?.id && visibleNavigationItems.length === 0);
   const showModuleShell = availableModuleLinks.length > 0 && !hideEmptyNavigation;
   const isWorkbenchShell = routeModule === 'workbench' && currentModule === 'workbench' && !hideEmptyNavigation;
   const [activeTask, setActiveTask] = useState<LearnerTaskNavigation | null>(null);
   const isTaskDetail = /^\/admin\/assessment\/(?!records$|practice$)[^/]+$/.test(pathname);
   const navigationPath = !pendingHref && isTaskDetail
-    ? activeTask?.pathname === pathname
-      ? activeTask.kind === 'practice' ? '/admin/assessment/practice' : '/admin/assessment'
-      : ''
+    ? (activeTask?.pathname === pathname ? (activeTask.kind === 'practice' ? '/admin/assessment/practice' : '/admin/assessment') : '')
     : displayPath;
   const routeTitle = displayPath === '/admin/workbench' ? (isWorkspaceAdmin ? '平台工作台' : '工作台')
     : displayPath === '/admin/teaching/classes' ? '班级管理'
@@ -263,15 +214,12 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
     (workspaceId || allowsMissingWorkspace(pendingHref)) && canAccessAdminPath(navigationProfile, pendingHref, navigationContext) ? pendingHref : undefined;
   const waitingForDestination = Boolean(pendingHref && !directEntry && contentCatalogSurface(pathname) !== contentCatalogSurface(displayPath));
   const tokenExpiresAt = useMemo(() => session.token ? readAdminOidcTokenExpiresAt(session.token) : null, [session.token]);
-  const access = useMemo(() => JSON.stringify([navigationProfile?.role, navigationProfile?.rbacMode, navigationProfile?.modules, navigationProfile?.permissions,
+  const access = useMemo(() => JSON.stringify([
+    navigationProfile?.role, navigationProfile?.rbacMode, navigationProfile?.modules, navigationProfile?.permissions,
     navigationProfile?.isPlatformManager, navigationProfile?.cloudWorkspaceId, navigationProfile?.permissionGrants,
-    navigationProfile?.learnerLogin?.classId, navigationProfile?.currentClass?.expiresAt]), [navigationProfile]);
-  const shouldRenewNow = Boolean(
-    session.token &&
-      session.refreshToken &&
-      tokenExpiresAt !== null &&
-      tokenExpiresAt - Date.now() <= SESSION_REFRESH_BUFFER_MS,
-  );
+    navigationProfile?.learnerLogin?.classId, navigationProfile?.currentClass?.expiresAt,
+  ]), [navigationProfile]);
+  const shouldRenewNow = Boolean(session.token && session.refreshToken && tokenExpiresAt !== null && tokenExpiresAt - Date.now() <= SESSION_REFRESH_BUFFER_MS);
 
   useEffect(() => {
     if (session.token && pathAllowed) {
@@ -284,7 +232,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
     const cache = navigationCache.current;
     const token = session.token;
     if (!cache || !token || !navigationProfile || !cloudWorkspace?.isReady || cloudWorkspace.isSwitching || target.search || target.hash) return;
-    if (!['/admin/workbench', '/admin/workbench/accounts', '/admin/ranges', '/admin/teaching/tasks', '/admin/assessment', '/admin/assessment/practice'].includes(target.pathname)) return;
+    if (!PRELOADABLE_DIRECTORIES.has(target.pathname)) return;
     void import('./preload-directory').then(module => {
       if (navigationCache.current !== cache || readAdminSession()?.token !== token) return;
       return module.preloadDirectory(target.pathname, cache, resolveAdminApiBaseUrl(), token, navigationProfile, workspaceId).then(() => {
@@ -348,57 +296,32 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
   }
 
   async function renewSession() {
-    if (loggingOutRef.current || renewingRef.current || !session.refreshToken) {
-      return;
-    }
-
+    if (loggingOutRef.current || renewingRef.current || !session.refreshToken) return;
     renewingRef.current = true;
     setIsRenewingSession(true);
-
     const isCurrent = () => {
       const stored = readAdminSession();
       return !loggingOutRef.current && stored?.token === session.token && stored?.refreshToken === session.refreshToken
         && stored?.sessionGeneration === session.sessionGeneration;
     };
-
+    const redirectLogin = () => { session.logout(); router.replace(loginHrefForPage(window.location.pathname ?? pathname)); };
     try {
-      const tokenResponse = await refreshAdminOidcToken({
-        issuer: oidcIssuer,
-        clientId: oidcClientId,
-        refreshToken: session.refreshToken,
-      });
+      const tokenResponse = await refreshAdminOidcToken({ issuer: oidcIssuer, clientId: oidcClientId, refreshToken: session.refreshToken });
       const nextSession = tokenResponse ? parseAdminOidcSessionPayload(tokenResponse) : null;
-
-      if (!isCurrent()) {
-        return;
-      }
-
-      if (!nextSession) {
-        session.logout();
-        router.replace(loginHrefForPage(window.location.pathname ?? pathname));
-        return;
-      }
-
+      if (!isCurrent()) return;
+      if (!nextSession) { redirectLogin(); return; }
       const currentSession = readAdminSession();
-      if (!currentSession || currentSession.refreshToken !== session.refreshToken) {
-        return;
-      }
-
+      if (!currentSession || currentSession.refreshToken !== session.refreshToken) return;
       const profile = await fetchAuthenticatedAdminProfile(resolveAdminApiBaseUrl(), nextSession.token);
       if (!isCurrent()) return;
-
       writeAdminSession({
-        ...nextSession,
-        profile,
+        ...nextSession, profile,
         idToken: nextSession.idToken ?? currentSession.idToken,
         refreshToken: nextSession.refreshToken ?? currentSession.refreshToken,
         sessionGeneration: currentSession.sessionGeneration,
       });
     } catch {
-      if (isCurrent()) {
-        session.logout();
-        router.replace(loginHrefForPage(window.location.pathname ?? pathname));
-      }
+      if (isCurrent()) redirectLogin();
     } finally {
       renewingRef.current = false;
       setIsRenewingSession(false);
@@ -417,14 +340,7 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
   }, [isCallbackRoute, isLoginRoute, pathname, router, session.logout]);
 
   useEffect(() => {
-    if (
-      !loggingOutRef.current &&
-      !isLoginRoute &&
-      !isCallbackRoute &&
-      session.isReady &&
-      !session.token &&
-      !isRenewingSession
-    ) {
+    if (!loggingOutRef.current && !isLoginRoute && !isCallbackRoute && session.isReady && !session.token && !isRenewingSession) {
       router.replace(loginHrefForPage(pathname));
     }
   }, [isCallbackRoute, isLoginRoute, isRenewingSession, pathname, router, session.isReady, session.token]);
@@ -441,112 +357,52 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
       if (prepared && options.scroll === false && !routingRef.current && target.pathname !== window.location.pathname &&
         navigationCache.current && cloudWorkspace?.isReady && !cloudWorkspace.isSwitching &&
         isClientDirectory(window.location.pathname) && isClientDirectory(target.pathname)) {
-        // The page cache owns both screens and the shell restores their scroll.
-        // Next's native History integration updates pathname, query and back/forward together.
         if (options.replace) window.history.replaceState(null, '', href);
         else window.history.pushState(null, '', href);
         return;
       }
-      // Rendering a ready table in an optimistic lane makes the router wait for that same table twice.
       if (!prepared) showDestination(href);
       if (options.replace) router.replace(href, { scroll: options.scroll });
       else router.push(href, { scroll: options.scroll });
     });
     return true;
-  }, [navigationProfile, navigationContext, prepareDirectory, router, cloudWorkspace?.isReady, cloudWorkspace?.isSwitching, showDestination, startNavigation]);
+  }, [navigationProfile, navigationContext, prepareDirectory, router, cloudWorkspace?.isReady, cloudWorkspace?.isSwitching, showDestination, startNavigation, routingRef]);
 
   useEffect(() => {
-    if (renewalTimeoutRef.current !== null) {
-      window.clearTimeout(renewalTimeoutRef.current);
-      renewalTimeoutRef.current = null;
-    }
+    const clearTimer = () => {
+      if (renewalTimeoutRef.current !== null) { window.clearTimeout(renewalTimeoutRef.current); renewalTimeoutRef.current = null; }
+    };
+    clearTimer();
+    if (isLoginRoute || isCallbackRoute || !session.isReady || !session.token || !session.refreshToken || !tokenExpiresAt) return;
+    if (shouldRenewNow) { void renewSession(); return; }
 
-    if (isLoginRoute || isCallbackRoute || !session.isReady || !session.token || !session.refreshToken || !tokenExpiresAt) {
-      return;
-    }
-
-    if (shouldRenewNow) {
-      void renewSession();
-      return;
-    }
-
-    const delay = Math.max(tokenExpiresAt - Date.now() - SESSION_REFRESH_BUFFER_MS, 0);
-    renewalTimeoutRef.current = window.setTimeout(() => {
-      void renewSession();
-    }, delay);
-
+    renewalTimeoutRef.current = window.setTimeout(() => void renewSession(), Math.max(tokenExpiresAt - Date.now() - SESSION_REFRESH_BUFFER_MS, 0));
     const handleVisibilityOrFocus = () => {
       if (document.hidden) return;
       const currentExpiresAt = session.token ? readAdminOidcTokenExpiresAt(session.token) : null;
-
-      if (
-        session.refreshToken &&
-        currentExpiresAt !== null &&
-        currentExpiresAt - Date.now() <= SESSION_REFRESH_BUFFER_MS
-      ) {
-        void renewSession();
-      }
+      if (session.refreshToken && currentExpiresAt !== null && currentExpiresAt - Date.now() <= SESSION_REFRESH_BUFFER_MS) void renewSession();
     };
-
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-
-    return () => {
-      if (renewalTimeoutRef.current !== null) {
-        window.clearTimeout(renewalTimeoutRef.current);
-        renewalTimeoutRef.current = null;
-      }
-
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-    };
-  }, [
-    isCallbackRoute,
-    isLoginRoute,
-    oidcClientId,
-    oidcIssuer,
-    session.isReady,
-    session.refreshToken,
-    session.token,
-    shouldRenewNow,
-    tokenExpiresAt,
-  ]);
+    return () => { clearTimer(); window.removeEventListener('focus', handleVisibilityOrFocus); document.removeEventListener('visibilitychange', handleVisibilityOrFocus); };
+  }, [isCallbackRoute, isLoginRoute, oidcClientId, oidcIssuer, session.isReady, session.refreshToken, session.token, shouldRenewNow, tokenExpiresAt]);
 
   function logoutFromPlatform() {
-    if (loggingOutRef.current) {
-      return;
-    }
-
+    if (loggingOutRef.current) return;
     loggingOutRef.current = true;
     const logoutUrl = buildAdminOidcLogoutUrl({
-      issuer: oidcIssuer,
-      clientId: oidcClientId,
-      postLogoutRedirectUri: `${window.location.origin}/admin/login`,
-      idTokenHint: session.idToken,
+      issuer: oidcIssuer, clientId: oidcClientId,
+      postLogoutRedirectUri: `${window.location.origin}/admin/login`, idTokenHint: session.idToken,
     });
-
     invalidateAdminSessionForLogout();
     clearPendingAdminOidcLogin();
     window.location.assign(logoutUrl);
   }
 
-  if (isLoginRoute || isCallbackRoute) {
-    return <>{children}</>;
-  }
-
-  if (!session.isReady) {
-    return <AdminRoutePlaceholder label="正在恢复管理会话" />;
-  }
-
-  if ((isRenewingSession || shouldRenewNow) && !hasRenderedWorkspaceRef.current) {
-    return <AdminRoutePlaceholder label="正在续期管理会话" />;
-  }
-
-  if (!session.token) {
-    hasRenderedWorkspaceRef.current = false;
-    return null;
-  }
-
+  if (isLoginRoute || isCallbackRoute) return <>{children}</>;
+  if (!session.isReady) return <AdminRoutePlaceholder label="正在恢复管理会话" />;
+  if ((isRenewingSession || shouldRenewNow) && !hasRenderedWorkspaceRef.current) return <AdminRoutePlaceholder label="正在续期管理会话" />;
+  if (!session.token) { hasRenderedWorkspaceRef.current = false; return null; }
   hasRenderedWorkspaceRef.current = true;
 
   return (
@@ -603,37 +459,12 @@ function AdminWorkspaceShellContent({ children }: AdminWorkspaceShellProps) {
                     <PlatformBrand compact />
                   </SheetTitle>
                 </SheetHeader>
-                <nav aria-label="业务模块" className="admin-mobile-module-nav">
-                  {availableModuleLinks.map(link => {
-                    const Icon = MODULE_ICONS[link.module];
-                    return <Link key={link.module} href={link.href} data-area-tone={moduleTones[link.module]}
-                      aria-current={currentModule === link.module ? 'page' : undefined} prefetch={false} scroll={false}>
-                      <Icon aria-hidden="true" className="size-[18px] shrink-0" />{link.label}
-                    </Link>;
-                  })}
-                </nav>
-                <AdminNavigation
-                  items={visibleNavigationItems}
-                  pathname={navigationPath}
-                  pendingHref={pendingHref}
-                  workbench={isWorkbenchShell}
-                />
+                <ModuleNav links={availableModuleLinks} currentModule={currentModule} mobile />
+                <AdminNavigation items={visibleNavigationItems} pathname={navigationPath} pendingHref={pendingHref} workbench={isWorkbenchShell} />
               </SheetContent>
             </Sheet> : <PlatformBrand compact />}
 
-            {availableModuleLinks.length > 0 ? <nav aria-label="业务模块" className="cel-breadcrumb admin-module-nav">
-              {availableModuleLinks.map((link) => {
-                const Icon = MODULE_ICONS[link.module];
-                return (
-                  <Link key={link.module} data-area-tone={moduleTones[link.module]}
-                    aria-busy={pendingHref === link.href || undefined} aria-current={currentModule === link.module ? 'page' : undefined} href={link.href}
-                    prefetch={false} scroll={false}>
-                    <Icon aria-hidden="true" className="admin-module-icon hidden shrink-0" />
-                    {link.label}
-                  </Link>
-                );
-              })}
-            </nav> : null}
+            {availableModuleLinks.length > 0 ? <ModuleNav links={availableModuleLinks} currentModule={currentModule} pendingHref={pendingHref} /> : null}
             <div className="admin-topbar-meta ml-auto">
               {isRenewingSession ? <ContentActivity label="正在续期管理会话" /> : null}
               <WorkbenchClock />

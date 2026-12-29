@@ -30,13 +30,12 @@ import {
 import { TopologyNetworkEdge } from './topology-network-edge';
 import { buildCanvasRegions, regionKey, TopologyNetworkRegions, type CanvasRegion } from './topology-network-regions';
 import { TopologyRegionDrawing } from './topology-region-drawing';
+import { useLatestRef } from '../shared/use-async-helpers';
 import { TopologyRegionProperties, type RegionPatch } from './topology-region-properties';
 
 const topologyNodeTypes = {
-  'topology-router': TopologyFlowNode,
-  'topology-switch': TopologyFlowNode,
-  'topology-ecs': TopologyFlowNode,
-  'topology-container': TopologyFlowNode,
+  'topology-router': TopologyFlowNode, 'topology-switch': TopologyFlowNode,
+  'topology-ecs': TopologyFlowNode, 'topology-container': TopologyFlowNode,
 } satisfies NodeTypes;
 const topologyEdgeTypes = { 'topology-network': TopologyNetworkEdge };
 const emptyRegions: TopologyRegion[] = [];
@@ -45,28 +44,15 @@ type NodePositionCommit = { id: string; position: XYPosition };
 export type TopologyFlowCanvasMode = 'edit' | 'layout' | 'readonly';
 
 export type TopologyFlowCanvasProps = {
-  nodes: TemplateNode[];
-  edges: TemplateEdge[];
-  regions?: TopologyRegion[];
-  onRegionsChange?: (regions: TopologyRegion[]) => void;
-  fullscreenTargetSelector?: string;
-  mode?: TopologyFlowCanvasMode;
-  editingDisabled?: boolean;
-  showContainer?: boolean;
-  canUndo?: boolean;
-  canRedo?: boolean;
-  viewport: TopologyViewport | null;
+  nodes: TemplateNode[]; edges: TemplateEdge[]; regions?: TopologyRegion[]; onRegionsChange?: (regions: TopologyRegion[]) => void;
+  fullscreenTargetSelector?: string; mode?: TopologyFlowCanvasMode; editingDisabled?: boolean; showContainer?: boolean;
+  canUndo?: boolean; canRedo?: boolean; viewport: TopologyViewport | null;
   onAddNode: (kind: TopologyResourceKind, position?: XYPosition) => void;
-  onConnect: (connection: { source: string; target: string }) => void;
-  onDeleteSelection: () => void;
-  onLayoutAll: (canvas?: TopologyLayoutSize) => void;
-  onNodeActivate: (nodeId: string) => void;
+  onConnect: (connection: { source: string; target: string }) => void; onDeleteSelection: () => void;
+  onLayoutAll: (canvas?: TopologyLayoutSize) => void; onNodeActivate: (nodeId: string) => void;
   onPositionsCommit: (positions: NodePositionCommit[], regions?: TopologyRegion[]) => void;
-  onRedo: () => void;
-  onSelectionChange: (selection: TopologySelection) => void;
-  onUndo: () => void;
-  onViewportCommit: (viewport: TopologyViewport) => void;
-  selection: TopologySelection;
+  onRedo: () => void; onSelectionChange: (selection: TopologySelection) => void;
+  onUndo: () => void; onViewportCommit: (viewport: TopologyViewport) => void; selection: TopologySelection;
 };
 
 function TopologyFlowCanvasInner({
@@ -127,8 +113,7 @@ function TopologyFlowCanvasInner({
   const cancelledNodeDragRef = React.useRef(false);
   const keyboardMoveRef = React.useRef(false);
   const marqueePointerRef = React.useRef<{ target: HTMLElement; pointerId: number; selection: TopologySelection } | null>(null);
-  const externalFlowNodesRef = React.useRef(externalFlowNodes);
-  externalFlowNodesRef.current = externalFlowNodes;
+  const externalFlowNodesRef = useLatestRef(externalFlowNodes);
   const canvasRegions = React.useMemo(() => buildCanvasRegions(fromFlowNodes(flowNodes), edges, regions), [flowNodes, edges, regions]);
   const visibleRegions = React.useMemo(() => {
     if (!movingRegion || !regionMoveRef.current) return canvasRegions;
@@ -148,10 +133,10 @@ function TopologyFlowCanvasInner({
   const syncedTopologyNodesRef = React.useRef(nodes);
   const syncedConnectModeRef = React.useRef(isConnectMode);
   const syncedEdgesRef = React.useRef(edges);
-  const selectionRef = React.useRef(selection);
+  const selectionRef = useLatestRef(selection);
+  const onSelectionChangeRef = useLatestRef(onSelectionChange);
   const pendingExternalSelectionRef = React.useRef<TopologySelection | null>(null);
   const previousSelectionRef = React.useRef(selection);
-  const onSelectionChangeRef = React.useRef(onSelectionChange);
   const knownViewportRef = React.useRef<TopologyViewport | null>(viewport);
   const pendingExternalViewportRef = React.useRef<TopologyViewport | null>(null);
   const pendingFitViewAfterLayoutRef = React.useRef(false);
@@ -161,8 +146,6 @@ function TopologyFlowCanvasInner({
     previousSelectionRef.current = selection;
     pendingExternalSelectionRef.current = selection;
   }
-  selectionRef.current = selection;
-  onSelectionChangeRef.current = onSelectionChange;
 
   React.useEffect(() => {
     const pending = pendingExternalSelectionRef.current;

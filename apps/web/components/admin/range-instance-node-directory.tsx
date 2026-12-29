@@ -1,53 +1,27 @@
 'use client';
 
-import React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ExternalLink, MoreHorizontal, Terminal } from 'lucide-react';
-
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import type { PlatformAccessEntry, RangeNodeDnsVerification } from '@/lib/admin-types';
+import { useClipboardCopy } from '@/lib/ui-utils';
 import { AdminDataTable, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
 import { InstanceListRow } from './instance-list-row';
 import styles from './instance-list.module.css';
 import { CopyAddressButton } from './shared/platform-port-mappings';
 import { TableLoadingState } from './shared/table-loading-state';
-import type { PlatformAccessEntry } from '@/lib/admin-types';
 
+export type { RangeNodeDnsVerification };
 type NodeActionName = 'start' | 'stop' | 'reboot' | 'open-vnc' | 'reset' | 'pack-image' | 'verify-dns';
 
-export type RangeNodeDnsVerification = {
-  status: 'pending' | 'checking' | 'verified' | 'failed' | 'unverified';
-  method: 'readback' | 'ad_srv';
-  expected: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  actual: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  observedInterfaces?: Array<{ nicId: string; privateIp: string; servers: string[] }>;
-  untouchedInterfaces?: Array<{ nicId: string; privateIp: string; baselineServers: string[]; actualServers: string[] }>;
-  preservationStatus?: 'not_requested' | 'verified' | 'changed' | 'unverified';
-  resolutionStatus: 'not_requested' | 'verified' | 'failed';
-  errorCode?: string;
-  checkedAt?: string;
-};
-
 type RangeInstanceWorkbenchNode = {
-  id: string;
-  label: string;
-  kind: string;
-  statusLabel?: string;
-  cloudStatus?: string;
-  publicEntry?: { address: string; ports: string[] };
-  mappedEntries?: PlatformAccessEntry[];
-  hideRawPublicEntry?: boolean;
-  subnetCidrs?: string[];
-  ipAddresses?: string[];
-  account?: string;
-  password?: string;
-  imageName?: string;
-  expiresAt?: string;
-  createdAt?: string;
-  dns?: { servers: string[]; nicIds: string[]; domain?: string };
-  dnsVerification?: RangeNodeDnsVerification;
-  httpProxyEnabled?: boolean;
+  id: string; label: string; kind: string; statusLabel?: string; cloudStatus?: string;
+  publicEntry?: { address: string; ports: string[] }; mappedEntries?: PlatformAccessEntry[]; hideRawPublicEntry?: boolean;
+  subnetCidrs?: string[]; ipAddresses?: string[]; account?: string; password?: string; imageName?: string;
+  expiresAt?: string; createdAt?: string; dns?: { servers: string[]; nicIds: string[]; domain?: string };
+  dnsVerification?: RangeNodeDnsVerification; httpProxyEnabled?: boolean;
 };
 
 type RangeInstanceNodeDirectoryProps = {
@@ -55,35 +29,20 @@ type RangeInstanceNodeDirectoryProps = {
   onNodeAction?: (nodeId: string, action: NodeActionName) => void;
   onOpenContainerTerminal?: (nodeId: string, label: string) => void;
   onOpenContainerProxy?: (nodeId: string) => void;
-  allowActions?: boolean;
-  allowReset?: boolean;
-  allowControl?: boolean;
-  allowDnsVerify?: boolean;
-  allowVnc?: boolean;
-  allowPackImage?: boolean;
-  allowCredentials?: boolean;
+  allowActions?: boolean; allowReset?: boolean; allowControl?: boolean; allowDnsVerify?: boolean;
+  allowVnc?: boolean; allowPackImage?: boolean; allowCredentials?: boolean;
   pendingAction?: { nodeId: string; action: NodeActionName } | null;
-  isLoading?: boolean;
-  isRefreshing?: boolean;
-  compact?: boolean;
+  isLoading?: boolean; isRefreshing?: boolean; compact?: boolean;
   renderActions?: (nodeId: string) => React.ReactNode;
 };
 
-const FULL_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: '19%', minWidth: '8.5rem' },
-  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '18%', minWidth: '10rem' },
+const buildDirectoryColumns = (compact: boolean): readonly AdminDataColumn[] => [
+  { id: 'name', label: '实例名', priority: 'primary', width: compact ? '38%' : '19%', minWidth: '8.5rem' },
+  { id: 'address', label: 'IP 地址', priority: 'secondary', width: compact ? '30%' : '18%', minWidth: '10rem' },
   { id: 'account', label: '账号信息', priority: 'secondary', width: '16%', minWidth: '10rem' },
-  { id: 'image', label: '镜像信息', priority: 'tertiary', width: '21%', minWidth: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '11%', minWidth: 'var(--instance-status-width, 6.5rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '15%', minWidth: 'var(--instance-actions-width, 9.5rem)' },
-];
-
-const COMPACT_COLUMNS: readonly AdminDataColumn[] = [
-  { id: 'name', label: '实例名', priority: 'primary', width: '38%', minWidth: '8.5rem' },
-  { id: 'address', label: 'IP 地址', priority: 'secondary', width: '30%', minWidth: '10rem' },
-  { id: 'account', label: '账号信息', priority: 'secondary', width: '16%', minWidth: '10rem' },
-  { id: 'status', label: '状态', priority: 'primary', width: '20%', minWidth: 'var(--instance-status-width, 6rem)' },
-  { id: 'actions', label: '操作', priority: 'primary', width: '12%', minWidth: '4rem' },
+  ...(compact ? [] : [{ id: 'image', label: '镜像信息', priority: 'tertiary' as const, width: '21%', minWidth: '10rem' }]),
+  { id: 'status', label: '状态', priority: 'primary', width: compact ? '20%' : '11%', minWidth: compact ? 'var(--instance-status-width, 6rem)' : 'var(--instance-status-width, 6.5rem)' },
+  { id: 'actions', label: '操作', priority: 'primary', width: compact ? '12%' : '15%', minWidth: compact ? '4rem' : 'var(--instance-actions-width, 9.5rem)' },
 ];
 
 const DNS_STATUS = {
@@ -119,13 +78,12 @@ export function RangeInstanceNodeDirectory({
   allowActions = true, allowReset = true, allowControl = true, allowDnsVerify = true, allowVnc = true, allowPackImage = true, allowCredentials = true,
   pendingAction = null, isLoading = false, isRefreshing = false, compact = false, renderActions,
 }: RangeInstanceNodeDirectoryProps) {
-  const [copiedPasswordNodeId, setCopiedPasswordNodeId] = useState<string | null>(null);
-  const copiedPasswordTimerRef = useRef<number | null>(null);
+  const { copiedKey: copiedPasswordNodeId, copy } = useClipboardCopy(1600);
   const directoryRef = useRef<HTMLDivElement | null>(null);
   const hostNodes = nodes.filter((node) => node.kind === 'ecs' || node.kind === 'container');
   const hasActions = Boolean(renderActions) || allowActions && (allowControl || allowVnc || allowPackImage || Boolean(onOpenContainerTerminal));
   const actionMinWidth = compact ? '4rem' : allowControl && allowDnsVerify && hostNodes.some(node => node.dns) ? '13rem' : allowVnc ? '9.5rem' : '4rem';
-  const filteredColumns = (compact ? COMPACT_COLUMNS : FULL_COLUMNS)
+  const filteredColumns = buildDirectoryColumns(compact)
     .filter(column => (column.id !== 'account' || allowCredentials) && (column.id !== 'actions' || hasActions))
     .map(column => column.id === 'actions'
       ? { ...column, minWidth: compact ? actionMinWidth : `var(--instance-actions-width, ${actionMinWidth})` }
@@ -142,34 +100,16 @@ export function RangeInstanceNodeDirectory({
       })
     : filteredColumns;
 
-  useEffect(() => { if (!allowCredentials) setCopiedPasswordNodeId(null); }, [allowCredentials]);
-
-  useEffect(() => () => {
-    if (copiedPasswordTimerRef.current !== null) window.clearTimeout(copiedPasswordTimerRef.current);
-  }, []);
-
   useEffect(() => {
-    // Focus the shared table's native scroll container, not a second outer scroller.
     const scroller = directoryRef.current?.querySelector<HTMLElement>('[data-slot="table-container"]');
     scroller?.setAttribute('tabindex', '0');
     scroller?.setAttribute('role', 'region');
     scroller?.setAttribute('aria-label', '实例节点目录，可横向滚动');
   }, []);
 
-  async function handleCopyPassword(node: RangeInstanceWorkbenchNode) {
-    if (!allowCredentials || !node.password?.trim() || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(node.password.trim());
-      setCopiedPasswordNodeId(node.id);
-      if (copiedPasswordTimerRef.current !== null) window.clearTimeout(copiedPasswordTimerRef.current);
-      copiedPasswordTimerRef.current = window.setTimeout(() => {
-        setCopiedPasswordNodeId((current) => current === node.id ? null : current);
-        copiedPasswordTimerRef.current = null;
-      }, 1600);
-    } catch {
-      // The credential tooltip remains available when the browser denies clipboard access.
-    }
-  }
+  const handleCopyPassword = (node: RangeInstanceWorkbenchNode) => {
+    if (allowCredentials && node.password?.trim()) void copy(node.password.trim(), node.id);
+  };
 
   return (
     <div className={`range-instance-directory-table ${styles.nodes}`} ref={directoryRef}>

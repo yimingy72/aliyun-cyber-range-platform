@@ -32,23 +32,3 @@ export function createNetworkLayoutFixture() {
   }
   return { nodes, edges };
 }
-
-export function createLargeNetworkLayoutFixture(hostCount = 80, zoneCount = 8) {
-  const nodes: TemplateNode[] = [{ id: 'root', kind: 'router', label: '核心路由', routeRole: 'egress', egressType: 'internet', bindEip: false }];
-  const edges: TemplateEdge[] = [];
-  for (let index = 0; index < zoneCount; index++) {
-    nodes.push({ id: `zone-${index}`, kind: 'switch', label: `网络区域 ${index}`, zoneKey: `zone-${index}`, cidr: `10.0.${index}.0/24`, purpose: 'fixture' });
-    edges.push({ id: `root-${index}`, fromNodeId: 'root', toNodeId: `zone-${index}`, relationType: 'manual' });
-  }
-  const base = createNetworkLayoutFixture().nodes.find((node): node is EcsTemplateNode => node.kind === 'ecs')!;
-  for (let index = 0; index < hostCount; index++) {
-    const nics = Array.from({ length: index % 10 === 0 ? Math.min(3, zoneCount) : 1 }, (_, nicIndex) => {
-      const zone = (index + nicIndex) % zoneCount;
-      return { id: `host-${index}-nic-${nicIndex}`, switchId: `zone-${zone}`, zoneKey: `zone-${zone}`, privateIp: `10.0.${zone}.${index + 10}`,
-        secondaryIps: [], securityGroupRules: [] };
-    });
-    nodes.push({ ...base, id: `host-${index}`, label: `靶机 ${index}`, nics, privateIp: nics[0]!.privateIp, zoneKey: nics[0]!.zoneKey, position: undefined });
-    nics.forEach(nic => edges.push({ id: `${nic.switchId}-host-${index}`, fromNodeId: nic.switchId, toNodeId: `host-${index}`, relationType: 'manual' }));
-  }
-  return { nodes, edges };
-}

@@ -2,63 +2,26 @@ import type { CompiledProvisionSpec } from './compiled-provision-spec';
 import type { ScenarioTemplateSpec } from './scenario-template-spec';
 import type { HostDnsConfig } from '@aliyun-cyber-range/scenario-runtime';
 import type {
-  AcrMatch,
-  CloudAccountContext as PlatformCloudAccountContext,
-  CloudAccountRemovalResult,
-  CloudProvider,
-  CloudWorkspaceCapabilities,
-  CloudWorkspaceView as PlatformCloudWorkspaceView,
-  HostCloudReleaseDeadline,
-  ImageImportUploadStrategy,
-  InstanceSource,
-  OpenStackCompatibilityPreset,
-  OpenStackGlanceHardwareProperties,
-  OpenStackTargetAccessMode,
-  PlatformAccessEntry,
-  PlatformImageTag,
-  RangeNodeDnsVerification,
-  SaveRangeInstanceAsTemplateResult,
+  AcrMatch, CloudAccountContext as PlatformCloudAccountContext, CloudAccountRemovalResult, CloudProvider,
+  CloudWorkspaceView as PlatformCloudWorkspaceView, CollectPlatformImageInput, HostCloudReleaseDeadline,
+  ImageImportUploadStrategy, InstanceSource, LaunchRangeInput, LaunchSingleInstancesInput,
+  OpenStackCompatibilityPreset, OpenStackGlanceHardwareProperties, OpenStackTargetAccessMode,
+  PlatformAccessEntry, PlatformImageTag, RangeNodeDnsVerification, SaveRangeInstanceAsTemplateResult,
+  UpdateRangeTemplateInput,
 } from '@aliyun-cyber-range/platform-api-client';
 
 export type {
-  CloudProvider,
-  CloudWorkspaceCapabilities,
-  CreateImageExportInput,
-  CreateOpenStackPricingVersionInput,
-  CreatePlatformPortMappingInput,
-  ImageExportTask,
-  ImageImportUploadStrategy,
-  InstanceOwnerFilter,
-  InstanceTypeAvailabilityMatch,
-  InstanceTypeAvailabilitySnapshot,
-  OpenStackCompatibilityPreset,
-  OpenStackConnectionTestInput,
-  OpenStackConnectionTestResult,
-  OpenStackContainerHostPoolConfig,
-  OpenStackContainerImage,
-  OpenStackContainerImageListResponse,
-  OpenStackContainerRegistryConfig,
-  OpenStackContainerRegistryType,
-  OpenStackDiscoverInput,
-  OpenStackDiscoveryPayload,
-  OpenStackEndpointOverrideKey,
-  OpenStackGlanceHardwareProperties,
-  OpenStackPricingListResponse,
-  OpenStackPricingVersion,
-  OpenStackProviderConfig,
-  OpenStackRegistryTestInput,
-  OpenStackRegistryTestResult,
-  OpenStackTargetAccessMode,
-  PaginatedResult,
-  PlatformAccessEntry,
-  PlatformImageTag,
-  PlatformImageView,
-  PlatformPortMappingResourceType,
-  RangeInstanceChangePreview,
-  RangeNodeResetPreview,
-  RangeTemplateView,
-  RegisterOpenStackContainerImageInput,
-  SaveCloudAccountInput,
+  CloudProvider, CloudWorkspaceCapabilities, CreateImageExportInput, CreateOpenStackPricingVersionInput,
+  CreatePlatformPortMappingInput, ImageExportTask, ImageImportUploadStrategy, InstanceOwnerFilter,
+  InstanceTypeAvailabilityMatch, InstanceTypeAvailabilitySnapshot, OpenStackCompatibilityPreset,
+  OpenStackConnectionTestInput, OpenStackConnectionTestResult, OpenStackContainerHostPoolConfig,
+  OpenStackContainerImage, OpenStackContainerImageListResponse, OpenStackContainerRegistryConfig,
+  OpenStackContainerRegistryType, OpenStackDiscoverInput, OpenStackDiscoveryPayload,
+  OpenStackEndpointOverrideKey, OpenStackGlanceHardwareProperties, OpenStackPricingListResponse,
+  OpenStackPricingVersion, OpenStackProviderConfig, OpenStackRegistryTestInput, OpenStackRegistryTestResult,
+  OpenStackTargetAccessMode, PaginatedResult, PlatformAccessEntry, PlatformImageTag, PlatformImageView,
+  PlatformPortMappingResourceType, RangeInstanceChangePreview, RangeNodeDnsVerification,
+  RangeNodeResetPreview, RangeTemplateView, RegisterOpenStackContainerImageInput, SaveCloudAccountInput,
 } from '@aliyun-cyber-range/platform-api-client';
 
 export type CloudAccountContext = PlatformCloudAccountContext & { lastError?: string | null };
@@ -67,201 +30,117 @@ export type InstanceSourceFilter = InstanceSource;
 export type DeleteCloudAccountResult = CloudAccountRemovalResult;
 export type RangeInstanceTemplateCopy = SaveRangeInstanceAsTemplateResult;
 
+type ResourceVisibility = 'private' | 'platform';
+type GlanceDiskBus = 'virtio' | 'sata' | 'ide' | 'scsi';
+type GlanceVifModel = 'virtio' | 'e1000' | 'rtl8139';
+type GlanceMachineType = 'pc' | 'q35';
+type GlanceVideoModel = 'cirrus' | 'vga' | 'qxl' | 'virtio';
+type GlanceQga = 'yes' | 'no';
+type ImageDiskFormat = 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso';
+
 export type AdminProfile = {
-  id: string;
-  username: string;
-  role: 'admin' | 'user';
+  id: string; username: string; role: 'admin' | 'user';
   accountLifecycle?: 'staff' | 'class_managed' | 'legacy_review';
   learnerLogin?: { username: string; classId: string; classCode: string };
   currentClass?: { name: string; expiresAt: string | null };
-  isPlatformManager?: boolean;
-  cloudWorkspaceId?: string | null;
-  rbacMode?: 'off' | 'shadow' | 'enforce';
+  isPlatformManager?: boolean; cloudWorkspaceId?: string | null; rbacMode?: 'off' | 'shadow' | 'enforce';
   roles?: Array<{ id: string; name: string }>;
   modules?: Array<'workbench' | 'range' | 'teaching' | 'assessment'>;
-  workspaceOptional?: boolean;
-  permissions?: string[];
+  workspaceOptional?: boolean; permissions?: string[];
   permissionGrants?: Array<{ scopeType: 'platform' | 'workspace' | 'class'; scopeId: string; permissions: string[] }>;
 };
 
 export type AdminSessionPayload = {
-  token: string;
-  idToken?: string | null;
-  refreshToken?: string | null;
-  sessionGeneration?: number;
-  profile: AdminProfile;
+  token: string; idToken?: string | null; refreshToken?: string | null;
+  sessionGeneration?: number; profile: AdminProfile;
 };
-
-export type AdminUserRole = AdminProfile['role'];
-export type AdminUserStatus = 'active' | 'disabled';
-export type ResourceVisibility = 'private' | 'platform';
 
 export type AdminUser = {
-  id: string;
-  username: string;
-  loginUsername?: string;
-  role: AdminUserRole;
-  status: AdminUserStatus;
-  isCurrentUser?: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type RangeTemplateCompiledResource = {
-  id: string;
-  type: string;
-  provider: CloudProvider;
-  config: Record<string, unknown>;
+  id: string; username: string; loginUsername?: string; role: AdminProfile['role'];
+  status: 'active' | 'disabled'; isCurrentUser?: boolean; createdAt: string; updatedAt: string;
 };
 
 export type RangeTemplateCompiledSpec = {
   schemaVersion: string;
-  resources: RangeTemplateCompiledResource[];
+  resources: Array<{ id: string; type: string; provider: CloudProvider; config: Record<string, unknown> }>;
   topology?: { vpcCidr: string; publicEntryHostKey: string; networkZoneKeys: string[]; hostKeys: string[] };
 };
 
-export type RangeTemplateNetworkZone = { key: string; name: string; purpose: string; cidr: string; isPublicEntry?: boolean };
-export type RangeTemplateHost = { key: string; name: string; hostName?: string | null; zoneKey: string; role: string; privateIp: string; exposePublic?: boolean; dns?: HostDnsConfig };
-export type RangeTemplateEntryProtocol = { protocol: string; port: number };
-export type RangeTemplatePublicEntry = { hostKey: string; protocols: RangeTemplateEntryProtocol[] };
-
 export type RangeTemplateTopologySpec = {
   vpcCidr: string;
-  networkZones: RangeTemplateNetworkZone[];
-  hosts: RangeTemplateHost[];
-  publicEntry: RangeTemplatePublicEntry;
+  networkZones: Array<{ key: string; name: string; purpose: string; cidr: string; isPublicEntry?: boolean }>;
+  hosts: Array<{ key: string; name: string; hostName?: string | null; zoneKey: string; role: string; privateIp: string; exposePublic?: boolean; dns?: HostDnsConfig }>;
+  publicEntry: { hostKey: string; protocols: Array<{ protocol: string; port: number }> };
   executionPolicies?: Record<string, unknown>;
 };
 
 export type RangeTemplate = {
-  id: string;
-  name?: string | null;
-  createdBy?: string | null;
-  ownerUserId?: string | null;
-  canManage?: boolean;
-  visibility?: ResourceVisibility;
-  status: 'private' | 'published';
-  revision: number;
-  description?: string | null;
-  slug: string;
-  cloudProvider?: CloudProvider;
-  iacType?: 'opentofu' | 'terraform';
-  topologySpec?: RangeTemplateTopologySpec | null;
-  topologyGraph?: Record<string, unknown> | null;
-  scenarioTemplateSpec?: ScenarioTemplateSpec | null;
-  compiledProvisionSpec?: CompiledProvisionSpec | null;
-  compiledSpec?: RangeTemplateCompiledSpec | null;
-  variableSchema?: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  defaultNetworkPolicy?: Record<string, unknown> | null;
-  nodeCount?: number;
-  zoneCount?: number;
-  hostCount?: number;
+  id: string; name?: string | null; createdBy?: string | null; ownerUserId?: string | null;
+  canManage?: boolean; visibility?: ResourceVisibility; status: 'private' | 'published'; revision: number;
+  description?: string | null; slug: string; cloudProvider?: CloudProvider; iacType?: 'opentofu' | 'terraform';
+  topologySpec?: RangeTemplateTopologySpec | null; topologyGraph?: Record<string, unknown> | null;
+  scenarioTemplateSpec?: ScenarioTemplateSpec | null; compiledProvisionSpec?: CompiledProvisionSpec | null;
+  compiledSpec?: RangeTemplateCompiledSpec | null; variableSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>; defaultNetworkPolicy?: Record<string, unknown> | null;
+  nodeCount?: number; zoneCount?: number; hostCount?: number;
 };
 
-export type RangeTemplateCreateInput = {
-  name: string;
-  description?: string;
-  topologySpec: RangeTemplateTopologySpec;
-  topologyGraph: Record<string, unknown>;
-  scenarioTemplateSpec: ScenarioTemplateSpec;
-  compiledProvisionSpec: CompiledProvisionSpec;
-  compiledSpec: RangeTemplateCompiledSpec;
-  variableSchema?: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  defaultNetworkPolicy?: Record<string, unknown>;
-};
-
-export type RangeTemplateUpdateInput = { expectedRevision: number; name?: string; description?: string };
 export type RangeTemplateTopologySaveInput = {
-  expectedRevision: number;
-  topologySpec: RangeTemplateTopologySpec;
-  topologyGraph: Record<string, unknown>;
-  scenarioTemplateSpec: ScenarioTemplateSpec;
-  compiledProvisionSpec: CompiledProvisionSpec;
+  expectedRevision: number; topologySpec: RangeTemplateTopologySpec; topologyGraph: Record<string, unknown>;
+  scenarioTemplateSpec: ScenarioTemplateSpec; compiledProvisionSpec: CompiledProvisionSpec;
   compiledSpec: RangeTemplateCompiledSpec;
 };
 
 export type Scenario = RangeTemplate;
-export type ScenarioCreateInput = RangeTemplateCreateInput;
-export type ScenarioUpdateInput = RangeTemplateUpdateInput;
+export type ScenarioCreateInput = Omit<RangeTemplateTopologySaveInput, 'expectedRevision'> & {
+  name: string; description?: string; variableSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>; defaultNetworkPolicy?: Record<string, unknown>;
+};
+export type ScenarioUpdateInput = UpdateRangeTemplateInput;
 
-export type RangeAccessEntry = { hostRole?: string | null; publicIp?: string | null; privateIp?: string | null; ssh?: string | null; url?: string | null };
-export type RangeRuntimeSelectionPolicy = { mode?: string | null; imageId?: string | null; preferredInstanceTypes?: string[] | null; fallbackInstanceTypes?: string[] | null; zoneId?: string | null };
-export type RangeRuntimeSelections = {
+type RangeRuntimeSelectionPolicy = { mode?: string | null; imageId?: string | null; preferredInstanceTypes?: string[] | null; fallbackInstanceTypes?: string[] | null; zoneId?: string | null };
+type RangeRuntimeSelections = {
   image_policies?: Record<string, RangeRuntimeSelectionPolicy> | null;
   imagePolicies?: Record<string, RangeRuntimeSelectionPolicy> | null;
   instance_type_policies?: Record<string, RangeRuntimeSelectionPolicy> | null;
   instanceTypePolicies?: Record<string, RangeRuntimeSelectionPolicy> | null;
 };
-export type RangeRuntimeCredential = { username: string; password: string };
-export type RangeRuntimeCredentials = Record<string, RangeRuntimeCredential>;
-
-export type SingleInstanceConfig = {
-  cloudReleaseDeadline?: HostCloudReleaseDeadline | null;
-  baseName: string;
-  quantityIndex: number;
-  hostKey: string;
-  hostName: string | null;
-  platformImageAssetId: string;
-  imageId: string;
-  imageDisplayName: string;
-  cpu: number;
-  memory: number;
-  systemDiskSize: number;
-  extraMappedPorts?: number[];
-  remark?: string | null;
-  assignedVswitchId?: string | null;
+type SingleInstanceConfig = {
+  cloudReleaseDeadline?: HostCloudReleaseDeadline | null; baseName: string; quantityIndex: number; hostKey: string;
+  hostName: string | null; platformImageAssetId: string; imageId: string; imageDisplayName: string;
+  cpu: number; memory: number; systemDiskSize: number; extraMappedPorts?: number[];
+  remark?: string | null; assignedVswitchId?: string | null;
 };
-
-export type RangeResourceSummary = {
+type RangeResourceSummary = {
   cloudReleaseDeadlines?: Record<string, HostCloudReleaseDeadline>;
-  mode?: 'dry-run' | 'opentofu' | 'ecs-native' | null;
-  modulePath?: string | null;
-  workspaceDir?: string | null;
-  outputFilePath?: string | null;
-  vpcId?: string | null;
-  subnetIds?: Record<string, string> | null;
-  hostIds?: Record<string, string> | null;
-  secondaryNetworkInterfaceIds?: Record<string, string> | null;
-  natGatewayIds?: Record<string, string> | null;
-  snatEntryIds?: Record<string, string> | null;
-  dnatEntryIds?: Record<string, string> | null;
-  eipAllocationId?: string | null;
-  eipAllocationIds?: Record<string, string> | null;
-  bootstrapHostKeys?: string[] | null;
+  mode?: 'dry-run' | 'opentofu' | 'ecs-native' | null; modulePath?: string | null; workspaceDir?: string | null;
+  outputFilePath?: string | null; vpcId?: string | null; subnetIds?: Record<string, string> | null;
+  hostIds?: Record<string, string> | null; secondaryNetworkInterfaceIds?: Record<string, string> | null;
+  natGatewayIds?: Record<string, string> | null; snatEntryIds?: Record<string, string> | null;
+  dnatEntryIds?: Record<string, string> | null; eipAllocationId?: string | null;
+  eipAllocationIds?: Record<string, string> | null; bootstrapHostKeys?: string[] | null;
   runtimeSelections?: RangeRuntimeSelections | Record<string, unknown> | null;
-  resolvedInstanceType?: string | null;
-  resolvedImageId?: string | null;
+  resolvedInstanceType?: string | null; resolvedImageId?: string | null;
   topologySpec?: { vpcCidr?: string | null; publicEntryHostKey?: string | null; networkZoneKeys?: string[] | null; hostKeys?: string[] | null } | null;
 };
 
 export type RangeRecoverySummary = {
   category: 'capacity' | 'quota' | 'credentials' | 'provider_setup' | 'template_blueprint' | 'unknown';
-  severity: 'warning' | 'critical';
-  canRetry: boolean;
-  summary: string;
-  suggestions: string[];
+  severity: 'warning' | 'critical'; canRetry: boolean; summary: string; suggestions: string[];
 };
 
 export type InstancePowerTarget = { kind: 'single' | 'single_batch' | 'range' | 'range_batch'; id: string; classTiming?: true };
 export type InstancePowerAction = 'economical_stop' | 'resume';
 export type InstancePowerControl = {
-  version: 1;
-  state: 'running' | 'economical_stopped' | 'stopped_standard' | 'partial' | 'unknown';
-  phase?: 'stopping' | 'starting';
-  jobId?: string;
-  checkedAt?: string;
-  error?: string | null;
+  version: 1; state: 'running' | 'economical_stopped' | 'stopped_standard' | 'partial' | 'unknown';
+  phase?: 'stopping' | 'starting'; jobId?: string; checkedAt?: string; error?: string | null;
   hosts?: Record<string, { instanceId: string; status: string; stoppedMode: string | null; publicIp: string | null; checkedAt: string }>;
   schedule?: { id: string; revision: number; at: string; action?: InstancePowerAction; status: 'scheduled' | 'queued' | 'succeeded' | 'failed' | 'cancelled'; jobId?: string; message?: string; createdAt: string; updatedAt: string } | null;
 };
 export type InstancePowerPreview = {
   target: InstancePowerTarget; action: InstancePowerAction; scheduledAt: string | null; planDigest: string;
   plans: Array<{ instanceId: string; instanceName: string; expiresAt: string | null; hosts: Array<{ nodeId: string; name: string; instanceId?: string; originalStatus: string; originalStoppedMode: string | null }> }>;
-  skipped: Array<{ id: string; name: string; reason: string }>;
-  warnings: string[];
-  replacingSchedule: boolean;
+  skipped: Array<{ id: string; name: string; reason: string }>; warnings: string[]; replacingSchedule: boolean;
 };
 export type InstancePowerView = {
   instances: Array<{ id: string; name: string; status: string; powerControl: InstancePowerControl | null }>;
@@ -270,9 +149,7 @@ export type InstancePowerView = {
 };
 
 export type RangeInstance = {
-  historyJobs?: ProvisionJob[];
-  readOnly?: boolean;
-  source?: 'private' | 'class' | 'unknown';
+  historyJobs?: ProvisionJob[]; readOnly?: boolean; source?: 'private' | 'class' | 'unknown';
   workspaceReboot?: { version: string; canReboot: boolean; rebootOperation: { requestId: string; status: 'accepted' | 'rejected' | 'needs_review' } | null };
   workspacePower?: { version: string; action: InstancePowerAction | null; operation: { requestId: string; action: InstancePowerAction; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' } | null };
   workspaceLifecycleReview?: { version: string; jobId: string };
@@ -282,58 +159,32 @@ export type RangeInstance = {
   teachingContext?: { className?: string | null; taskName?: string | null; username?: string | null; questionName?: string | null } | null;
   powerControl?: InstancePowerControl | null;
   launchBatch?: { id: string; name: string; index: number; quantity: number } | null;
-  ownerUserId?: string | null;
-  dnatPublicIp?: string | null;
-  cloudProvider?: CloudProvider;
-  accessMode?: OpenStackTargetAccessMode;
-  targetAccessMode?: OpenStackTargetAccessMode;
-  platformPortMappings?: PlatformAccessEntry[];
-  id: string;
-  name?: string | null;
-  createdBy?: string | null;
-  instanceMode?: 'range' | 'single';
-  singleInstanceBatchId?: string | null;
-  singleInstanceConfig?: SingleInstanceConfig | null;
-  nodeStatuses?: Record<string, string> | null;
-  status: string;
-  templateId?: string | null;
-  templateNameSnapshot?: string | null;
-  templateSlugSnapshot?: string | null;
-  templateVersionSnapshot?: string | null;
-  templateModulePathSnapshot?: string | null;
-  sourceTemplateVersionId?: string | null;
-  sourceTemplateRevision?: number | null;
-  runtimeTopologyGraph?: Record<string, unknown> | null;
-  runtimeScenarioTemplateSpec?: Record<string, unknown> | null;
+  ownerUserId?: string | null; dnatPublicIp?: string | null; cloudProvider?: CloudProvider;
+  accessMode?: OpenStackTargetAccessMode; targetAccessMode?: OpenStackTargetAccessMode;
+  platformPortMappings?: PlatformAccessEntry[]; id: string; name?: string | null; createdBy?: string | null;
+  instanceMode?: 'range' | 'single'; singleInstanceBatchId?: string | null;
+  singleInstanceConfig?: SingleInstanceConfig | null; nodeStatuses?: Record<string, string> | null; status: string;
+  templateId?: string | null; templateNameSnapshot?: string | null; templateSlugSnapshot?: string | null;
+  templateVersionSnapshot?: string | null; templateModulePathSnapshot?: string | null;
+  sourceTemplateVersionId?: string | null; sourceTemplateRevision?: number | null;
+  runtimeTopologyGraph?: Record<string, unknown> | null; runtimeScenarioTemplateSpec?: Record<string, unknown> | null;
   runtimeCompiledProvisionSpec?: Record<string, unknown> | null;
-  runtimeCredentials?: RangeRuntimeCredentials | null;
-  draftTopologyGraph?: Record<string, unknown> | null;
-  draftTopologySpec?: Record<string, unknown> | null;
-  draftScenarioTemplateSpec?: Record<string, unknown> | null;
-  draftCompiledProvisionSpec?: Record<string, unknown> | null;
-  draftRevision?: number;
-  draftUpdatedBy?: string | null;
-  draftUpdatedAt?: string | null;
-  lastJobId?: string | null;
-  createdAt?: string | null;
-  errorSummary?: string | null;
-  expiresAt?: string | null;
-  accessEntry?: RangeAccessEntry | null;
-  resourceSummary?: RangeResourceSummary | null;
-  allocatedCidr?: string | null;
-  recoverySummary?: RangeRecoverySummary | null;
+  runtimeCredentials?: Record<string, { username: string; password: string }> | null;
+  draftTopologyGraph?: Record<string, unknown> | null; draftTopologySpec?: Record<string, unknown> | null;
+  draftScenarioTemplateSpec?: Record<string, unknown> | null; draftCompiledProvisionSpec?: Record<string, unknown> | null;
+  draftRevision?: number; draftUpdatedBy?: string | null; draftUpdatedAt?: string | null;
+  lastJobId?: string | null; createdAt?: string | null; errorSummary?: string | null; expiresAt?: string | null;
+  accessEntry?: { hostRole?: string | null; publicIp?: string | null; privateIp?: string | null; ssh?: string | null; url?: string | null } | null;
+  resourceSummary?: RangeResourceSummary | null; allocatedCidr?: string | null; recoverySummary?: RangeRecoverySummary | null;
 };
 
-export type RangeInstanceLaunchInput = { usePublishedVersion?: boolean; templateId: string; name: string; expiresAt: string };
-export type SingleInstanceLaunchInput = {
-  name: string; hostName?: string; platformImageAssetId: string; flavorName?: string; cpu: number; memory: number;
-  systemDiskSize?: number; expiresAt: string; password?: string; quantity: number; remark?: string; extraMappedPorts?: number[];
-};
-export type SingleInstanceBatchSummary = { running: number; creating: number; createFailed: number; destroying: number; destroyFailed: number; destroyed: number };
-export type SingleInstanceBatch = {
+export type RangeInstanceLaunchInput = LaunchRangeInput & { usePublishedVersion?: boolean };
+export type SingleInstanceLaunchInput = Omit<LaunchSingleInstancesInput, 'expiresAt'> & { flavorName?: string; expiresAt: string };
+type SingleInstanceBatch = {
   id: string; name: string; platformImageAssetId: string; imageId: string; imageDisplayName: string;
   cpu: number; memory: number; systemDiskSize: number; quantity: number; remark?: string | null;
-  createdBy?: string | null; expiresAt?: string | null; createdAt?: string | null; updatedAt?: string | null; summary?: SingleInstanceBatchSummary;
+  createdBy?: string | null; expiresAt?: string | null; createdAt?: string | null; updatedAt?: string | null;
+  summary?: { running: number; creating: number; createFailed: number; destroying: number; destroyFailed: number; destroyed: number };
 };
 export type SingleInstanceBatchGroup = { batch: SingleInstanceBatch; instances: RangeInstance[] };
 export type SingleInstanceLaunchResult = { batch?: SingleInstanceBatch | null; instances: RangeInstance[] };
@@ -343,7 +194,6 @@ export type RangeInstanceDetail = RangeInstance & { templateId: string; runtimeT
 
 export type ProvisionJob = { id: string; rangeInstanceId: string; jobType: string; status: string; triggeredBy: string; errorSummary?: string | null; startedAt?: string | null; finishedAt?: string | null };
 export type ProvisionJobStep = { id: string; jobId: string; stepName: string; status: string; message?: string | null; stdoutExcerpt?: string | null; stderrExcerpt?: string | null; startedAt?: string | null; finishedAt?: string | null };
-
 export type CloudConfigSnapshot = { provider: CloudProvider; defaultRegion: string; defaultZoneId: string; accessKeyId: string; accessKeySecret: string; imageImportBucket: string };
 
 export type ImageSnapshot = {
@@ -352,12 +202,10 @@ export type ImageSnapshot = {
   status?: string | null; isAvailable: boolean; ownedSnapshotCleanup?: { snapshotCount: number; status: 'ready' | 'deleting' };
   lastSyncedAt?: string | null; createdAt?: string | null; updatedAt?: string | null; minimumSystemDiskSize?: number | null;
 };
-
 export type ImageCatalogItem = {
   id: string; displayName: string; imageId: string; provider: CloudProvider; scope: 'public' | 'custom' | string;
   accountUid?: string | null; regionId: string; enabled: boolean; sourceSnapshotId?: string | null; createdAt?: string | null; updatedAt?: string | null;
 };
-
 export type PlatformImageAsset = {
   id: string; provider: CloudProvider; accountUid?: string | null; ownerUserId?: string | null; createdBy?: string | null;
   canManage?: boolean; canChangeVisibility?: boolean; visibility?: ResourceVisibility; accountScopeKey: string; regionId: string;
@@ -366,7 +214,6 @@ export type PlatformImageAsset = {
   enabled: boolean; tags: PlatformImageTag[]; createdAt?: string | null; updatedAt?: string | null; minimumSystemDiskSize?: number | null;
   architecture?: string | null; osType?: string | null; platform?: string | null;
 };
-
 export type ImageCatalogScopePayload = { sync?: { syncedRegions: string[]; failedRegions: string[] }; snapshots: ImageSnapshot[]; catalogItems: ImageCatalogItem[] };
 export type PlatformImageAssetListPayload = { items: PlatformImageAsset[] };
 export type PlatformContainerImage = { acrMatch?: AcrMatch; id: string; sourceId: number; displayName: string; creator: string | null; referenceStatus: 'recorded' | 'needs_review'; createdAt: string };
@@ -376,7 +223,7 @@ export type ImageImportJob = {
   regionId?: string | null; id: string; cloudAccountContextId: string; ownerUserId: string; displayName: string;
   defaultHostName?: string | null; description?: string | null; osType: 'linux' | 'windows' | string; platform?: string | null;
   osVersion?: string | null; architecture: 'x86_64' | 'arm64' | string; bootMode: 'BIOS' | 'UEFI' | string;
-  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso' | string; systemDiskSize: number; uploadMode?: 'stream_proxy' | 'swift_slo';
+  imageFormat: ImageDiskFormat | string; systemDiskSize: number; uploadMode?: 'stream_proxy' | 'swift_slo';
   compatibilityPreset?: OpenStackCompatibilityPreset; glanceProperties?: OpenStackGlanceHardwareProperties;
   sourceFileName: string; sourceContentType: string; sourceSizeBytes: number; uploadExpiresAt: string; uploadCompletedAt?: string | null;
   status: 'awaiting_upload' | 'importing' | 'available' | 'failed' | 'cancelled'; imageId?: string | null; taskId?: string | null;
@@ -387,10 +234,10 @@ export type ImageImportJob = {
 export type CreateImageImportInput = {
   cloudContextId?: string; displayName: string; defaultHostName?: string; defaultPassword?: string; description?: string;
   osType: 'linux' | 'windows'; platform?: string; osVersion?: string; architecture: 'x86_64' | 'arm64'; bootMode: 'BIOS' | 'UEFI';
-  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso'; systemDiskSize: number; sourceFileName: string; sourceContentType?: string;
-  sourceSizeBytes: number; compatibilityPreset?: OpenStackCompatibilityPreset; hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi';
-  hwVifModel?: 'virtio' | 'e1000' | 'rtl8139'; hwMachineType?: 'pc' | 'q35'; hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio';
-  hwQemuGuestAgent?: 'yes' | 'no'; uploadStrategy?: ImageImportUploadStrategy; segmentSizeBytes?: number;
+  imageFormat: ImageDiskFormat; systemDiskSize: number; sourceFileName: string; sourceContentType?: string;
+  sourceSizeBytes: number; compatibilityPreset?: OpenStackCompatibilityPreset; hwDiskBus?: GlanceDiskBus;
+  hwVifModel?: GlanceVifModel; hwMachineType?: GlanceMachineType; hwVideoModel?: GlanceVideoModel;
+  hwQemuGuestAgent?: GlanceQga; uploadStrategy?: ImageImportUploadStrategy; segmentSizeBytes?: number;
 };
 
 export type ImageImportUploadSession = {
@@ -401,15 +248,14 @@ export type ImageImportUploadSession = {
     segmentsStatusUrl?: string; completeUrl?: string; expiresAt: string;
   };
 };
-
 export type OpenStackSloSegmentUrlPayload = { partNumber: number; method: 'PUT'; url: string; headers: Record<string, string>; expectedSizeBytes: number; expiresAt: string };
 export type OpenStackSloSegmentsStatusPayload = { jobId: string; segmentCount: number; segmentSizeBytes: number; uploadedParts: Array<{ partNumber: number; sizeBytes: number; etag: string }> };
 export type PlatformImageOpenStackPropertiesPayload = { platformImageAssetId?: string; assetId?: string; imageId: string; regionId: string; glanceProperties: OpenStackGlanceHardwareProperties };
 export type UpdatePlatformImageOpenStackPropertiesInput = {
   displayName?: string; compatibilityPreset?: OpenStackCompatibilityPreset;
-  hwDiskBus?: 'virtio' | 'sata' | 'ide' | 'scsi' | null; hwVifModel?: 'virtio' | 'e1000' | 'rtl8139' | null;
-  hwMachineType?: 'pc' | 'q35' | null; hwVideoModel?: 'cirrus' | 'vga' | 'qxl' | 'virtio' | null;
-  osType?: 'linux' | 'windows' | null; hwQemuGuestAgent?: 'yes' | 'no' | null;
+  hwDiskBus?: GlanceDiskBus | null; hwVifModel?: GlanceVifModel | null;
+  hwMachineType?: GlanceMachineType | null; hwVideoModel?: GlanceVideoModel | null;
+  osType?: 'linux' | 'windows' | null; hwQemuGuestAgent?: GlanceQga | null;
 };
 
 export type OpenStackBackupEntry = { timestamp: string; hasManifest: boolean; hasSha256Sums: boolean; swiftUploaded: boolean; cinderSnapshotRecorded: boolean; createdAt: string };
@@ -421,18 +267,16 @@ export type OpenStackContainerLease = {
   externalAccess?: OpenStackContainerPublicAccess | null; targetAccessMode?: OpenStackTargetAccessMode; platformPortMappings?: PlatformAccessEntry[];
   deploymentDetails?: Record<string, unknown> | null; createdAt: string; updatedAt?: string; releasedAt?: string | null;
 };
-
 export type LaunchOpenStackSingleContainerInput = {
   instanceId: string;
   node: {
     nodeKey: string; name: string; image: string; zoneKey: string; fixedIp: string; subnetCidr: string;
     ports?: Array<{ containerPort: number; protocol?: 'tcp' | 'udp' }>; env?: Record<string, string>;
     cpuLimit?: number; memoryLimitMb?: number; storageQuotaGb?: number; diskQuotaGb?: number; privileged?: boolean;
-    publicAccess?: { mode: 'none' | 'http_proxy' | 'tcp_port_forward' | 'reserved_port_floating_ip'; containerPort?: number; protocol?: 'tcp' | 'udp'; pathPrefix?: string; externalPort?: number };
+    publicAccess?: Pick<OpenStackContainerPublicAccess, 'mode' | 'containerPort' | 'protocol' | 'pathPrefix' | 'externalPort'>;
   };
   internalOnly?: boolean; subnetCidr?: string; pullImage?: boolean;
 };
-
 export type SnapshotOpenStackContainerInput = { targetRepo: string; targetTag: string; comment?: string; push?: boolean };
 export type ContainerExecTokenResponse = {
   token: string; expiresAt: string; wsPath: string;
@@ -460,4 +304,4 @@ export type PackedImageTask = {
   message: string; nextStep: string; canVerify: boolean;
 };
 
-export type CollectImageCatalogItemInput = { snapshotId: string; displayName: string };
+export type CollectImageCatalogItemInput = Pick<CollectPlatformImageInput, 'snapshotId' | 'displayName'>;

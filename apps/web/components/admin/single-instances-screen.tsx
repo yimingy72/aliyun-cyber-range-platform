@@ -10,6 +10,7 @@ import { instancePowerStatus } from '@/lib/instance-power-state';
 import { teachingContextLabel } from '@/lib/instance-list-source';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { replaceUrlQuery, useClipboardCopy } from '@/lib/ui-utils';
 import {
   AdminApiError,
   createAdminHeaders,
@@ -33,7 +34,7 @@ import type {
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { useAdminSession } from './use-admin-session';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
-import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { AdminPaginationControls } from './admin-pagination';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import { AdminDataTable, AdminDataTableRevalidationNotice, AdminDataTableState } from './shared/admin-data-table';
 import { AdminListToolbar } from './shared/admin-list-toolbar';
@@ -45,6 +46,7 @@ import { AdminRoutePlaceholder } from './shared/content-activity';
 import { InstanceOwnerSelect } from './shared/instance-owner-select';
 import { isPlatformPortMappingMode } from './shared/platform-port-mappings';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useLatestRef, useMountedRef, useTabbedPagination, useToggleIdList } from './shared/use-async-helpers';
 import { WorkbenchResourceContext } from './shared/workbench-resource-context';
 import { InstanceSourceSelect, useInstanceListScope } from './instance-source-filter';
 import { RangeActionHint } from './range-action-hint';
@@ -65,6 +67,8 @@ import { useContainerLeases } from './single-instances/use-container-leases';
 import { useSingleInstanceCreate } from './single-instances/use-single-instance-create';
 
 const PackedImageTasksDialog = dynamic(() => import('./packed-image-tasks-dialog').then((m) => m.PackedImageTasksDialog));
+
+const SINGLE_LIST_MODES = ['active', 'history'] as const;
 
 type SingleInstancesScreenProps = { apiBaseUrl?: string; pollIntervalMs?: number };
 
@@ -170,10 +174,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [isCreateOpen, setIsCreateOpen] = useState(false);
 
   const launchScope = JSON.stringify([apiBaseUrl, session.profile?.id, workspace?.id]);
-  const launchContextRef = useRef({ scope: launchScope, token: session.token });
-  launchContextRef.current = { scope: launchScope, token: session.token };
-  const launchMountedRef = useRef(true);
-  useEffect(() => { launchMountedRef.current = true; return () => { launchMountedRef.current = false; }; }, []);
+  const launchContextRef = useLatestRef({ scope: launchScope, token: session.token });
+  const launchMountedRef = useMountedRef();
   const isCurrentLaunch = () => launchMountedRef.current && launchContextRef.current.scope === launchScope;
 
   const [pendingActionInstanceId, setPendingActionInstanceId] = useState<string | null>(null);
@@ -183,9 +185,9 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const [releaseTarget, setReleaseTarget] = useState<{ instance: RangeInstance; showReceipt: boolean; triggerId: string } | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmSingleAction>(null);
   const [isConfirmPending, setIsConfirmPending] = useState(false);
-  const [expandedBatchIds, setExpandedBatchIds] = useState<string[]>([]);
-  const [expandedContainerIds, setExpandedContainerIds] = useState<string[]>([]);
-  const [copiedPasswordInstanceId, setCopiedPasswordInstanceId] = useState<string | null>(null);
+  const expandedBatches = useToggleIdList();
+  const expandedContainers = useToggleIdList();
+  const passwordCopy = useClipboardCopy(1600);
   const [packImageDialog, setPackImageDialog] = useState<PackImageDialogState | null>(null);
   const [packImageError, setPackImageError] = useState<string | null>(null);
   const [packTasksOpen, setPackTasksOpen] = useState(false);
@@ -197,14 +199,11 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   const packPendingRef = useRef<string | null>(null);
   useEffect(() => { setPackImageDialog(null); setPackImageError(null); setPendingActionInstanceId(null); setPackTasksOpen(false); setPackTaskId(null); setPackTasksSourceId(undefined); setPackImageUnconfirmed(false); setInstanceNotice(null); setPortMappingTarget(null); setOpenStackTargetAccessMode(undefined); }, [launchScope]);
 
-  const [listPages, setListPages] = useState<Record<ListMode, number>>({ active: 1, history: 1 });
   const listRequestIdRef = useRef(0);
   const pollPendingRef = useRef(false);
   const rowSnapshotRef = useRef<Partial<Record<ListMode, string>>>({});
   const loadedListModeRef = useRef<ListMode | null>(null);
   const verifiedListTokenRef = useRef<string | null>(null);
-  const copiedPasswordTimerRef = useRef<number | null>(null);
-  const { pageSize, setPageSize } = useAdminPageSize();
 
   const markTableContentUpdated = (view: ListMode) => setTableContentVersions((cur) => ({ ...cur, [view]: cur[view] + 1 }));
 
@@ -317,8 +316,6 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', handleVisibility); window.removeEventListener('focus', refresh); };
   }, [apiBaseUrl, hasChangingInstances, hasListedInstances, isPageActive, listMode, loadedListMode, pollIntervalMs, screenCache, session.isReady, session.token]);
 
-  useEffect(() => () => { if (copiedPasswordTimerRef.current !== null) window.clearTimeout(copiedPasswordTimerRef.current); }, []);
-
   const lifecycleByInstanceId = useMemo(() => buildLifecycleByInstanceId(jobs), [jobs]);
   const activeInstances = useMemo(() => instances.filter((i) => !isSingleInstanceHistoryStatus(i.status)), [instances]);
   const historyInstances = useMemo(() => instances.filter((i) => isSingleInstanceHistoryStatus(i.status)), [instances]);
@@ -331,7 +328,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     setListMode(nextMode);
     const next = new URLSearchParams(searchParams.toString());
     if (nextMode === 'history') next.set('view', 'history'); else next.delete('view');
-    const q = next.toString(); window.history.replaceState(null, '', q ? `${window.location.pathname}?${q}` : window.location.pathname);
+    replaceUrlQuery(window.location.pathname, next);
   };
 
   const vmCreate = useSingleInstanceCreate({
@@ -367,9 +364,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       });
       if (!isCurrentPack()) return;
       const responseToken = readAdminSession()?.token ?? session.token;
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'single-instances:');
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'platform-images:');
-      screenCache?.invalidate(apiBaseUrl, responseToken, 'image-center:');
+      ['single-instances:', 'platform-images:', 'image-center:'].forEach((prefix) => screenCache?.invalidate(apiBaseUrl, responseToken, prefix));
       setPackImageDialog(null);
       setPackTaskId(typeof result.packedImageArtifactId === 'string' ? result.packedImageArtifactId : null);
       setPackTasksSourceId(packImageDialog.instanceId); setPackTasksOpen(canReadPackTasks);
@@ -441,12 +436,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
     if (!canReadPrivateCredentials(instance)) return;
     const cred = readPrimaryCredential(instance);
     if (!cred) { setErrorMessage('当前实例暂无可复制的密码。'); return; }
-    try {
-      await navigator.clipboard.writeText(cred.password);
-      setCopiedPasswordInstanceId(instance.id);
-      if (copiedPasswordTimerRef.current !== null) window.clearTimeout(copiedPasswordTimerRef.current);
-      copiedPasswordTimerRef.current = window.setTimeout(() => { setCopiedPasswordInstanceId((cur) => (cur === instance.id ? null : cur)); copiedPasswordTimerRef.current = null; }, 1600);
-    } catch { setErrorMessage('复制密码失败，请手动复制。'); }
+    if (!(await passwordCopy.copy(cred.password, instance.id))) setErrorMessage('复制密码失败，请手动复制。');
   }
 
   async function performBatchDestroy(batchId: string) {
@@ -484,23 +474,22 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
   }, [visibleBatchGroups, visibleContainers, visibleInstances]);
 
   const hasCurrentViewSnapshot = loadedListMode === listMode;
-  useEffect(() => { setListPages((cur) => ({ ...cur, [listMode]: 1 })); }, [instanceTypeFilter, listMode, normalizedSearchName]);
   const currentItemsCount = hasCurrentViewSnapshot ? unifiedRows.length : 0;
-  const activePagination = getPagination(currentItemsCount, listPages[listMode], pageSize);
+  const { setActivePage, pageSize, setPageSize, pagination: activePagination } = useTabbedPagination(SINGLE_LIST_MODES, listMode, currentItemsCount);
+  useEffect(() => { setActivePage(1); }, [instanceTypeFilter, listMode, normalizedSearchName, setActivePage]);
   const pagedRows = unifiedRows.slice(activePagination.startIndex, activePagination.endIndex);
   const hasVisibleContent = hasCurrentViewSnapshot && unifiedRows.length > 0;
   const isBootstrapLoading = !hasCurrentViewSnapshot && !listErrorMessage;
-  useEffect(() => { if (listPages[listMode] !== activePagination.page) setListPages((cur) => ({ ...cur, [listMode]: activePagination.page })); }, [activePagination.page, listMode, listPages]);
 
   const focusedInstance = useRef<string | null>(null);
   useEffect(() => {
     if (!instanceId || focusedInstance.current === instanceId) return;
     const group = batchGroups.find((item) => item.instances.some((i) => i.id === instanceId));
-    if (group && !expandedBatchIds.includes(group.batch.id)) { setExpandedBatchIds((cur) => [...cur, group.batch.id]); return; }
+    if (group && !expandedBatches.ids.includes(group.batch.id)) { expandedBatches.toggle(group.batch.id); return; }
     const row = Array.from(document.querySelectorAll<HTMLElement>('[data-home-instance-id]')).find((el) => el.dataset.homeInstanceId === instanceId);
     if (!row) return;
     row.focus({ preventScroll: true }); row.scrollIntoView?.({ block: 'nearest' }); focusedInstance.current = instanceId;
-  }, [instanceId, batchGroups, expandedBatchIds, pagedRows]);
+  }, [instanceId, batchGroups, expandedBatches.ids, expandedBatches.toggle, pagedRows]);
 
   if (!session.isReady) return null;
   if (!session.token) return <AdminRoutePlaceholder />;
@@ -570,7 +559,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
             searchValue={searchName}
             views={[{ value: 'active', label: '实例列表' }, { value: 'history', label: '实例历史' }]}
           >
-            <AdminPaginatedList footer={hasVisibleContent ? <AdminPaginationControls label={`${tableLabel} 分页`} onPageSelect={(p) => setListPages((cur) => ({ ...cur, [listMode]: p }))} onPageSizeChange={(n) => { setPageSize(n); setListPages({ active: 1, history: 1 }); }} pageSize={pageSize} pagination={activePagination} /> : null}>
+            <AdminPaginatedList footer={hasVisibleContent ? <AdminPaginationControls label={`${tableLabel} 分页`} onPageSelect={setActivePage} onPageSizeChange={setPageSize} pageSize={pageSize} pagination={activePagination} /> : null}>
               <div className="w-full min-w-0" data-instance-table={listMode === 'history' ? 'single-history' : 'single-active'} data-list-mode={listMode}>
                 <AdminDataTable rangeDirectory disableColumnCollapse columns={tableColumns} contentVersion={tableContentVersions[listMode]} isRefreshing={isBootstrapLoading || (isRefreshing && hasCurrentViewSnapshot)} label={tableLabel}>
                   {(columns, visibleColumns) => {
@@ -585,7 +574,7 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                     const vmShared: VmRowSharedProps = {
                       apiBaseUrl, token: session.token!, launchScope, profile: session.profile, isAdmin: session.isAdmin, isReadOnly: Boolean(workspace?.isReadOnly), workspaceId: workspace?.id,
                       supportsPowerControl, supportsExpiryUpdate, canReadJobs, canControlInstances, canDestroyInstances, canManageWorkspaceInstances, canManageReboot, canManagePower, canManageRelease, canVerifyLifecycle, canVerifyPower,
-                      columns, visibleColumns, history, hasBatchRows: pagedRows.some((r) => r.kind === 'vm-batch' || r.kind === 'container'), highlightedInstanceId: instanceId, pendingActionInstanceId, copiedPasswordInstanceId,
+                      columns, visibleColumns, history, hasBatchRows: pagedRows.some((r) => r.kind === 'vm-batch' || r.kind === 'container'), highlightedInstanceId: instanceId, pendingActionInstanceId, copiedPasswordInstanceId: passwordCopy.copiedKey,
                       ownsInstance, canReadPrivateCredentials, canUseInstanceAction, canConnectClassHost, getHistoryTimestamps,
                       onAction: (i, a) => void handleAction(i, a), onCopyPassword: (i) => void handleCopyPassword(i), onExportInstances: exportInstances, onRefreshManaged: refreshManagedInstance,
                       onOpenHost: setHostTarget, onOpenReboot: setRebootTarget, onOpenPower: setPowerTarget, onOpenRelease: setReleaseTarget, onOpenPortMapping: setPortMappingTarget,
@@ -599,10 +588,10 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                           row.kind === 'container' ? (
                             <ContainerLeaseRow
                               key={row.id} lease={row.lease} columns={columns} visibleColumns={visibleColumns} history={history}
-                              isExpanded={expandedContainerIds.includes(row.lease.id)} highlightedInstanceId={instanceId}
+                              isExpanded={expandedContainers.ids.includes(row.lease.id)} highlightedInstanceId={instanceId}
                               isReadOnly={Boolean(workspace?.isReadOnly)} canControlInstances={canControlInstances} canDestroyInstances={canDestroyInstances}
                               containerBusyId={ctr.containerBusyId}
-                              onToggleExpand={(id) => setExpandedContainerIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))}
+                              onToggleExpand={expandedContainers.toggle}
                               onOpenProxy={(l) => void ctr.handleOpenContainerProxy(l)}
                               onOpenTerminal={(l, n) => ctr.setContainerTerminalTarget({ instanceId: l.instanceId, label: n })}
                               onContainerAction={(l, a) => void ctr.handleContainerAction(l, a)}
@@ -613,8 +602,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
                             <VmInstanceRow key={row.id} instance={row.instance} shared={vmShared} />
                           ) : (
                             <VmBatchGroupRows
-                              key={row.id} group={row.group} isExpanded={expandedBatchIds.includes(row.group.batch.id)}
-                              onToggleExpand={(id) => setExpandedBatchIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))}
+                              key={row.id} group={row.group} isExpanded={expandedBatches.ids.includes(row.group.batch.id)}
+                              onToggleExpand={expandedBatches.toggle}
                               shared={vmShared}
                             />
                           ),
@@ -632,16 +621,8 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
       {isPageActive && canProvision && isCreateOpen ? (
         <SingleInstanceCreateDialog
           provider={provider} supportsSingleContainers={supportsSingleContainers} createInstanceKind={createInstanceKind} onCreateInstanceKindChange={setCreateInstanceKind}
-          canProvision={canProvision} isSubmitting={vmCreate.isSubmitting} canReplayLaunch={vmCreate.canReplayLaunch}
-          createForm={vmCreate.createForm} onUpdateCreateForm={vmCreate.updateCreateForm} createFormError={vmCreate.createFormError}
-          enabledPlatformImages={vmCreate.enabledPlatformImages} hasLoadedPlatformImages={vmCreate.hasLoadedPlatformImages} imageLoadError={vmCreate.imageLoadError} onRetryImageLoad={vmCreate.retryImageLoad}
-          useOpenStackFlavorPicker={vmCreate.useOpenStackFlavorPicker} enabledOpenStackFlavors={vmCreate.enabledOpenStackFlavors} selectedOpenStackFlavor={vmCreate.selectedOpenStackFlavor}
-          onSelectOpenStackFlavor={vmCreate.selectOpenStackFlavor}
-          instanceTypeAvailability={vmCreate.instanceTypeAvailability} lookupError={vmCreate.lookupError} currentCheck={vmCreate.currentCheck} validSpec={vmCreate.validSpec} onRetrySpecCheck={vmCreate.retrySpecCheck}
-          isPlatformPortMappingWorkspace={isPlatformPortMappingWorkspace} onSubmitVm={(e) => void vmCreate.handleCreateSubmit(e)}
-          containerImages={ctr.containerImages} containerCreateForm={ctr.containerCreateForm} onContainerFormChange={ctr.setContainerCreateForm}
-          containerCreateBusy={ctr.containerCreateBusy} containerCreateError={ctr.containerCreateError} onSubmitContainer={(e) => void ctr.handleCreateContainerSubmit(e)}
-          onClose={() => setIsCreateOpen(false)}
+          canProvision={canProvision} isPlatformPortMappingWorkspace={isPlatformPortMappingWorkspace}
+          vmCreate={vmCreate} ctr={ctr} onClose={() => setIsCreateOpen(false)}
         />
       ) : null}
 
@@ -649,19 +630,19 @@ const SingleInstancesScreenList = React.memo(function SingleInstancesScreenList(
         isPageActive={isPageActive} apiBaseUrl={apiBaseUrl} token={session.token} launchScope={launchScope} isReadOnly={Boolean(workspace?.isReadOnly)}
         canReadPackTasks={canReadPackTasks} canControlInstances={canControlInstances} canManageReboot={canManageReboot} canManagePower={canManagePower} canManageRelease={canManageRelease}
         classHostRights={classHostRights} pendingActionInstanceId={pendingActionInstanceId} requestManagedInstance={requestManagedInstance} refreshManagedInstance={refreshManagedInstance}
-        packImageDialog={packImageDialog} packImageError={packImageError} packImageUnconfirmed={packImageUnconfirmed}
-        onPackImageChange={(patch) => setPackImageDialog((c) => (c ? { ...c, ...patch } : c))} onClosePackImage={() => setPackImageDialog(null)}
-        onOpenPackTasks={(srcId) => { setPackTasksSourceId(srcId); setPackImageDialog(null); setPackTasksOpen(true); }} onConfirmPackImage={() => void handleConfirmPackImage()}
-        hostTarget={hostTarget} hostInstance={hostInstance} onCloseHost={() => setHostTarget(null)}
-        rebootTarget={rebootTarget} currentReboot={currentReboot ?? undefined} onCloseReboot={() => setRebootTarget(null)}
-        powerTarget={powerTarget} currentPower={currentPower ?? undefined} chosenPower={chosenPower} chosenPowerLabel={chosenPowerLabel} onClosePower={() => setPowerTarget(null)}
-        releaseTarget={releaseTarget} currentRelease={currentRelease ?? undefined} canConfirmRelease={canConfirmRelease} onCloseRelease={() => setReleaseTarget(null)}
-        containerSnapshotTarget={ctr.containerSnapshotTarget} containerSnapshotForm={ctr.containerSnapshotForm} containerSnapshotBusy={ctr.containerSnapshotBusy} containerSnapshotError={ctr.containerSnapshotError}
-        onContainerSnapshotFormChange={ctr.setContainerSnapshotForm} onCloseContainerSnapshot={() => ctr.setContainerSnapshotTarget(null)} onSubmitContainerSnapshot={(e) => void ctr.handleContainerSnapshotSubmit(e)}
-        containerDestroyTarget={ctr.containerDestroyTarget} containerBusyId={ctr.containerBusyId} onCloseContainerDestroy={() => ctr.setContainerDestroyTarget(null)} onConfirmContainerDestroy={(l) => void ctr.handleContainerAction(l, 'destroy')}
-        containerTerminalTarget={ctr.containerTerminalTarget} onCloseContainerTerminal={() => ctr.setContainerTerminalTarget(null)}
-        vncTarget={vncTarget} onCloseVnc={() => setVncTarget(null)}
-        portMappingTarget={portMappingTarget} onClosePortMapping={() => setPortMappingTarget(null)} onChangedPortMapping={refreshManagedInstance}
+        packImage={{
+          dialog: packImageDialog, error: packImageError, unconfirmed: packImageUnconfirmed,
+          onChange: (patch) => setPackImageDialog((c) => (c ? { ...c, ...patch } : c)), onClose: () => setPackImageDialog(null),
+          onOpenTasks: (srcId) => { setPackTasksSourceId(srcId); setPackImageDialog(null); setPackTasksOpen(true); }, onConfirm: () => void handleConfirmPackImage(),
+        }}
+        managed={{
+          hostTarget, hostInstance, onCloseHost: () => setHostTarget(null),
+          rebootTarget, currentReboot: currentReboot ?? undefined, onCloseReboot: () => setRebootTarget(null),
+          powerTarget, currentPower: currentPower ?? undefined, chosenPower, chosenPowerLabel, onClosePower: () => setPowerTarget(null),
+          releaseTarget, currentRelease: currentRelease ?? undefined, canConfirmRelease, onCloseRelease: () => setReleaseTarget(null),
+        }}
+        ctr={ctr} vncTarget={vncTarget} onCloseVnc={() => setVncTarget(null)}
+        portMappingTarget={portMappingTarget} onClosePortMapping={() => setPortMappingTarget(null)}
         confirmAction={confirmAction} isConfirmPending={isConfirmPending} onCloseConfirmAction={() => setConfirmAction(null)}
         onConfirmAction={() => {
           if (!confirmAction || isConfirmPending) return;

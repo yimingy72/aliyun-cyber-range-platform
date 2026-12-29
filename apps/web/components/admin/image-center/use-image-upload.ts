@@ -4,41 +4,18 @@ import { useState } from 'react';
 import { completeImageImport, createImageImport, retryImageImport } from '@/lib/admin-api';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
+import { getErrorMessage } from '@/lib/ui-utils';
 import type { CloudAccountContext, CloudProvider, ImageImportJob } from '@/lib/admin-types';
 import { uploadOpenStackImageFile } from '../openstack-image-dialogs';
 import { createImageImportDraft, inferImageFormat, uploadFileToOss, type ImageImportDialogDraft } from './image-center-helpers';
 
-export function useImageUpload({
-  apiBaseUrl,
-  token,
-  workspaceId,
-  provider,
-  providerName,
-  hasSwiftObjectStorage,
-  activeCloudContext,
-  canImportImages,
-  imageImportUnavailableMessage,
-  beginAction,
-  endAction,
-  setImageImportJobs,
-  onImportComplete,
-  onActionError,
-}: {
-  apiBaseUrl: string;
-  token: string | null;
-  workspaceId?: string;
-  provider: CloudProvider;
-  providerName: string;
-  hasSwiftObjectStorage: boolean;
-  activeCloudContext: CloudAccountContext | null;
-  canImportImages: boolean;
-  imageImportUnavailableMessage: string | null;
-  beginAction: (key: string) => void;
-  endAction: (key: string) => void;
-  setImageImportJobs: React.Dispatch<React.SetStateAction<ImageImportJob[]>>;
-  onImportComplete: () => void;
-  onActionError: (msg: string) => void;
+export function useImageUpload(p: {
+  apiBaseUrl: string; token: string | null; workspaceId?: string; provider: CloudProvider; providerName: string;
+  hasSwiftObjectStorage: boolean; activeCloudContext: CloudAccountContext | null; canImportImages: boolean;
+  imageImportUnavailableMessage: string | null; beginAction: (key: string) => void; endAction: (key: string) => void;
+  setImageImportJobs: React.Dispatch<React.SetStateAction<ImageImportJob[]>>; onImportComplete: () => void; onActionError: (msg: string) => void;
 }) {
+  const { apiBaseUrl, token, workspaceId, provider, providerName, hasSwiftObjectStorage, activeCloudContext, canImportImages, imageImportUnavailableMessage, beginAction, endAction, setImageImportJobs, onImportComplete, onActionError } = p;
   const isOpenStack = provider === 'openstack';
   const [imageImportDraft, setImageImportDraft] = useState<ImageImportDialogDraft | null>(null);
   const [imageImportErrorMessage, setImageImportErrorMessage] = useState('');
@@ -134,7 +111,7 @@ export function useImageUpload({
       onImportComplete();
     } catch (error) {
       setImageImportProgress(null);
-      setImageImportErrorMessage(error instanceof Error ? error.message : '镜像上传或导入请求失败。');
+      setImageImportErrorMessage(getErrorMessage(error, '镜像上传或导入请求失败。'));
     } finally { endAction(key); }
   }
 
@@ -146,7 +123,7 @@ export function useImageUpload({
       beginAction(key); setImageImportErrorMessage('');
       const next = await retryImageImport(apiBaseUrl, activeToken, job.id);
       setImageImportJobs((cur) => [next, ...cur.filter((i) => i.id !== next.id)]);
-    } catch (error) { onActionError(error instanceof Error ? error.message : '镜像导入重试失败。'); }
+    } catch (error) { onActionError(getErrorMessage(error, '镜像导入重试失败。')); }
     finally { endAction(key); }
   }
 

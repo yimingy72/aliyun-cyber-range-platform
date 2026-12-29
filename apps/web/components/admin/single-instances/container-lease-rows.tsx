@@ -25,6 +25,9 @@ import {
 } from './single-instance-helpers';
 
 const containerTypeBadge = <Badge variant="secondary" className="font-normal whitespace-nowrap! shrink-0">容器</Badge>;
+const RowActions = ({ children }: { children: React.ReactNode }) => (
+  <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">{children}</div>
+);
 
 function renderAccess(lease: OpenStackContainerLease, detailed: boolean) {
   const access = lease.externalAccess;
@@ -65,41 +68,16 @@ function renderAccess(lease: OpenStackContainerLease, detailed: boolean) {
   return detailed ? <AdminDataTableText className="text-muted-foreground">仅内网隔离</AdminDataTableText> : '—';
 }
 
-export function ContainerLeaseRow({
-  lease,
-  columns,
-  visibleColumns,
-  history,
-  isExpanded,
-  highlightedInstanceId,
-  isReadOnly,
-  canControlInstances,
-  canDestroyInstances,
-  containerBusyId,
-  onToggleExpand,
-  onOpenProxy,
-  onOpenTerminal,
-  onContainerAction,
-  onOpenSnapshot,
-  onOpenDestroy,
-}: {
-  lease: OpenStackContainerLease;
-  columns: readonly AdminDataColumn[];
-  visibleColumns: readonly AdminDataColumn[];
-  history: boolean;
-  isExpanded: boolean;
-  highlightedInstanceId?: string;
-  isReadOnly: boolean;
-  canControlInstances: boolean;
-  canDestroyInstances: boolean;
-  containerBusyId: string | null;
-  onToggleExpand: (id: string) => void;
-  onOpenProxy: (lease: OpenStackContainerLease) => void;
+export function ContainerLeaseRow(p: {
+  lease: OpenStackContainerLease; columns: readonly AdminDataColumn[]; visibleColumns: readonly AdminDataColumn[];
+  history: boolean; isExpanded: boolean; highlightedInstanceId?: string; isReadOnly: boolean;
+  canControlInstances: boolean; canDestroyInstances: boolean; containerBusyId: string | null;
+  onToggleExpand: (id: string) => void; onOpenProxy: (lease: OpenStackContainerLease) => void;
   onOpenTerminal: (lease: OpenStackContainerLease, name: string) => void;
   onContainerAction: (lease: OpenStackContainerLease, action: 'start' | 'stop' | 'reset') => void;
-  onOpenSnapshot: (lease: OpenStackContainerLease, name: string) => void;
-  onOpenDestroy: (lease: OpenStackContainerLease) => void;
+  onOpenSnapshot: (lease: OpenStackContainerLease, name: string) => void; onOpenDestroy: (lease: OpenStackContainerLease) => void;
 }) {
+  const { lease, columns, visibleColumns, history, isExpanded, isReadOnly, canControlInstances, canDestroyInstances } = p;
   const name = readContainerLeaseName(lease);
   const containerCount = Math.max(1, lease.containerCount ?? 1);
   const fullImage = readContainerLeaseImage(lease);
@@ -117,72 +95,57 @@ export function ContainerLeaseRow({
   const isStopped = lease.status === 'stopped';
   const isCreating = lease.status === 'creating' || lease.status === 'pending';
   const isFailed = lease.status === 'failed' || lease.status === 'error';
-  const isBusy = containerBusyId === lease.instanceId;
+  const isBusy = p.containerBusyId === lease.instanceId;
   const failureReason = isFailed ? readContainerLeaseError(lease) : null;
   const hostLabel = lease.hostKey && lease.hostKey !== 'pending' ? lease.hostKey : '宿主机分配中';
   const hostSummary = lease.hostKey && lease.hostKey !== 'pending' ? `宿主机 ${lease.hostKey}` : '宿主机分配中';
+  const destroyBtn = <Button className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive" disabled={isBusy} onClick={() => p.onOpenDestroy(lease)} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" />销毁容器</Button>;
 
   const parentActions = history ? <span className="text-muted-foreground">—</span> : isReadOnly ? null : isFailed ? (
-    canDestroyInstances ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        <Button className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive" disabled={isBusy} onClick={() => onOpenDestroy(lease)} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" />销毁容器</Button>
-      </div>
-    ) : null
+    canDestroyInstances ? <RowActions>{destroyBtn}</RowActions> : null
   ) : isCreating ? (
     canDestroyInstances ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+      <RowActions>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">更多<ChevronDown aria-hidden="true" className="size-3" /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem></DropdownMenuContent>
+          <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem></DropdownMenuContent>
         </DropdownMenu>
-      </div>
+      </RowActions>
     ) : null
   ) : (!isHttpProxy && !canControlInstances && !canDestroyInstances) ? null : (
-    <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
+    <RowActions>
       {isHttpProxy && isRunning ? (
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button>
       ) : canControlInstances && isRunning ? (
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />终端</Button>
+        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />终端</Button>
       ) : null}
       {canControlInstances || canDestroyInstances ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button aria-label={`更多操作 ${name}`} disabled={isBusy} size="sm" type="button" variant="outline">更多<ChevronDown aria-hidden="true" className="size-3" /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {isHttpProxy && canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => onOpenTerminal(lease, name)}><Terminal aria-hidden="true" />终端</DropdownMenuItem> : null}
-            {canControlInstances && !isRunning ? <DropdownMenuItem onSelect={() => onContainerAction(lease, 'start')}><Play aria-hidden="true" />启动</DropdownMenuItem> : null}
-            {canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => onContainerAction(lease, 'stop')}><Power aria-hidden="true" />停止</DropdownMenuItem> : null}
-            {canControlInstances ? <DropdownMenuItem onSelect={() => onContainerAction(lease, 'reset')}><RotateCw aria-hidden="true" />重置容器</DropdownMenuItem> : null}
-            {canControlInstances ? <DropdownMenuItem onSelect={() => onOpenSnapshot(lease, name)}><Camera aria-hidden="true" />保存新容器镜像</DropdownMenuItem> : null}
+            {isHttpProxy && canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => p.onOpenTerminal(lease, name)}><Terminal aria-hidden="true" />终端</DropdownMenuItem> : null}
+            {canControlInstances && !isRunning ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'start')}><Play aria-hidden="true" />启动</DropdownMenuItem> : null}
+            {canControlInstances && isRunning ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'stop')}><Power aria-hidden="true" />停止</DropdownMenuItem> : null}
+            {canControlInstances ? <DropdownMenuItem onSelect={() => p.onContainerAction(lease, 'reset')}><RotateCw aria-hidden="true" />重置容器</DropdownMenuItem> : null}
+            {canControlInstances ? <DropdownMenuItem onSelect={() => p.onOpenSnapshot(lease, name)}><Camera aria-hidden="true" />保存新容器镜像</DropdownMenuItem> : null}
             {canDestroyInstances ? (
               <>
                 {canControlInstances ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem variant="destructive" onSelect={() => onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => p.onOpenDestroy(lease)}><Trash2 aria-hidden="true" />销毁容器</DropdownMenuItem>
               </>
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-    </div>
+    </RowActions>
   );
 
   const memberActions = history ? <span className="text-muted-foreground">—</span> : isReadOnly ? null : (
-    isRunning && canControlInstances ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />打开终端</Button>
-      </div>
-    ) : isRunning && isHttpProxy ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button>
-      </div>
-    ) : isStopped && canControlInstances ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        <Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => onContainerAction(lease, 'start')} size="sm" type="button" variant="outline"><Play aria-hidden="true" />启动</Button>
-      </div>
-    ) : isFailed && canDestroyInstances ? (
-      <div className="inline-flex flex-nowrap! items-center justify-start gap-1 whitespace-nowrap" data-slot="instance-row-actions">
-        <Button className="whitespace-nowrap shrink-0 text-destructive hover:text-destructive" disabled={isBusy} onClick={() => onOpenDestroy(lease)} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" />销毁容器</Button>
-      </div>
-    ) : <span className="text-muted-foreground">—</span>
+    isRunning && canControlInstances ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenTerminal(lease, name)} size="sm" type="button" variant="outline"><Terminal aria-hidden="true" />打开终端</Button></RowActions>
+    : isRunning && isHttpProxy ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onOpenProxy(lease)} size="sm" type="button" variant="outline"><ExternalLink aria-hidden="true" />访问服务</Button></RowActions>
+    : isStopped && canControlInstances ? <RowActions><Button className="whitespace-nowrap shrink-0" disabled={isBusy} onClick={() => p.onContainerAction(lease, 'start')} size="sm" type="button" variant="outline"><Play aria-hidden="true" />启动</Button></RowActions>
+    : isFailed && canDestroyInstances ? <RowActions>{destroyBtn}</RowActions>
+    : <span className="text-muted-foreground">—</span>
   );
 
   const memberBadge = meta.status === 'stopped'
@@ -192,20 +155,14 @@ export function ContainerLeaseRow({
   return (
     <React.Fragment>
       <InstanceListRow
-        name={name}
-        columns={columns}
-        visibleColumns={visibleColumns}
-        hasRowExpansion
-        data-expanded={isExpanded || undefined}
-        data-row-kind="container"
-        data-home-instance-id={lease.instanceId}
-        data-state={lease.instanceId === highlightedInstanceId || lease.id === highlightedInstanceId ? 'selected' : undefined}
-        summaryColumn={history ? 'time-range' : 'expires-at'}
-        inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
+        name={name} columns={columns} visibleColumns={visibleColumns} hasRowExpansion
+        data-expanded={isExpanded || undefined} data-row-kind="container" data-home-instance-id={lease.instanceId}
+        data-state={lease.instanceId === p.highlightedInstanceId || lease.id === p.highlightedInstanceId ? 'selected' : undefined}
+        summaryColumn={history ? 'time-range' : 'expires-at'} inlineColumns={history ? ['duration', 'created-by'] : ['created-by']}
         fields={{
           name: (
             <div className={styles.rangeNamePrimary}>
-              <Button aria-expanded={isExpanded} aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`} className={styles.batchExpandButton} onClick={() => onToggleExpand(lease.id)} size="icon-xs" type="button" variant="ghost">
+              <Button aria-expanded={isExpanded} aria-label={`${isExpanded ? '收起' : '展开'}容器 ${name}`} className={styles.batchExpandButton} onClick={() => p.onToggleExpand(lease.id)} size="icon-xs" type="button" variant="ghost">
                 {isExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
               </Button>
               <AdminDataTableText asChild className="font-semibold"><strong title={name}>{name}</strong></AdminDataTableText>

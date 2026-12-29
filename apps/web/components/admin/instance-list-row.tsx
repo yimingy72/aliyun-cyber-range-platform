@@ -112,64 +112,29 @@ export const InstanceListRow = memo(function InstanceListRow({ columns, visibleC
 
 export function BatchCountTag({ count, total, unit }: { count: number; total: number; unit: '套' | '台' | '个' }) {
   const isFull = count === total;
-  const label = isFull ? `${total} ${unit}` : `${count}/${total} ${unit}`;
-  const title = isFull ? `共 ${total} ${unit}` : `当前 ${count} ${unit} / 批次 ${total} ${unit}`;
   return (
-    <span className={styles.batchCountTag} data-slot="batch-count-tag" title={title}>
-      {label}
+    <span className={styles.batchCountTag} data-slot="batch-count-tag"
+      title={isFull ? `共 ${total} ${unit}` : `当前 ${count} ${unit} / 批次 ${total} ${unit}`}>
+      {isFull ? `${total} ${unit}` : `${count}/${total} ${unit}`}
     </span>
   );
 }
 
-export function StatusReasonBadge({
-  badge,
-  reason,
-  label,
-}: {
-  badge: ReactNode;
-  reason?: string | null;
-  label: string;
-}) {
+export function StatusReasonBadge({ badge, reason, label }: { badge: ReactNode; reason?: string | null; label: string }) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
-  if (!reason) {
-    return <>{badge}</>;
-  }
+  if (!reason) return <>{badge}</>;
   return (
-    <Popover
-      open={popoverOpen}
-      onOpenChange={(nextOpen) => {
-        setPopoverOpen(nextOpen);
-        if (nextOpen) {
-          setTooltipOpen(false);
-        }
-      }}
-    >
-      <Tooltip
-        open={!popoverOpen && tooltipOpen}
-        onOpenChange={(nextOpen) => setTooltipOpen(!popoverOpen && nextOpen)}
-      >
+    <Popover open={popoverOpen} onOpenChange={(next) => { setPopoverOpen(next); if (next) setTooltipOpen(false); }}>
+      <Tooltip open={!popoverOpen && tooltipOpen} onOpenChange={(next) => setTooltipOpen(!popoverOpen && next)}>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <button
-              type="button"
-              className={styles.statusReasonTrigger}
-              title={reason}
-              aria-label={`查看${label}原因`}
-            >
-              {badge}
-            </button>
+            <button type="button" className={styles.statusReasonTrigger} title={reason} aria-label={`查看${label}原因`}>{badge}</button>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent className="pointer-events-none max-w-sm break-words whitespace-normal" sideOffset={6}>
-          {reason}
-        </TooltipContent>
+        <TooltipContent className="pointer-events-none max-w-sm break-words whitespace-normal" sideOffset={6}>{reason}</TooltipContent>
       </Tooltip>
-      <PopoverContent
-        align="end"
-        className="w-80 max-w-[calc(100vw-2rem)] p-3 text-xs leading-relaxed"
-        onCloseAutoFocus={(event) => event.preventDefault()}
-      >
+      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-3 text-xs leading-relaxed" onCloseAutoFocus={(e) => e.preventDefault()}>
         <div className="mb-1 font-semibold text-destructive">失败原因</div>
         <p className="m-0 break-words whitespace-pre-wrap text-foreground">{reason}</p>
       </PopoverContent>
@@ -177,41 +142,18 @@ export function StatusReasonBadge({
   );
 }
 
-export function StatusCountBadges({
-  entries,
-  tooltipByStatus,
-}: {
-  entries: RangeBatchStatusEntry[];
-  tooltipByStatus?: Partial<Record<string, string>>;
-}) {
-  if (!entries.length) {
-    return <span className="text-muted-foreground">暂无</span>;
-  }
+export function StatusCountBadges({ entries, tooltipByStatus }: { entries: RangeBatchStatusEntry[]; tooltipByStatus?: Partial<Record<string, string>> }) {
+  if (!entries.length) return <span className="text-muted-foreground">暂无</span>;
   return (
     <div className={styles.batchStatusBadges} data-slot="batch-status-badges">
       {entries.map(entry => {
         const badge = (
-          <Badge
-            key={entry.status}
-            aria-label={`状态：${entry.label}，${entry.count} 项`}
-            data-status={entry.status}
-            variant={entry.variant}
-          >
+          <Badge key={entry.status} aria-label={`状态：${entry.label}，${entry.count} 项`} data-status={entry.status} variant={entry.variant}>
             {entry.label} · {entry.count}
           </Badge>
         );
         const tooltip = tooltipByStatus?.[entry.status];
-        if (!tooltip) {
-          return badge;
-        }
-        return (
-          <StatusReasonBadge
-            key={entry.status}
-            badge={badge}
-            label={entry.label}
-            reason={tooltip}
-          />
-        );
+        return tooltip ? <StatusReasonBadge key={entry.status} badge={badge} label={entry.label} reason={tooltip} /> : badge;
       })}
     </div>
   );
@@ -221,30 +163,14 @@ export function BatchStatusBadges({ instances }: { instances: RangeInstance[] })
   return <StatusCountBadges entries={rangeBatchStatusEntries(instances)} />;
 }
 
-export function CompactTimeRange({
-  startAt,
-  endAt,
-  canReadEnd = true,
-  unavailableNode,
-}: {
-  startAt?: string | null;
-  endAt?: string | null;
-  canReadEnd?: boolean;
-  unavailableNode?: ReactNode;
+export function CompactTimeRange({ startAt, endAt, canReadEnd = true, unavailableNode }: {
+  startAt?: string | null; endAt?: string | null; canReadEnd?: boolean; unavailableNode?: ReactNode;
 }) {
   if (!canReadEnd && unavailableNode) {
     const startMinute = formatCompactMinute(startAt);
     if (!startMinute) return <>{unavailableNode}</>;
-    return (
-      <span className={styles.compactTimeRangeInline}>
-        <span className="shrink-0">{startMinute} ~</span>
-        {unavailableNode}
-      </span>
-    );
+    return <span className={styles.compactTimeRangeInline}><span className="shrink-0">{startMinute} ~</span>{unavailableNode}</span>;
   }
   const { display, full } = formatCompactTimeRange(startAt, endAt);
-  if (!full) {
-    return <AdminDataTableText>{display}</AdminDataTableText>;
-  }
-  return <AdminDataTableText tooltipContent={full}>{display}</AdminDataTableText>;
+  return <AdminDataTableText tooltipContent={full ?? undefined}>{display}</AdminDataTableText>;
 }

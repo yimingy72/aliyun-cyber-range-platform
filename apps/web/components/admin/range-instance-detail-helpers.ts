@@ -1,24 +1,19 @@
 import { nextAvailableGraphId, topologyRegionFields } from '@aliyun-cyber-range/scenario-runtime';
 import type { CloudProvider, PlatformAccessEntry, PlatformImageAsset, RangeInstanceDetail, RangeRecoverySummary } from '../../lib/admin-types';
 import { readHostDns } from '../../lib/host-dns';
-import { resolvePreferredInstanceTypes } from '../../lib/instance-type-catalog';
 import { findDuplicateDnatExternalPorts, type EcsTemplateNode, type SwitchTemplateNode, type TemplateNode } from '../../lib/scenario-graph';
-import { nextAvailableSwitchCidr, reconcileHostNicConnections } from '../../lib/scenario-graph-linking';
+import { nextAvailableSwitchCidr, normalizeManualEdgePair, reconcileHostNicConnections } from '../../lib/scenario-graph-linking';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../lib/topology-draft-payload';
 import { detectDefaultAccount } from '@/lib/ui-utils';
 import type { RangeNodeDnsVerification } from './range-instance-node-directory';
 import { readNodeLabel } from './range-runtime-graph';
 import { isPlatformPortMappingMode } from './shared/platform-port-mappings';
 import type { TemplateEdge } from './template-editor/template-editor-screen';
+import { applyEconomyInstanceType } from './template-editor/topology-draft-helpers';
 import type { TopologyViewport } from './template-editor/topology-flow-types';
 import {
-  cleanupEdgeReferencesAfterDeletion,
-  cleanupNodeReferencesAfterDeletion,
-  createDefaultEcsNode,
-  createDefaultSwitchNode,
-  createNodePosition,
-  readDefaultNodeLabel,
-  syncHostNicsWithLinkedSwitch,
+  cleanupEdgeReferencesAfterDeletion, cleanupNodeReferencesAfterDeletion, createDefaultEcsNode,
+  createDefaultSwitchNode, createNodePosition, readDefaultNodeLabel, syncHostNicsWithLinkedSwitch,
 } from './template-editor/topology-graph-mutations';
 
 export type WorkbenchNode = {
@@ -311,11 +306,9 @@ export function connectDetailNodes(
 ): { nodes?: TemplateNode[]; edges?: TemplateEdge[]; targetId?: string; message?: string; error?: string } {
   const src = nodes.find((n) => n.id === connection.source), tgt = nodes.find((n) => n.id === connection.target);
   if (!src || !tgt) return { error: '连线节点不存在，请重新选择。' };
-  const isRouterSwitch = (src.kind === 'router' && tgt.kind === 'switch') || (src.kind === 'switch' && tgt.kind === 'router');
-  const isSwitchEcs = (src.kind === 'switch' && tgt.kind === 'ecs') || (src.kind === 'ecs' && tgt.kind === 'switch');
-  if (!isRouterSwitch && !isSwitchEcs) return { error: '第一阶段仅允许 Router -> Switch 或 Switch -> ECS 连线。' };
-  const from = src.kind === 'router' || (src.kind === 'switch' && tgt.kind === 'ecs') ? src : tgt;
-  const to = from === src ? tgt : src;
+  const normalized = normalizeManualEdgePair(src, tgt);
+  if (!normalized || normalized.toNode.kind === 'container') return { error: '第一阶段仅允许 Router -> Switch 或 Switch -> ECS 连线。' };
+  const { fromNode: from, toNode: to } = normalized;
   if (edges.some((e) => e.fromNodeId === from.id && e.toNodeId === to.id)) return { error: '已存在相同连线。' };
   if (to.kind === 'ecs' && deployedNodeIds.includes(to.id)) return { error: '已有主机的网卡与交换机关联不可迁移，请只为新主机建立连接。' };
   const nextNodes = from.kind === 'switch' && to.kind === 'ecs'
@@ -350,12 +343,7 @@ export function updateDetailNode(
   const nextNodes = nodes.map((node) => {
     if (node.id !== nodeId || node.kind !== 'ecs' || nextNode.kind !== 'ecs' || deployedNodeIds.includes(node.id)) return node.id === nodeId ? nextNode : node;
     const privateIp = nextNode.nics?.[0]?.privateIp.trim() || nextNode.privateIp.trim();
-    if (provider === 'openstack') {
-      const explicit = nextNode.instanceTypeStrategy?.mode === 'fixed' && Boolean(nextNode.instanceType?.trim());
-      return { ...nextNode, privateIp, instanceType: explicit ? nextNode.instanceType!.trim() : undefined, instanceTypeStrategy: explicit ? { mode: 'fixed' as const, instanceType: nextNode.instanceType!.trim() } : { mode: 'auto' as const, preferredInstanceTypes: [] } };
-    }
-    const preferred = resolvePreferredInstanceTypes(nextNode.cpu, nextNode.memory);
-    return { ...nextNode, privateIp, instanceType: preferred[0], instanceTypeStrategy: preferred.length > 0 ? { mode: 'prefer-list' as const, preferredInstanceTypes: [...preferred] } : { mode: 'auto' as const, preferredInstanceTypes: [] } };
+    return { ...nextNode, privateIp, ...applyEconomyInstanceType(nextNode, { preserveExisting: provider === 'openstack', provider }) };
   });
   return reconcileHostNicConnections(nodes, nextNodes, edges, nodeId);
 }

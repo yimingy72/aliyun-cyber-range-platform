@@ -39,12 +39,25 @@ export function formatMoney(value: number | string | null | undefined, currency 
   }
 }
 
-export function downloadCsv(contents: string, fileName: string) {
-  const blob = new Blob([contents], { type: 'text/csv;charset=utf-8' });
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  link.click();
-  window.URL.revokeObjectURL(url);
+export { downloadCsv } from '@/lib/ui-utils';
+
+const BILLING_RESOURCE_TYPE_LABELS: Record<string, string> = {
+  ecs: 'ECS 实例',
+  disk: '系统盘 / 数据盘',
+  eip: '弹性公网 IP',
+  nat_gateway: 'NAT 网关',
+  snat_entry: 'SNAT 条目',
+  dnat_entry: 'DNAT 条目',
+  image: '自定义镜像',
+  snapshot: '快照',
+  snapshot_region: '快照链容量',
+  oss_bucket: '对象存储桶',
+  container_host: '容器宿主机',
+  container_instance: '容器实例',
+  container_reserved_port: '容器预留端口',
+  unknown: '未知类型',
+};
+
+export function formatBillingResourceType(type: string) {
+  return BILLING_RESOURCE_TYPE_LABELS[type] ?? type;
 }

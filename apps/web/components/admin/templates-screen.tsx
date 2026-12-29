@@ -9,6 +9,7 @@ import { createClientUuid } from '@/lib/client-uuid';
 import { canUseRangePermission } from '@/lib/admin-modules';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
 import { workspaceStorageKey } from '@/lib/cloud-workspace-selection';
+import { getErrorMessage, replaceUrlQuery } from '@/lib/ui-utils';
 import { clearRangeLaunchBatch, readRangeLaunchBatch, saveRangeLaunchBatch, submitRangeLaunchBatch, type RangeLaunchBatchRequest } from '@/lib/range-launch-batch';
 import {
   AdminApiError,
@@ -22,7 +23,7 @@ import {
 } from '@/lib/admin-api';
 import type { RangeTemplateView, Scenario } from '@/lib/admin-types';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
-import { AdminPaginationControls, getPagination, useAdminPageSize } from './admin-pagination';
+import { AdminPaginationControls } from './admin-pagination';
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { RangeActionHint } from './range-action-hint';
 import { AdminActionNotice } from './shared/admin-action-notice';
@@ -36,6 +37,7 @@ import { AdminSelectField } from './shared/admin-select-field';
 import { AdminRoutePlaceholder } from './shared/content-activity';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useLatestRef, useMountedRef, useTabbedPagination } from './shared/use-async-helpers';
 import { WorkbenchResourceContext, workbenchReturnHref } from './shared/workbench-resource-context';
 import { useAdminSession } from './use-admin-session';
 import {
@@ -59,6 +61,8 @@ import {
   type TemplateConfirmState,
   type TemplateDraft,
 } from './templates-screen-dialogs';
+
+const TEMPLATE_VIEWS = ['platform', 'mine'] as const;
 
 type TemplatesScreenProps = { apiBaseUrl?: string };
 
@@ -119,10 +123,8 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const launchScope = JSON.stringify([apiBaseUrl, session.profile?.id, workspace?.id]);
-  const launchContextRef = useRef({ scope: launchScope, token: session.token, active: isPageActive });
-  launchContextRef.current = { scope: launchScope, token: session.token, active: isPageActive };
-  const launchMountedRef = useRef(true);
-  useEffect(() => { launchMountedRef.current = true; return () => { launchMountedRef.current = false; }; }, []);
+  const launchContextRef = useLatestRef({ scope: launchScope, token: session.token, active: isPageActive });
+  const launchMountedRef = useMountedRef();
   const isCurrentLaunch = () => launchMountedRef.current && launchContextRef.current.scope === launchScope;
   const launchPendingRef = useRef(false);
   const launchRequestRef = useRef<RangeLaunchBatchRequest | null>(null);
@@ -138,8 +140,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
   const canReplayLaunch = Boolean(launchRequestRef.current && matchesLaunchTarget(launchRequestRef.current, launchDraft) && launchRequestRef.current.fingerprint === launchFingerprint);
   const createNameRef = useRef<HTMLInputElement>(null);
   const launchNameRef = useRef<HTMLInputElement>(null);
-  const [viewPages, setViewPages] = useState<Record<RangeTemplateView, number>>({ platform: Math.max(1, Number(searchParams.get('page')) || 1), mine: Math.max(1, Number(searchParams.get('page')) || 1) });
-  const { pageSize, setPageSize } = useAdminPageSize();
+  const initialPage = Math.max(1, Number(searchParams.get('page')) || 1);
 
   useLayoutEffect(() => { if (isPageActive) setPendingEditorTemplateId(null); }, [isPageActive]);
 
@@ -219,16 +220,20 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
     return scenarios.filter((s) => (!creatorFilter || templateCreator(s) === creatorFilter) && (!q || getScenarioDisplayName(s).toLowerCase().includes(q)));
   }, [creatorFilter, searchName, scenarios]);
 
+  const { setActivePage, pageSize, setPageSize, pagination: activePagination } = useTabbedPagination(
+    TEMPLATE_VIEWS,
+    activeView,
+    filteredTemplates.length,
+    { initialPages: { platform: initialPage, mine: initialPage }, clampEnabled: loadedViews[activeView] },
+  );
   const prevFilters = useRef([activeView, creatorFilter, searchName]);
   useEffect(() => {
     if (JSON.stringify(prevFilters.current) === JSON.stringify([activeView, creatorFilter, searchName])) return;
     prevFilters.current = [activeView, creatorFilter, searchName];
-    setViewPages((c) => ({ ...c, [activeView]: 1 }));
-  }, [activeView, creatorFilter, searchName]);
+    setActivePage(1);
+  }, [activeView, creatorFilter, searchName, setActivePage]);
 
-  const activePagination = getPagination(filteredTemplates.length, viewPages[activeView], pageSize);
   const pagedTemplates = filteredTemplates.slice(activePagination.startIndex, activePagination.endIndex);
-  useEffect(() => { if (loadedViews[activeView] && viewPages[activeView] !== activePagination.page) setViewPages((c) => ({ ...c, [activeView]: activePagination.page })); }, [activePagination.page, activeView, viewPages, loadedViews]);
 
   const editingTemplate = useMemo(
     () => (editingTemplateId ? scenarios.find((s) => s.id === editingTemplateId) ?? myTemplates.find((s) => s.id === editingTemplateId) ?? platformTemplates.find((s) => s.id === editingTemplateId) ?? null : null),
@@ -248,7 +253,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
     setActionErrorMessage(null); setActionSuccessMessage(null);
     if (withSubmitting) setIsSubmitting(true);
     try { await fn(); }
-    catch (error: unknown) { setActionErrorMessage(error instanceof Error && error.message ? error.message : fallback); }
+    catch (error: unknown) { setActionErrorMessage(getErrorMessage(error, fallback)); }
     finally { if (withSubmitting) setIsSubmitting(false); }
   }
 
@@ -398,7 +403,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
               if (v === 'mine' && !canReadMine) return;
               setCreatorFilter(''); setErrorMessage(null); setRevalidationErrorMessage(null); setActiveView(v);
               const next = new URLSearchParams(searchParams.toString()); next.set('view', v);
-              window.history.replaceState(null, '', `${window.location.pathname}?${next.toString()}`);
+              replaceUrlQuery(window.location.pathname, next);
             }}
             searchLabel="筛选拓扑名称"
             searchPlaceholder="筛选拓扑名称"
@@ -407,7 +412,7 @@ const TemplatesScreenList = memo(function TemplatesScreenList({
             views={creator ? [{ label: '我创建的拓扑', value: activeView }] : [{ label: '平台拓扑', value: 'platform' }, ...(canReadMine ? [{ label: '我的拓扑', value: 'mine' }] : [])]}
             compactViewAction
           >
-            <AdminPaginatedList className="mt-4" footer={filteredTemplates.length ? <AdminPaginationControls label="拓扑列表分页" pageSize={pageSize} pagination={activePagination} onPageSelect={(p) => setViewPages((c) => ({ ...c, [activeView]: p }))} onPageSizeChange={(n) => { setPageSize(n); setViewPages({ platform: 1, mine: 1 }); }} /> : null}>
+            <AdminPaginatedList className="mt-4" footer={filteredTemplates.length ? <AdminPaginationControls label="拓扑列表分页" pageSize={pageSize} pagination={activePagination} onPageSelect={setActivePage} onPageSizeChange={setPageSize} /> : null}>
               <AdminDataTable rangeDirectory columns={TEMPLATE_COLUMNS} contentVersion={tableContentVersions[activeView]} isRefreshing={isLoading || isActiveViewLoading} label="拓扑列表">
                 {(columns, visibleColumns) => {
                   const [templateCol, topologyCol, descCol, creatorCol, statusCol, actionsCol] = columns;

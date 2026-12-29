@@ -19,106 +19,107 @@ import { TeachingInstancePower, type TeachingPowerAction } from '../teaching-ins
 import { useAdminSession } from '../use-admin-session';
 import { LearnerEnvironmentLaunch, type LearnerEnvironment } from './learner-environment-launch';
 import { ErrorMessage, useTheoryRead, type useTheoryRequest } from './workspace';
+import { getErrorMessage } from '@/lib/ui-utils';
 import { isPlatformPortMappingMode } from '../shared/platform-port-mappings';
 import type { OpenStackTargetAccessMode, PlatformAccessEntry } from '@/lib/admin-types';
 
 type Entry = { ip: string; ports: number[] };
 const nodeStates = { running: '运行中', stopped: '已停机', starting: '启动中', stopping: '停机中', unknown: '状态待核对' };
-type Node = {
-  id: string;
-  name: string;
-  state: keyof typeof nodeStates;
+type HostAccessFields = {
   kind?: 'vm' | 'container';
   accessMode?: OpenStackTargetAccessMode;
   targetAccessMode?: OpenStackTargetAccessMode;
   platformPortMappings?: PlatformAccessEntry[];
-  entries: Entry[];
-  canStart: boolean;
-  canStop: boolean;
-  canReboot: boolean;
+  canReboot?: boolean;
   canOpenVnc?: boolean;
   vncUrl?: string | null;
   canExecTerminal?: boolean;
   httpProxyEnabled?: boolean;
   proxyPath?: string | null;
 };
-type Instance = {
-  id: string;
-  name: string;
-  state: string;
-  version: string;
-  mode?: 'single' | 'range';
-  kind?: 'vm' | 'container';
-  accessMode?: OpenStackTargetAccessMode;
-  targetAccessMode?: OpenStackTargetAccessMode;
-  platformPortMappings?: PlatformAccessEntry[];
-  action: TeachingPowerAction | null;
-  canReboot?: boolean;
-  canRelease?: boolean;
-  canOpenVnc?: boolean;
-  vncUrl?: string | null;
-  canExecTerminal?: boolean;
-  httpProxyEnabled?: boolean;
-  proxyPath?: string | null;
-  entries?: Entry[];
-  nodes?: Node[];
+type Node = HostAccessFields & { id: string; name: string; state: keyof typeof nodeStates; entries: Entry[]; canStart: boolean; canStop: boolean; canReboot: boolean };
+type Instance = HostAccessFields & {
+  id: string; name: string; state: string; version: string; mode?: 'single' | 'range';
+  action: TeachingPowerAction | null; canRelease?: boolean; entries?: Entry[]; nodes?: Node[];
 };
 
-function Entries({
-  entries,
-  platformPortMappings,
-  usePlatformPortMapping = false,
-}: {
-  entries?: Entry[];
-  platformPortMappings?: PlatformAccessEntry[];
-  usePlatformPortMapping?: boolean;
+function Entries({ entries, platformPortMappings, usePlatformPortMapping = false }: {
+  entries?: Entry[]; platformPortMappings?: PlatformAccessEntry[]; usePlatformPortMapping?: boolean;
 }) {
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState(false);
   async function copyAddress(value: string) {
     setCopied(null);
     setError(false);
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(value);
-    } catch {
-      setError(true);
-    }
+    try { await navigator.clipboard.writeText(value); setCopied(value); } catch { setError(true); }
   }
-  if (usePlatformPortMapping) {
-    const mappings = platformPortMappings ?? [];
-    if (!mappings.length) return <span className="text-xs text-muted-foreground">暂无映射入口</span>;
-    return <div>
-      {mappings.map((mapping) => {
-        const displayLabel = mapping.label?.trim() || (mapping.resourceType === 'range_dnat' ? 'Web/DNAT' : `TCP :${mapping.targetPort}`);
-        return <dl key={mapping.id} className={styles.entryPair}>
-          <div><dt>{displayLabel}</dt><dd className="flex items-center gap-1 font-mono">
-            <span className="min-w-0">{mapping.accessAddress}</span>
-            <Button size="icon-sm" variant="ghost" aria-label={`复制访问入口 ${mapping.accessAddress}`} title={copied === mapping.accessAddress ? '已复制访问入口' : '复制访问入口'}
-              onClick={() => void copyAddress(mapping.accessAddress)}>{copied === mapping.accessAddress ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
-          </dd></div>
-        </dl>;
-      })}
+  const renderCopyBtn = (value: string, noun: string) => (
+    <Button size="icon-sm" variant="ghost" aria-label={`复制${noun} ${value}`} title={copied === value ? `已复制${noun}` : `复制${noun}`}
+      onClick={() => void copyAddress(value)}>{copied === value ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
+  );
+  if (usePlatformPortMapping && !platformPortMappings?.length) return <span className="text-xs text-muted-foreground">暂无映射入口</span>;
+  if (!usePlatformPortMapping && !entries?.length) return <span className="text-xs text-muted-foreground">暂无访问地址</span>;
+  return (
+    <div>
+      {usePlatformPortMapping ? (platformPortMappings ?? []).map((mapping) => (
+        <dl key={mapping.id} className={styles.entryPair}>
+          <div>
+            <dt>{mapping.label?.trim() || (mapping.resourceType === 'range_dnat' ? 'Web/DNAT' : `TCP :${mapping.targetPort}`)}</dt>
+            <dd className="flex items-center gap-1 font-mono">
+              <span className="min-w-0">{mapping.accessAddress}</span>
+              {renderCopyBtn(mapping.accessAddress, '访问入口')}
+            </dd>
+          </div>
+        </dl>
+      )) : entries!.map((entry) => (
+        <dl key={entry.ip} className={styles.entryPair}>
+          <div>
+            <dt>IP 地址</dt>
+            <dd className="flex items-center gap-1">
+              <span className="min-w-0">{entry.ip}</span>
+              {renderCopyBtn(entry.ip, ' IP 地址')}
+            </dd>
+          </div>
+          <div><dt>端口</dt><dd>{entry.ports.length ? entry.ports.join('、') : '未配置'}</dd></div>
+        </dl>
+      ))}
       <span role="status" className={error ? 'text-xs text-destructive' : 'sr-only'}>
         {error ? '复制失败，请手动选中地址复制。' : copied ? `已复制 ${copied}` : ''}
       </span>
-    </div>;
-  }
-  if (!entries?.length) return <span className="text-xs text-muted-foreground">暂无访问地址</span>;
-  return <div>
-    {entries.map(entry => <dl key={entry.ip} className={styles.entryPair}>
-      <div><dt>IP 地址</dt><dd className="flex items-center gap-1">
-        <span className="min-w-0">{entry.ip}</span>
-        <Button size="icon-sm" variant="ghost" aria-label={`复制 IP 地址 ${entry.ip}`} title={copied === entry.ip ? '已复制 IP 地址' : '复制 IP 地址'}
-          onClick={() => void copyAddress(entry.ip)}>{copied === entry.ip ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</Button>
-      </dd></div>
-      <div><dt>端口</dt><dd>{entry.ports.length ? entry.ports.join('、') : '未配置'}</dd></div>
-    </dl>)}
-    <span role="status" className={error ? 'text-xs text-destructive' : 'sr-only'}>
-      {error ? '复制失败，请手动选中地址复制。' : copied ? `已复制 ${copied}` : ''}
-    </span>
-  </div>;
+    </div>
+  );
 }
+
+function HostAccessButtons({
+  accessKey, isContainer, isRunning, canOpenVnc, vncUrl, httpProxyEnabled, proxyPath, canExecTerminal,
+  busyAccessKey, onOpenVnc, onOpenContainerProxy, onOpenTerminal,
+}: {
+  accessKey: string; isContainer: boolean; isRunning: boolean; canOpenVnc?: boolean; vncUrl?: string | null;
+  httpProxyEnabled?: boolean; proxyPath?: string | null; canExecTerminal?: boolean;
+  busyAccessKey: string | null; onOpenVnc: () => void; onOpenContainerProxy: () => void; onOpenTerminal: () => void;
+}) {
+  if (!isRunning) return null;
+  return (
+    <>
+      {!isContainer && (canOpenVnc || vncUrl) ? (
+        <Button id={`learner-vnc-${accessKey}`} type="button" size="sm" variant="outline" onClick={onOpenVnc}>
+          <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
+        </Button>
+      ) : null}
+      {isContainer && (httpProxyEnabled || proxyPath) ? (
+        <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === accessKey} onClick={onOpenContainerProxy}>
+          <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
+        </Button>
+      ) : null}
+      {isContainer && canExecTerminal ? (
+        <Button type="button" size="sm" variant="outline" onClick={onOpenTerminal}>
+          <Terminal aria-hidden="true" className="size-3.5" />终端
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({ endpoint, api }: { endpoint: string; api: ReturnType<typeof useTheoryRequest> }) {
   const session = useAdminSession();
   const apiBaseUrl = resolveAdminApiBaseUrl();
@@ -126,21 +127,9 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
   const [accessError, setAccessError] = useState('');
   const [busyAccessKey, setBusyAccessKey] = useState<string | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ instanceId: string; nodeKey?: string; label: string } | null>(null);
-  const [vncTarget, setVncTarget] = useState<{
-    key: string;
-    label: string;
-    endpoint: string;
-    directUrl?: string | null;
-    returnFocusId?: string;
-  } | null>(null);
+  const [vncTarget, setVncTarget] = useState<{ key: string; label: string; endpoint: string; directUrl?: string | null; returnFocusId?: string } | null>(null);
 
-  function handleOpenVnc(
-    key: string,
-    label: string,
-    vncEndpoint: string,
-    directUrl?: string | null,
-    returnFocusId?: string,
-  ) {
+  function handleOpenVnc(key: string, label: string, vncEndpoint: string, directUrl?: string | null, returnFocusId?: string) {
     setAccessError('');
     setVncTarget({ key, label, endpoint: vncEndpoint, directUrl, returnFocusId });
   }
@@ -151,19 +140,15 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
     setAccessError('');
     try {
       const proxySession = await issueOpenStackContainerProxySession(
-        apiBaseUrl,
-        session.token,
-        instanceId,
+        apiBaseUrl, session.token, instanceId,
         `/learner/instances/${encodeURIComponent(instanceId)}/containers/proxy-session`,
         nodeId ? { nodeId, nodeKey: nodeId } : undefined,
       );
       const targetUrl = resolveSameOriginContainerProxyUrl(proxySession.proxyPath);
-      if (!targetUrl) {
-        throw new Error('容器访问路径无效，请刷新页面后重试。');
-      }
+      if (!targetUrl) throw new Error('容器访问路径无效，请刷新页面后重试。');
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
     } catch (failure) {
-      setAccessError(failure instanceof Error ? failure.message : '打开容器服务失败，请稍后重试。');
+      setAccessError(getErrorMessage(failure, '打开容器服务失败，请稍后重试。'));
     } finally {
       setBusyAccessKey(null);
     }
@@ -221,24 +206,15 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
                 </div>
                 <Entries entries={node.entries} platformPortMappings={node.platformPortMappings} usePlatformPortMapping={nodeUsePortMapping} />
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!isContainerNode && isRunningNode && (node.canOpenVnc || node.vncUrl) ? (
-                    <Button id={`learner-vnc-${nodeAccessKey}`} type="button" size="sm" variant="outline"
-                      onClick={() => handleOpenVnc(nodeAccessKey, node.name, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl, `learner-vnc-${nodeAccessKey}`)}>
-                      <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
-                    </Button>
-                  ) : null}
-                  {isContainerNode && isRunningNode && (node.httpProxyEnabled || node.proxyPath) ? (
-                    <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === nodeAccessKey}
-                      onClick={() => void handleOpenContainerProxy(nodeAccessKey, row.id, node.id)}>
-                      <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
-                    </Button>
-                  ) : null}
-                  {isContainerNode && isRunningNode && node.canExecTerminal ? (
-                    <Button type="button" size="sm" variant="outline"
-                      onClick={() => setTerminalTarget({ instanceId: row.id, nodeKey: node.id, label: node.name })}>
-                      <Terminal aria-hidden="true" className="size-3.5" />终端
-                    </Button>
-                  ) : null}
+                  <HostAccessButtons
+                    accessKey={nodeAccessKey} isContainer={isContainerNode} isRunning={isRunningNode}
+                    canOpenVnc={node.canOpenVnc} vncUrl={node.vncUrl}
+                    httpProxyEnabled={node.httpProxyEnabled} proxyPath={node.proxyPath} canExecTerminal={node.canExecTerminal}
+                    busyAccessKey={busyAccessKey}
+                    onOpenVnc={() => handleOpenVnc(nodeAccessKey, node.name, `/learner/instances/${encodeURIComponent(row.id)}/nodes/${encodeURIComponent(node.id)}/open-vnc`, node.vncUrl, `learner-vnc-${nodeAccessKey}`)}
+                    onOpenContainerProxy={() => void handleOpenContainerProxy(nodeAccessKey, row.id, node.id)}
+                    onOpenTerminal={() => setTerminalTarget({ instanceId: row.id, nodeKey: node.id, label: node.name })}
+                  />
                   <TeachingInstancePower request={api.request} scope={address + ':' + scope} instanceId={node.id} version={row.version}
                     learnerBase={`${address}/nodes/${encodeURIComponent(node.id)}`} node={node} canReboot={node.canReboot} onRefresh={retry} />
                 </div>
@@ -261,24 +237,15 @@ export const LearnerQuestionInstances = memo(function LearnerQuestionInstances({
           </div>
           <Entries entries={row.entries} platformPortMappings={row.platformPortMappings} usePlatformPortMapping={singleUsePortMapping} />
           <div className="flex flex-wrap items-center gap-1.5">
-            {!isContainerInstance && isRunningInstance && (row.canOpenVnc || row.vncUrl) ? (
-              <Button id={`learner-vnc-${row.id}`} type="button" size="sm" variant="outline"
-                onClick={() => handleOpenVnc(row.id, displayName, `/learner/instances/${encodeURIComponent(row.id)}/open-vnc`, row.vncUrl, `learner-vnc-${row.id}`)}>
-                <Monitor aria-hidden="true" className="size-3.5" />打开 VNC
-              </Button>
-            ) : null}
-            {isContainerInstance && isRunningInstance && (row.httpProxyEnabled || row.proxyPath) ? (
-              <Button type="button" size="sm" variant="outline" disabled={busyAccessKey === row.id}
-                onClick={() => void handleOpenContainerProxy(row.id, row.id)}>
-                <ExternalLink aria-hidden="true" className="size-3.5" />访问服务
-              </Button>
-            ) : null}
-            {isContainerInstance && isRunningInstance && row.canExecTerminal ? (
-              <Button type="button" size="sm" variant="outline"
-                onClick={() => setTerminalTarget({ instanceId: row.id, label: displayName })}>
-                <Terminal aria-hidden="true" className="size-3.5" />终端
-              </Button>
-            ) : null}
+            <HostAccessButtons
+              accessKey={row.id} isContainer={isContainerInstance} isRunning={isRunningInstance}
+              canOpenVnc={row.canOpenVnc} vncUrl={row.vncUrl}
+              httpProxyEnabled={row.httpProxyEnabled} proxyPath={row.proxyPath} canExecTerminal={row.canExecTerminal}
+              busyAccessKey={busyAccessKey}
+              onOpenVnc={() => handleOpenVnc(row.id, displayName, `/learner/instances/${encodeURIComponent(row.id)}/open-vnc`, row.vncUrl, `learner-vnc-${row.id}`)}
+              onOpenContainerProxy={() => void handleOpenContainerProxy(row.id, row.id)}
+              onOpenTerminal={() => setTerminalTarget({ instanceId: row.id, label: displayName })}
+            />
             <TeachingInstancePower request={api.request} scope={scope} instanceId={row.id} version={row.version}
               action={row.action} canReboot={row.canReboot} canRelease={row.canRelease} canRecreate={data.environment?.source === 'ready'} learnerBase={address} onRefresh={retry} />
           </div>

@@ -17,8 +17,10 @@ import { useAdminScreenCache } from '../../lib/admin-screen-cache';
 import type { CloudProvider, RangeInstanceChangePreview, RangeInstanceDetail } from '../../lib/admin-types';
 import { readCloudWorkspaceSelection } from '@/lib/cloud-workspace-selection';
 import { rangeListReturnHref } from '@/lib/instance-list-source';
+import { getErrorMessage } from '@/lib/ui-utils';
 import type { TemplateNode } from '../../lib/scenario-graph';
 import { startVisibilityPolling } from '@/lib/visibility-polling';
+import { useLatestRef, useMountedRef } from './shared/use-async-helpers';
 import { useRangeInstanceRecovery, useRangeNodeReset } from './use-range-instance-recovery';
 import { ReadAdminRouteQuery, useAdminRouteIsActive, type AdminRouteQuery } from './admin-page-cache';
 import { useCloudWorkspace } from './cloud-workspace-provider';
@@ -88,15 +90,15 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const identityKey = `${apiBaseUrl}\u0000${session.profile?.id ?? 'current-session'}\u0000${session.profile?.role ?? ''}\u0000${rangeId}\u0000${workspace?.id ?? readCloudWorkspaceSelection() ?? ''}\u0000${accessKey}`;
   const scopeSession = readAdminSession();
   const scopeKey = `${identityKey}\u0000${session.token ? 1 : 0}\u0000${session.sessionGeneration ?? scopeSession?.sessionGeneration ?? ''}`;
-  const scopeRef = useRef(scopeKey); scopeRef.current = scopeKey;
-  const tokenRef = useRef(session.token); tokenRef.current = session.token;
+  const scopeRef = useLatestRef(scopeKey);
+  const tokenRef = useLatestRef(session.token);
   const readActiveToken = () => readAdminSession()?.token ?? tokenRef.current;
-  const packIdentityRef = useRef(identityKey); packIdentityRef.current = identityKey;
+  const packIdentityRef = useLatestRef(identityKey);
   const packPendingRef = useRef<string | null>(null);
   const recoveryScope = { apiBaseUrl, userId: session.profile?.id ?? '', workspaceId: workspace?.id ?? readCloudWorkspaceSelection() ?? '', rangeId };
   const previousIdentityRef = useRef(identityKey);
-  const mountedRef = useRef(true);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const mountedRef = useMountedRef();
+  const invalidateCache = (tok: string | null, ...prefixes: string[]) => prefixes.forEach((p) => sharedScreenCache?.invalidate(apiBaseUrl, tok, p));
   const isCurrentScope = () => {
     const cur = readAdminSession();
     const sel = readCloudWorkspaceSelection(recoveryScope.userId);
@@ -112,20 +114,17 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   const canReadCredentials = allowedOwner && detail?.source !== 'class' && detail?.source !== 'unknown' && permitted('range.credentials.read');
   const canWriteOrchestration = allowedOwner && permitted('range.orchestration.write');
   const canControlOrchestration = allowedOwner && permitted('range.orchestration.control');
-  const canControlDelegated = detail?.readOnly && !workspace?.isReadOnly && detail.status === 'running' && (detail.source === 'private' || detail.source === 'class')
-    && permitted('range.orchestration.read_all') && permitted('range.orchestration.control')
-    && permitted(detail.source === 'class' ? 'range.orchestration.class_node_power_all' : 'range.orchestration.private_node_power_all');
-  const classHostRights = detail?.source === 'class' && detail.status === 'running' && !workspace?.isReadOnly && permitted('range.orchestration.read_all')
-    ? { credentials: permitted('range.credentials.class_read_all'), vnc: permitted('range.credentials.class_vnc_all') } : undefined;
-  const canManageNodes = Boolean(canControlDelegated || classHostRights?.credentials || classHostRights?.vnc);
-  const canReleaseDelegated = detail?.readOnly && !workspace?.isReadOnly && ['running', 'destroy_failed'].includes(detail.status)
-    && (detail.source === 'private' || detail.source === 'class') && permitted('range.orchestration.read_all') && permitted('range.orchestration.destroy')
-    && permitted(detail.source === 'class' ? 'range.orchestration.class_destroy_all' : 'range.orchestration.private_destroy_all');
   const canDestroyOrchestration = allowedOwner && permitted('range.orchestration.destroy');
   const canWriteTemplate = allowedOwner && permitted('range.template.write');
   const canWriteImage = allowedOwner && permitted('range.image.write');
   const canReadImage = allowedOwner && permitted('range.image.read');
   const canReadPrivateImage = allowedOwner && permitted('range.image.private.read');
+  const delegatedSource = detail?.readOnly && !workspace?.isReadOnly && (detail.source === 'private' || detail.source === 'class') && permitted('range.orchestration.read_all') ? detail.source : null;
+  const canControlDelegated = Boolean(delegatedSource && detail?.status === 'running' && permitted('range.orchestration.control') && permitted(`range.orchestration.${delegatedSource}_node_power_all`));
+  const classHostRights = detail?.source === 'class' && detail.status === 'running' && !workspace?.isReadOnly && permitted('range.orchestration.read_all')
+    ? { credentials: permitted('range.credentials.class_read_all'), vnc: permitted('range.credentials.class_vnc_all') } : undefined;
+  const canManageNodes = Boolean(canControlDelegated || classHostRights?.credentials || classHostRights?.vnc);
+  const canReleaseDelegated = Boolean(delegatedSource && detail && ['running', 'destroy_failed'].includes(detail.status) && permitted('range.orchestration.destroy') && permitted(`range.orchestration.${delegatedSource}_destroy_all`));
   const privateInstance = detail !== null && detail.source !== 'class' && detail.source !== 'unknown';
 
   const setDetail = (next: React.SetStateAction<RangeInstanceDetail | null>) => {
@@ -134,48 +133,40 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   };
 
   const detailRequestRef = useRef(0);
-  const [delegatedNodesOpen, setDelegatedNodesOpen] = useState(false);
-  const [delegatedReleaseOpen, setDelegatedReleaseOpen] = useState(false);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const [isRefreshingDetail, setIsRefreshingDetail] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [delegatedNodesOpen, setDelegatedNodesOpen] = useState(false), [delegatedReleaseOpen, setDelegatedReleaseOpen] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0), [isRefreshingDetail, setIsRefreshingDetail] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null), [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('directory');
   const [selection, setSelection] = useState<TopologySelection>({ nodeIds: [], edgeIds: [] });
   useEffect(() => { if (!isPageActive) setSuccessMessage(null); }, [isPageActive]);
   const [draftGraph, setDraftGraph] = useState<Record<string, unknown> | null>(() => cachedDetail?.data.draftTopologyGraph ?? cachedDetail?.data.runtimeTopologyGraph ?? null);
-  const [isSavingDraft, setIsSavingDraft] = useState(false);
-  const [isCopyingTemplate, setIsCopyingTemplate] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false), [isCopyingTemplate, setIsCopyingTemplate] = useState(false);
   const [isTemplateCopyDialogOpen, setIsTemplateCopyDialogOpen] = useState(false);
-  const [templateCopyName, setTemplateCopyName] = useState('');
-  const [templateCopyDescription, setTemplateCopyDescription] = useState('');
+  const [templateCopyName, setTemplateCopyName] = useState(''), [templateCopyDescription, setTemplateCopyDescription] = useState('');
   const [changePreview, setChangePreview] = useState<RangeInstanceChangePreview | null>(null);
   const copyRequestRef = useRef<{ scope: string; graph: string; name: string; description: string; revision: number; key: string } | null>(null);
   const [pendingNodeAction, setPendingNodeAction] = useState<{ nodeId: string; action: NodeActionName } | null>(null);
   const [nodeStatusOverrides, setNodeStatusOverrides] = useState<Record<string, string>>({});
   const [packImageDialog, setPackImageDialog] = useState<PackImageDialogDraft | null>(null);
-  const [packImageError, setPackImageError] = useState<string | null>(null);
-  const [packTasksOpen, setPackTasksOpen] = useState(false);
+  const [packImageError, setPackImageError] = useState<string | null>(null), [packTasksOpen, setPackTasksOpen] = useState(false);
   const [containerTerminalTarget, setContainerTerminalTarget] = useState<{ nodeKey: string; label: string } | null>(null);
   const [vncTarget, setVncTarget] = useState<{ nodeId: string; label: string } | null>(null);
-  const [packTaskId, setPackTaskId] = useState<string | null>(null);
-  const [packImageUnconfirmed, setPackImageUnconfirmed] = useState(false);
-  const historyRef = useRef<TopologyHistory | null>(null);
-  const persistedSnapshotRef = useRef('');
-  const loadedRangeIdRef = useRef(rangeId);
+  const [packTaskId, setPackTaskId] = useState<string | null>(null), [packImageUnconfirmed, setPackImageUnconfirmed] = useState(false);
+  const historyRef = useRef<TopologyHistory | null>(null), persistedSnapshotRef = useRef(''), loadedRangeIdRef = useRef(rangeId);
   const [, setHistoryState] = useState<TopologyHistory | null>(null);
   const canPerformRecovery = (trigger: 'retry' | 'destroy') => (trigger === 'destroy' ? canDestroyOrchestration : canControlOrchestration);
 
+  const setDraftFromSnapshot = (snap: TopologySnapshot, schemaVersion = INSTANCE_TOPOLOGY_SCHEMA_VERSION) =>
+    setDraftGraph(writeTopologyViewport({ schemaVersion, nodes: snap.nodes, edges: snap.edges, ...topologyRegionFields(snap.regions) }, snap.viewport));
+
   function replaceTopologyDraft(nextGraph: Record<string, unknown> | null) {
     const parsed = readTopologyGraphDraft(nextGraph);
-    if (!parsed) {
-      historyRef.current = null; setHistoryState(null); setDraftGraph(nextGraph); setSelection({ nodeIds: [], edgeIds: [] }); return;
-    }
+    if (!parsed) { historyRef.current = null; setHistoryState(null); setDraftGraph(nextGraph); setSelection({ nodeIds: [], edgeIds: [] }); return; }
     const snapshot: TopologySnapshot = { nodes: parsed.nodes, edges: parsed.edges, viewport: readTopologyViewport(parsed.viewport), ...topologyRegionFields(parsed.regions) };
     historyRef.current = createTopologyHistory(snapshot);
     persistedSnapshotRef.current = readTopologyGraphSignature(snapshot.nodes, snapshot.edges, snapshot.regions);
     setHistoryState(historyRef.current); setChangePreview(null);
-    setDraftGraph(writeTopologyViewport({ schemaVersion: parsed.schemaVersion, nodes: snapshot.nodes, edges: snapshot.edges, ...topologyRegionFields(snapshot.regions) }, snapshot.viewport));
+    setDraftFromSnapshot(snapshot, parsed.schemaVersion);
     setSelection({ nodeIds: [], edgeIds: [] });
   }
 
@@ -337,13 +328,12 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       });
       if (scopeRef.current !== scopeKey) return null;
       const nextDetail = { ...detail, ...updated, draftTopologyGraph: updated.draftTopologyGraph ?? payload.topologyGraph, sourceTemplateRevision: updated.sourceTemplateRevision ?? detail.sourceTemplateRevision ?? null };
-      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-      sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+      invalidateCache(session.token, 'range-instances:', resourceKey);
       setDetail(nextDetail);
       replaceTopologyDraft((nextDetail.draftTopologyGraph as Record<string, unknown> | null) ?? payload.topologyGraph);
       return nextDetail;
     } catch (error) {
-      if (scopeRef.current === scopeKey) setErrorMessage(error instanceof Error ? error.message : '保存变更草稿失败，请稍后重试。');
+      if (scopeRef.current === scopeKey) setErrorMessage(getErrorMessage(error, '保存变更草稿失败，请稍后重试。'));
       return null;
     }
   }
@@ -366,7 +356,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       if (preview.rangeInstanceId !== detail.id || preview.expectedDraftRevision !== saved.draftRevision || !preview.previewToken || preview.kind !== 'expected-topology-diff') throw new Error('变更预览返回不一致，请重新预览。');
       setChangePreview(preview);
     } catch (error) {
-      if (scopeRef.current === scopeKey) setErrorMessage(error instanceof Error ? error.message : '变更预览失败，请重试。');
+      if (scopeRef.current === scopeKey) setErrorMessage(getErrorMessage(error, '变更预览失败，请重试。'));
     } finally { if (scopeRef.current === scopeKey) setIsSavingDraft(false); }
   }
 
@@ -380,12 +370,11 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
       if (scopeRef.current !== scopeKey) return;
       if (!job.id) throw new Error('应用结果不完整，请刷新查看任务状态。');
       setTrackedUpdateJobId(canReadJobs ? job.id : null); setChangePreview(null);
-      sharedScreenCache?.invalidate(apiBaseUrl, session.token, 'range-instances:');
-      sharedScreenCache?.invalidate(apiBaseUrl, session.token, resourceKey);
+      invalidateCache(session.token, 'range-instances:', resourceKey);
       setSuccessMessage('实例配置变更已提交，任务完成后更新运行拓扑。');
     } catch (error) {
       if (scopeRef.current === scopeKey) {
-        setChangePreview(null); setErrorMessage(error instanceof Error ? error.message : '提交结果未确认，请刷新查看任务状态后再操作。');
+        setChangePreview(null); setErrorMessage(getErrorMessage(error, '提交结果未确认，请刷新查看任务状态后再操作。'));
         void reloadDetailSnapshot().then((p) => { if (scopeRef.current === scopeKey && p?.lastJobId && p.lastJobId !== detail.lastJobId) setTrackedUpdateJobId(canReadJobs ? p.lastJobId : null); }).catch(() => undefined);
       }
     } finally { if (scopeRef.current === scopeKey) setIsSavingDraft(false); }
@@ -486,21 +475,22 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     } finally { if (scopeRef.current === scopeKey) setPendingNodeAction(null); }
   }
 
+  const applyTopologyHistory = (next: TopologyHistory, message: string | null = null, clearSel = false) => {
+    historyRef.current = next; setHistoryState(next); setChangePreview(null);
+    setDraftFromSnapshot(next.present);
+    if (clearSel) setSelection(clearTopologyObjects);
+    setSuccessMessage(message); setErrorMessage(null);
+  };
+
   const commitTopologySnapshot = (snapshot: TopologySnapshot) => {
     if (!canEditTopology) return;
     const base = historyRef.current ?? createTopologyHistory({ nodes: topologyNodes, edges: topologyEdges, viewport: topologyViewport, ...topologyRegionFields(topologyDraft?.regions) });
     const next = pushTopologySnapshot(base, snapshot);
-    if (next === base) return;
-    historyRef.current = next; setHistoryState(next); setChangePreview(null);
-    setDraftGraph(writeTopologyViewport({ schemaVersion: INSTANCE_TOPOLOGY_SCHEMA_VERSION, nodes: next.present.nodes, edges: next.present.edges, ...topologyRegionFields(next.present.regions) }, next.present.viewport));
-    setSuccessMessage(null); setErrorMessage(null);
+    if (next !== base) applyTopologyHistory(next);
   };
 
   const restoreTopologyHistory = (next: TopologyHistory, message: string) => {
-    if (!canEditTopology || next === historyRef.current) return;
-    historyRef.current = next; setHistoryState(next); setChangePreview(null);
-    setDraftGraph(writeTopologyViewport({ schemaVersion: INSTANCE_TOPOLOGY_SCHEMA_VERSION, nodes: next.present.nodes, edges: next.present.edges, ...topologyRegionFields(next.present.regions) }, next.present.viewport));
-    setSelection(clearTopologyObjects); setSuccessMessage(message); setErrorMessage(null);
+    if (canEditTopology && next !== historyRef.current) applyTopologyHistory(next, message, true);
   };
 
   const handleAddTopologyNode = (kind: 'router' | 'switch' | 'ecs' | 'container', position?: { x: number; y: number }) => {
@@ -528,9 +518,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
   };
 
   const handleUpdateTopologyNode = (nodeId: string, nextNode: TemplateNode) => {
-    if (!canEditTopology) return;
-    const next = updateDetailNode(topologyNodes, topologyEdges, deployedNodeIds, effectiveCloudProvider, nodeId, nextNode);
-    commitTopologySnapshot({ ...next, viewport: topologyViewport });
+    if (canEditTopology) commitTopologySnapshot({ ...updateDetailNode(topologyNodes, topologyEdges, deployedNodeIds, effectiveCloudProvider, nodeId, nextNode), viewport: topologyViewport });
   };
 
   const handlePositionsCommit = (positions: Array<{ id: string; position: { x: number; y: number } }>, regions?: TopologyRegion[]) => {
@@ -544,7 +532,7 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
     const base = historyRef.current ?? createTopologyHistory({ nodes: topologyNodes, edges: topologyEdges, viewport: topologyViewport, ...topologyRegionFields(topologyDraft?.regions) });
     historyRef.current = { ...base, present: { ...base.present, viewport: vp } };
     setHistoryState(historyRef.current); setChangePreview(null);
-    setDraftGraph(writeTopologyViewport({ schemaVersion: INSTANCE_TOPOLOGY_SCHEMA_VERSION, nodes: topologyNodes, edges: topologyEdges, ...topologyRegionFields(topologyDraft?.regions) }, vp));
+    setDraftFromSnapshot(historyRef.current.present);
   };
 
   const handleLayoutAll = (canvas?: TopologyLayoutSize) => {
@@ -672,26 +660,28 @@ function RangeInstanceDetailScreenRoute({ rangeId, apiBaseUrl = 'http://localhos
 
       <RangeInstanceDetailDialogs
         apiBaseUrl={apiBaseUrl} token={session.token} scopeKey={scopeKey} rangeId={rangeId} detail={detail} isPageActive={isPageActive}
-        canApplyInstance={canApplyInstance} changePreview={changePreview} isSavingDraft={isSavingDraft}
-        onClosePreview={() => setChangePreview(null)} onConfirmApply={() => void handleConfirmApply()}
-        containerTerminalTarget={containerTerminalTarget} onCloseContainerTerminal={() => setContainerTerminalTarget(null)}
-        vncTarget={vncTarget} onCloseVnc={() => setVncTarget(null)}
-        canOperateNodes={canOperateNodes} resetDialog={nodeReset.resetDialog} isResetPending={pendingNodeAction?.action === 'reset'}
-        onCloseReset={nodeReset.closeResetDialog}
-        onRetryResetPreview={(id) => void nodeReset.openResetDialog(id, directoryNodes.find((n) => n.id === id)?.label ?? id)}
-        onConfirmReset={(name) => void nodeReset.confirmNodeReset(name)}
-        pendingRecoveryTrigger={pendingRecoveryTrigger} canPerformRecovery={canPerformRecovery} isRecoverySubmitting={isRecoverySubmitting}
-        onCloseRecoveryConfirm={() => setPendingRecoveryTrigger(null)} onConfirmRecovery={(t) => void performRecoveryAction(t)}
-        canCopyTemplate={canCopyTemplate} isTemplateCopyDialogOpen={isTemplateCopyDialogOpen} isCopyingTemplate={isCopyingTemplate}
-        templateCopyName={templateCopyName} templateCopyDescription={templateCopyDescription}
-        onTemplateCopyNameChange={setTemplateCopyName} onTemplateCopyDescriptionChange={setTemplateCopyDescription}
-        onCloseTemplateCopy={() => setIsTemplateCopyDialogOpen(false)} onConfirmCopyTemplate={() => void handleConfirmCopyTemplate()}
-        canPackImage={canPackImage} packImageDialog={packImageDialog} packImageError={packImageError}
-        packImageUnconfirmed={packImageUnconfirmed} isPackPending={pendingNodeAction?.action === 'pack-image'}
-        onPackImageChange={(patch) => setPackImageDialog((c) => (c ? { ...c, ...patch } : c))}
-        onClosePackImage={() => setPackImageDialog(null)}
-        onOpenPackTasks={() => { setPackImageDialog(null); setPackTasksOpen(true); }}
-        onConfirmPackImage={() => void handleConfirmPackImage()}
+        preview={{ canApply: canApplyInstance, data: changePreview, pending: isSavingDraft, onClose: () => setChangePreview(null), onConfirm: () => void handleConfirmApply() }}
+        terminals={{ container: containerTerminalTarget, onCloseContainer: () => setContainerTerminalTarget(null), vnc: vncTarget, onCloseVnc: () => setVncTarget(null) }}
+        reset={{
+          canOperate: canOperateNodes, dialog: nodeReset.resetDialog, pending: pendingNodeAction?.action === 'reset',
+          onClose: nodeReset.closeResetDialog, onConfirm: (name) => void nodeReset.confirmNodeReset(name),
+          onRetryPreview: (id) => void nodeReset.openResetDialog(id, directoryNodes.find((n) => n.id === id)?.label ?? id),
+        }}
+        recovery={{
+          trigger: pendingRecoveryTrigger, canPerform: canPerformRecovery, pending: isRecoverySubmitting,
+          onClose: () => setPendingRecoveryTrigger(null), onConfirm: (t) => void performRecoveryAction(t),
+        }}
+        templateCopy={{
+          canCopy: canCopyTemplate, open: isTemplateCopyDialogOpen, pending: isCopyingTemplate,
+          name: templateCopyName, description: templateCopyDescription, onNameChange: setTemplateCopyName,
+          onDescriptionChange: setTemplateCopyDescription, onClose: () => setIsTemplateCopyDialogOpen(false), onConfirm: () => void handleConfirmCopyTemplate(),
+        }}
+        packImage={{
+          canPack: canPackImage, dialog: packImageDialog, error: packImageError, unconfirmed: packImageUnconfirmed,
+          pending: pendingNodeAction?.action === 'pack-image',
+          onChange: (patch) => setPackImageDialog((c) => (c ? { ...c, ...patch } : c)), onClose: () => setPackImageDialog(null),
+          onOpenTasks: () => { setPackImageDialog(null); setPackTasksOpen(true); }, onConfirm: () => void handleConfirmPackImage(),
+        }}
       />
     </main>
   );

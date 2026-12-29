@@ -1,12 +1,5 @@
 import { cloudRegionLabel } from '@/lib/cloud-region-label';
-import type {
-  CloudProvider,
-  ImageCatalogScopePayload,
-  ImageImportJob,
-  ImageSnapshot,
-  PlatformContainerImage,
-  PlatformImageAsset,
-} from '@/lib/admin-types';
+import type { CloudProvider, ImageCatalogScopePayload, ImageImportJob, ImageSnapshot, PlatformContainerImage, PlatformImageAsset } from '@/lib/admin-types';
 import { imageIdColumn, imageNameColumn, imageTypeColumn } from '../image-table-name';
 import type { AdminDataColumn } from '../shared/admin-data-table';
 import { DEFAULT_GLANCE_PROPERTY_FORM, type GlancePropertyFormValues } from '../openstack-image-dialogs';
@@ -20,35 +13,15 @@ export type ImageCenterConfirmState =
   | { type: 'remove-container'; asset: PlatformContainerImage }
   | { type: 'delete-custom'; snapshot: ImageSnapshot; deleteOwnedSnapshots: boolean }
   | null;
-export type CollectImageDraft = {
-  snapshot: ImageSnapshot;
-  displayName: string;
-  tagIds: string[];
-  asset?: PlatformImageAsset;
-  error: string;
-};
+export type CollectImageDraft = { snapshot: ImageSnapshot; displayName: string; tagIds: string[]; asset?: PlatformImageAsset; error: string };
 export type ImageImportDialogDraft = {
-  file: File | null;
-  displayName: string;
-  defaultHostName: string;
-  defaultPassword: string;
-  description: string;
-  osType: 'linux' | 'windows';
-  platform: string;
-  osVersion: string;
-  architecture: 'x86_64' | 'arm64';
-  bootMode: 'BIOS' | 'UEFI';
-  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso';
-  systemDiskSize: string;
-  glance: GlancePropertyFormValues;
+  file: File | null; displayName: string; defaultHostName: string; defaultPassword: string; description: string;
+  osType: 'linux' | 'windows'; platform: string; osVersion: string; architecture: 'x86_64' | 'arm64'; bootMode: 'BIOS' | 'UEFI';
+  imageFormat: 'qcow2' | 'raw' | 'vhd' | 'vmdk' | 'iso'; systemDiskSize: string; glance: GlancePropertyFormValues;
 };
 
 export const acrMatchLabels = {
-  matched: 'ACR 已匹配',
-  candidate: 'ACR 候选待确认',
-  ambiguous: 'ACR 有多个候选',
-  unmatched: 'ACR 未匹配',
-  not_checked: 'ACR 待同步',
+  matched: 'ACR 已匹配', candidate: 'ACR 候选待确认', ambiguous: 'ACR 有多个候选', unmatched: 'ACR 未匹配', not_checked: 'ACR 待同步',
 };
 
 const regionColumn: AdminDataColumn = { id: 'region', label: '区域', priority: 'secondary', width: '9%', minWidth: '4.75rem' };
@@ -81,80 +54,62 @@ export const CLOUD_IMAGE_COLUMNS: readonly AdminDataColumn[] = [
 ];
 export const PUBLIC_IMAGE_COLUMNS = CLOUD_IMAGE_COLUMNS.map((c) => (c.id === 'actions' ? { ...c, minWidth: '8.5rem' } : c));
 
-export function createImageImportDraft(provider: CloudProvider = 'alibaba_cloud'): ImageImportDialogDraft {
-  return {
-    file: null,
-    displayName: '',
-    defaultHostName: '',
-    defaultPassword: '',
-    description: '',
-    osType: 'linux',
-    platform: '',
-    osVersion: '',
-    architecture: 'x86_64',
-    bootMode: 'BIOS',
-    imageFormat: 'qcow2',
-    systemDiskSize: provider === 'openstack' ? '20' : '40',
-    glance: { ...DEFAULT_GLANCE_PROPERTY_FORM },
-  };
-}
+export const createImageImportDraft = (provider: CloudProvider = 'alibaba_cloud'): ImageImportDialogDraft => ({
+  file: null, displayName: '', defaultHostName: '', defaultPassword: '', description: '',
+  osType: 'linux', platform: '', osVersion: '', architecture: 'x86_64', bootMode: 'BIOS', imageFormat: 'qcow2',
+  systemDiskSize: provider === 'openstack' ? '20' : '40', glance: { ...DEFAULT_GLANCE_PROPERTY_FORM },
+});
 
-export function inferImageFormat(
-  fileName: string,
-  provider: CloudProvider = 'alibaba_cloud',
-): ImageImportDialogDraft['imageFormat'] | null {
+export function inferImageFormat(fileName: string, provider: CloudProvider = 'alibaba_cloud'): ImageImportDialogDraft['imageFormat'] | null {
   const ext = fileName.trim().split('.').pop()?.toLowerCase();
   if (ext === 'qcow2' || ext === 'raw' || ext === 'vhd') return ext;
-  if (provider === 'openstack' && (ext === 'vmdk' || ext === 'iso')) return ext;
-  return null;
+  return provider === 'openstack' && (ext === 'vmdk' || ext === 'iso') ? ext : null;
 }
 
-export function formatImportStatus(status: ImageImportJob['status']) {
-  if (status === 'awaiting_upload') return '等待上传';
-  if (status === 'importing') return '正在导入';
-  if (status === 'available') return '导入完成';
-  if (status === 'failed') return '导入失败';
-  return '已取消';
-}
+const IMPORT_STATUS_LABELS: Record<ImageImportJob['status'], string> = {
+  awaiting_upload: '等待上传', importing: '正在导入', available: '导入完成', failed: '导入失败', cancelled: '已取消',
+};
+export const formatImportStatus = (status: ImageImportJob['status']) => IMPORT_STATUS_LABELS[status] ?? '已取消';
 
-export function uploadFileToOss(input: {
-  url: string;
-  headers: Record<string, string>;
-  file: File;
-  onProgress: (value: number) => void;
+export function xhrPutBlob(input: {
+  url: string; headers: Record<string, string>; body: Blob;
+  onProgress?: (loaded: number, total: number) => void; networkError?: string; statusErrorPrefix?: string;
 }) {
   return new Promise<void>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('PUT', input.url);
-    Object.entries(input.headers).forEach(([key, value]) => request.setRequestHeader(key, value));
-    request.upload.onprogress = (event) => {
-      if (event.lengthComputable) input.onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
-    };
-    request.onerror = () => reject(new Error('镜像文件上传到对象存储失败，请检查网络和 Bucket CORS 配置。'));
+    Object.entries(input.headers).forEach(([k, v]) => request.setRequestHeader(k, v));
+    request.upload.onprogress = (e) => { if (e.lengthComputable) input.onProgress?.(e.loaded, e.total); };
+    request.onerror = () => reject(new Error(input.networkError ?? '镜像文件上传失败，请检查网络连接。'));
     request.onload = () => {
-      if (request.status >= 200 && request.status < 300) {
-        input.onProgress(100);
-        resolve();
-        return;
-      }
-      reject(new Error(`镜像文件上传到对象存储失败（HTTP ${request.status}）。`));
+      if (request.status >= 200 && request.status < 300) { resolve(); return; }
+      reject(new Error(`${input.statusErrorPrefix ?? '镜像文件上传失败'}（HTTP ${request.status}）。`));
     };
-    request.send(input.file);
+    request.send(input.body);
   });
 }
 
+export async function uploadFileToOss(input: { url: string; headers: Record<string, string>; file: File; onProgress: (value: number) => void }) {
+  await xhrPutBlob({
+    url: input.url, headers: input.headers, body: input.file,
+    networkError: '镜像文件上传到对象存储失败，请检查网络和 Bucket CORS 配置。',
+    statusErrorPrefix: '镜像文件上传到对象存储失败',
+    onProgress: (loaded, total) => input.onProgress(Math.min(100, Math.round((loaded / total) * 100))),
+  });
+  input.onProgress(100);
+}
+
+const CLOUD_STATUS_LABELS: Record<string, string> = {
+  Available: '可用', Missing: '云端已不存在', Deleting: '清理中', Deleted: '已删除',
+};
 export function formatCloudImageStatusText(status?: string | null, isAvailable?: boolean | null) {
   const normalized = status?.trim();
   if (!normalized) return isAvailable ? '可用' : '不可用';
-  if (normalized === 'Available') return '可用';
-  if (normalized === 'Missing') return '云端已不存在';
-  if (normalized === 'Deleting') return '清理中';
-  if (normalized === 'Deleted') return '已删除';
+  if (CLOUD_STATUS_LABELS[normalized]) return CLOUD_STATUS_LABELS[normalized];
   const creatingMatch = normalized.match(/^Creating(?:\s+(\d+%))?$/i);
   if (creatingMatch) return creatingMatch[1] ?? '创建中';
   if (/CreateFailed/i.test(normalized)) return '创建失败';
-  if (/Unavailable/i.test(normalized)) return '不可用';
-  return normalized;
+  return /Unavailable/i.test(normalized) ? '不可用' : normalized;
 }
 
 export const formatImageStatus = (snapshot: ImageSnapshot) => formatCloudImageStatusText(snapshot.status, snapshot.isAvailable);
@@ -180,11 +135,9 @@ export const replacePlatformAsset = (items: PlatformImageAsset[], next: Platform
   items.map((item) => (item.id === next.id ? { ...item, ...next } : item));
 export const upsertPlatformAsset = (items: PlatformImageAsset[], next: PlatformImageAsset) =>
   items.some((item) => item.id === next.id) ? replacePlatformAsset(items, next) : [next, ...items];
-export function removeSnapshot(scopePayload: ImageCatalogScopePayload | null, snapshotId: string) {
-  if (!scopePayload) return scopePayload;
-  return {
+export const removeSnapshot = (scopePayload: ImageCatalogScopePayload | null, snapshotId: string) =>
+  scopePayload ? {
     ...scopePayload,
     snapshots: scopePayload.snapshots.filter((s) => s.id !== snapshotId),
     catalogItems: scopePayload.catalogItems.filter((item) => item.sourceSnapshotId !== snapshotId),
-  } satisfies ImageCatalogScopePayload;
-}
+  } satisfies ImageCatalogScopePayload : scopePayload;

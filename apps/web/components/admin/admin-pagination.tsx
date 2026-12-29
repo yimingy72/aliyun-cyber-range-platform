@@ -2,17 +2,10 @@
 
 import { ContentActivity } from './shared/content-activity';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from '@/components/ui/pagination';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 export const ADMIN_PAGE_SIZE_STORAGE_KEY = 'admin-page-size';
 export const ADMIN_PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
@@ -22,11 +15,8 @@ export type AdminPageSize = (typeof ADMIN_PAGE_SIZE_OPTIONS)[number];
 export type VisiblePage = number | 'ellipsis-left' | 'ellipsis-right';
 
 function parsePageSize(value: number | string | null | undefined): AdminPageSize {
-  const numericValue = typeof value === 'number' ? value : Number(value);
-
-  return ADMIN_PAGE_SIZE_OPTIONS.includes(numericValue as AdminPageSize)
-    ? (numericValue as AdminPageSize)
-    : DEFAULT_ADMIN_PAGE_SIZE;
+  const numeric = typeof value === 'number' ? value : Number(value);
+  return ADMIN_PAGE_SIZE_OPTIONS.includes(numeric as AdminPageSize) ? (numeric as AdminPageSize) : DEFAULT_ADMIN_PAGE_SIZE;
 }
 
 export function getPagination(totalItems: number, currentPage: number, pageSize: number) {
@@ -36,90 +26,48 @@ export function getPagination(totalItems: number, currentPage: number, pageSize:
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const page = Math.min(Math.max(currentPage, 1), totalPages);
   const startIndex = (page - 1) * pageSize;
-
-  return {
-    totalItems,
-    page,
-    totalPages,
-    startIndex,
-    endIndex: startIndex + pageSize,
-    itemStart: totalItems === 0 ? 0 : startIndex + 1,
-    itemEnd: Math.min(startIndex + pageSize, totalItems),
-  };
+  return { totalItems, page, totalPages, startIndex, endIndex: startIndex + pageSize, itemStart: totalItems === 0 ? 0 : startIndex + 1, itemEnd: Math.min(startIndex + pageSize, totalItems) };
 }
 
 export function buildVisiblePages(totalPages: number, currentPage: number): VisiblePage[] {
   const { page, totalPages: count } = getPagination(totalPages, currentPage, 1);
-  if (count <= 7) return Array.from({ length: count }, (_, index) => index + 1);
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i + 1);
   if (page <= 4) return [1, 2, 3, 4, 5, 'ellipsis-right', count];
   if (page >= count - 3) return [1, 'ellipsis-left', count - 4, count - 3, count - 2, count - 1, count];
   return [1, 'ellipsis-left', page - 1, page, page + 1, 'ellipsis-right', count];
 }
 
-export function savedAdminPageSize() {
-  return typeof window === 'undefined' ? DEFAULT_ADMIN_PAGE_SIZE : parsePageSize(window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY));
-}
+export const savedAdminPageSize = () =>
+  typeof window === 'undefined' ? DEFAULT_ADMIN_PAGE_SIZE : parsePageSize(window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY));
 
 export function useAdminPageSize(initialSize?: number) {
-  const [pageSize, setPageSizeState] = useState<AdminPageSize>(() => {
-    if (ADMIN_PAGE_SIZE_OPTIONS.includes(initialSize as AdminPageSize)) return initialSize as AdminPageSize;
-    // The authenticated list mounts after hydration, so the first query can use the saved size.
-    return savedAdminPageSize();
-  });
-
+  const [pageSize, setPageSizeState] = useState<AdminPageSize>(() =>
+    ADMIN_PAGE_SIZE_OPTIONS.includes(initialSize as AdminPageSize) ? (initialSize as AdminPageSize) : savedAdminPageSize(),
+  );
   useEffect(() => {
-    const savedPageSize = window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
-    const nextPageSize = parsePageSize(savedPageSize);
-
-    if (nextPageSize === DEFAULT_ADMIN_PAGE_SIZE && savedPageSize !== null && savedPageSize !== String(nextPageSize)) {
-      window.localStorage.removeItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
-    }
+    const saved = window.localStorage.getItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
+    const parsed = parsePageSize(saved);
+    if (parsed === DEFAULT_ADMIN_PAGE_SIZE && saved !== null && saved !== String(parsed)) window.localStorage.removeItem(ADMIN_PAGE_SIZE_STORAGE_KEY);
   }, []);
-
   const setPageSize = useCallback((nextValue: number | string) => {
-    const nextPageSize = parsePageSize(nextValue);
-    setPageSizeState(nextPageSize);
-
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    window.localStorage.setItem(ADMIN_PAGE_SIZE_STORAGE_KEY, String(nextPageSize));
+    const next = parsePageSize(nextValue);
+    setPageSizeState(next);
+    if (typeof window !== 'undefined') window.localStorage.setItem(ADMIN_PAGE_SIZE_STORAGE_KEY, String(next));
   }, []);
+  return { pageSize, setPageSize };
+}
 
-  return {
-    pageSize,
-    setPageSize,
-  };
+interface AdminPaginationControlsProps {
+  label: string; pageSize: number; pagination: ReturnType<typeof getPagination>;
+  displayTotal?: number; isPending?: boolean; isTotalKnown?: boolean; disabled?: boolean;
+  unknownLabel?: string; onPageSizeChange?: (value: AdminPageSize) => void;
+  navigationOnly?: boolean; compact?: boolean; onPageSelect: (page: number) => void;
 }
 
 export function AdminPaginationControls({
-  label,
-  pageSize,
-  pagination,
-  displayTotal,
-  isPending = false,
-  isTotalKnown = true,
-  disabled = false,
-  unknownLabel = '总数暂不可用',
-  onPageSizeChange,
-  navigationOnly = false,
-  compact = false,
-  onPageSelect,
-}: {
-  label: string;
-  pageSize: number;
-  pagination: ReturnType<typeof getPagination>;
-  displayTotal?: number;
-  isPending?: boolean;
-  isTotalKnown?: boolean;
-  disabled?: boolean;
-  unknownLabel?: string;
-  onPageSizeChange?: (value: AdminPageSize) => void;
-  navigationOnly?: boolean;
-  compact?: boolean;
-  onPageSelect: (page: number) => void;
-}) {
+  label, pageSize, pagination, displayTotal, isPending = false, isTotalKnown = true, disabled = false,
+  unknownLabel = '总数暂不可用', onPageSizeChange, navigationOnly = false, compact = false, onPageSelect,
+}: AdminPaginationControlsProps) {
   const root = useRef<HTMLDivElement>(null);
   const [jumpPageValue, setJumpPageValue] = useState(String(pagination.page));
   const resolvedTotal = displayTotal !== undefined && Number.isFinite(displayTotal) ? Math.max(0, Math.floor(displayTotal)) : pagination.totalItems;
@@ -143,8 +91,7 @@ export function AdminPaginationControls({
   }
   function jump() {
     const value = Number(jumpPageValue);
-    const page = jumpPageValue.trim() && Number.isSafeInteger(value)
-      ? getPagination(pagination.totalPages, value, 1).page : pagination.page;
+    const page = jumpPageValue.trim() && Number.isSafeInteger(value) ? getPagination(pagination.totalPages, value, 1).page : pagination.page;
     setJumpPageValue(String(page));
     selectPage(page);
   }
@@ -160,16 +107,10 @@ export function AdminPaginationControls({
       {!countOnly && !compact && !navigationOnly && <div className="admin-pagination-meta">
         <span className="admin-pagination-summary">{summary}</span>
         {onPageSizeChange ? (
-          <Select disabled={controlsDisabled} value={String(pageSize)} onValueChange={value => onPageSizeChange(parsePageSize(value))}>
-            <SelectTrigger aria-label="每页条数" size="sm">
-              <SelectValue>{pageSize} 条/页</SelectValue>
-            </SelectTrigger>
+          <Select disabled={controlsDisabled} value={String(pageSize)} onValueChange={v => onPageSizeChange(parsePageSize(v))}>
+            <SelectTrigger aria-label="每页条数" size="sm"><SelectValue>{pageSize} 条/页</SelectValue></SelectTrigger>
             <SelectContent position="popper" side="top" align="start" className="admin-pagination-options">
-              {ADMIN_PAGE_SIZE_OPTIONS.map((option) => (
-                <SelectItem key={option} value={String(option)}>
-                  {option} 条
-                </SelectItem>
-              ))}
+              {ADMIN_PAGE_SIZE_OPTIONS.map((opt) => <SelectItem key={opt} value={String(opt)}>{opt} 条</SelectItem>)}
             </SelectContent>
           </Select>
         ) : <span className="admin-pagination-size">每页 {pageSize} 条</span>}
@@ -179,27 +120,23 @@ export function AdminPaginationControls({
           <PaginationContent className="flex-wrap justify-end">
             <PaginationItem><PaginationPrevious aria-label="上一页" title="上一页" aria-disabled={previousDisabled}
               href="#" tabIndex={previousDisabled ? -1 : 0} text=""
-              onClick={event => { event.preventDefault(); selectPage(pagination.page - 1); }} /></PaginationItem>
+              onClick={e => { e.preventDefault(); selectPage(pagination.page - 1); }} /></PaginationItem>
             {visiblePages.map(pageNumber => <PaginationItem key={pageNumber}>
               {typeof pageNumber === 'number' ? <PaginationLink aria-label={`第 ${pageNumber} 页`} href="#" aria-disabled={controlsDisabled || undefined} tabIndex={controlsDisabled ? -1 : 0} isActive={pageNumber === pagination.page}
-                onClick={event => { event.preventDefault(); selectPage(pageNumber); }}>{pageNumber}</PaginationLink> : <PaginationEllipsis />}
+                onClick={e => { e.preventDefault(); selectPage(pageNumber); }}>{pageNumber}</PaginationLink> : <PaginationEllipsis />}
             </PaginationItem>)}
             <PaginationItem><PaginationNext aria-label="下一页" title="下一页" aria-disabled={nextDisabled}
               href="#" tabIndex={nextDisabled ? -1 : 0} text=""
-              onClick={event => { event.preventDefault(); selectPage(pagination.page + 1); }} /></PaginationItem>
+              onClick={e => { e.preventDefault(); selectPage(pagination.page + 1); }} /></PaginationItem>
           </PaginationContent>
         </Pagination>
         {!navigationOnly && !compact && <div className="admin-pagination-jump">
           <label>
             到第
-            <Input
-              aria-label="跳转到页码" disabled={controlsDisabled} min={1} max={pagination.totalPages}
+            <Input aria-label="跳转到页码" disabled={controlsDisabled} min={1} max={pagination.totalPages}
               type="number" inputMode="numeric" value={jumpPageValue}
-              onChange={event => setJumpPageValue(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); jump(); }
-              }}
-            />
+              onChange={e => setJumpPageValue(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); jump(); } }} />
             页
           </label>
           <Button disabled={controlsDisabled} size="sm" type="button" variant="outline" onClick={jump}>跳转</Button>
@@ -212,8 +149,7 @@ export function AdminPaginationControls({
 export function FixedPagePagination({
   label, page, total, pageSize = DEFAULT_ADMIN_PAGE_SIZE, isPending = false, unknownLabel, onPageSelect,
 }: {
-  label: string; page: number; total?: number; pageSize?: number; isPending?: boolean;
-  unknownLabel?: string; onPageSelect: (page: number) => void;
+  label: string; page: number; total?: number; pageSize?: number; isPending?: boolean; unknownLabel?: string; onPageSelect: (page: number) => void;
 }) {
   const pagination = getPagination(total ?? 0, page, pageSize);
   useEffect(() => {

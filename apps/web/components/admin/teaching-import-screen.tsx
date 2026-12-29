@@ -20,6 +20,7 @@ import { AdminPageHeader } from './shared/admin-page-header';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController, useBase64FileReader, useMountedRef } from './shared/use-async-helpers';
 import { ImportPagination } from './teaching-import-pagination';
 import { localDateTime } from './teaching-display';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
@@ -98,40 +99,32 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
   const [preview, setPreview] = useState<SingleClassImportPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
-  const [reading, setReading] = useState(false);
+  const fileReader = useBase64FileReader();
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [page, setPage] = useState(1);
   const input = useRef<HTMLInputElement>(null);
-  const reader = useRef<FileReader | null>(null);
-  const request = useRef<AbortController | null>(null);
+  const abort = useAbortController();
   const fileVersion = useRef(0);
-  const alive = useRef(true);
+  const alive = useMountedRef();
   const list = useRef<HTMLDivElement>(null);
   const { session, workspace, isCurrent, isPlatformAdmin } = context;
   const canImport = Boolean(target && session.token && !catalogError && !denied && !unconfirmed && !submitting);
-  function abortFileRead() {
-    const pendingReader = reader.current;
-    reader.current = null;
-    pendingReader?.abort();
-  }
   useEffect(() => {
-    alive.current = true;
     onDirty(false); onLocked(false);
-    return () => { frozen.current = null; alive.current = false; abortFileRead(); request.current?.abort(); };
+    return () => { frozen.current = null; };
   }, [onDirty]);
   const active = (version: number) => alive.current && isCurrent() && fileVersion.current === version;
   const clear = () => {
     ++fileVersion.current;
-    abortFileRead(); request.current?.abort(); request.current = null;
+    fileReader.abort(); abort.abort();
     setSelected([]); setConfirmed(false); frozen.current = null; setUnconfirmed(false); onLocked(false);
-    setSelectedFilename(''); setFile(null); setPreview(null); setError(null); setReading(false); setBusy(false); setSubmitting(false); setPage(1); onDirty(false);
+    setSelectedFilename(''); setFile(null); setPreview(null); setError(null); setBusy(false); setSubmitting(false); setPage(1); onDirty(false);
   };
   async function preflight() {
-    if (!file || !target || !session.token || !canImport || busy || reading) return;
-    const controller = new AbortController();
+    if (!file || !target || !session.token || !canImport || busy || fileReader.reading) return;
+    const controller = abort.nextSignal();
     const version = fileVersion.current;
-    request.current = controller;
     setBusy(true); setPreview(null); setError(null); setPage(1);
     try {
       const result = await previewSingleClassImport(resolveAdminApiBaseUrl(), session.token, target.id, file,
@@ -146,7 +139,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
       }
       setError(failure instanceof Error ? teachingErrorMessage(failure.message, isPlatformAdmin) : '预检失败，请重试。');
     } finally {
-      if (request.current === controller) request.current = null;
+      if (abort.controllerRef.current === controller) abort.controllerRef.current = null;
       if (active(version)) setBusy(false);
     }
   }
@@ -158,7 +151,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
         createLineNumbers: [...selected], skipLineNumbers: preview.rows.filter(row => !selected.includes(row.lineNumber)).map(row => row.lineNumber) };
     }
     const submission = frozen.current;
-    const controller = new AbortController(); request.current = controller;
+    const controller = abort.nextSignal();
     const version = fileVersion.current;
     setBusy(true); setSubmitting(true); setError(null); onLocked(true);
     rememberTeachingImport(context.profile?.id ?? '', workspace?.id ?? '', { operationId: submission.operationId, classId: target.id });
@@ -201,7 +194,7 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
       }
       setUnconfirmed(true);
       setError(teachingErrorMessage(failure instanceof Error ? failure.message : '提交结果尚未确认，请核验原批次。', isPlatformAdmin));
-    } finally { if (request.current === controller) request.current = null; if (active(version)) { setBusy(false); setSubmitting(false); } }
+    } finally { if (abort.controllerRef.current === controller) abort.controllerRef.current = null; if (active(version)) { setBusy(false); setSubmitting(false); } }
   }
   const totalPages = Math.max(1, Math.ceil((preview?.rows.length ?? 0) / 25));
   const changePage = (next: number) => {
@@ -232,31 +225,22 @@ function TeachingImportForm({ context, target, catalogError, loading, onDirty, o
             }
             setSelectedFilename(selected.name);
             const version = fileVersion.current;
-            const nextReader = new FileReader();
-            reader.current = nextReader; setReading(true); onDirty(true);
-            nextReader.onload = () => {
-              if (reader.current === nextReader) reader.current = null;
-              if (!active(version)) return;
-              const result = String(nextReader.result ?? '');
-              setFile({ filename: selected.name, contentBase64: result.slice(result.indexOf(',') + 1) });
-              setReading(false);
-            };
-            nextReader.onerror = () => {
-              if (reader.current === nextReader) reader.current = null;
-              if (active(version)) { setReading(false); setError('文件读取失败，请重新选择文件。'); }
-            };
-            nextReader.readAsDataURL(selected);
+            onDirty(true);
+            fileReader.readFile(selected, {
+              onLoad: (contentBase64) => { if (active(version)) setFile({ filename: selected.name, contentBase64 }); },
+              onError: () => { if (active(version)) setError('文件读取失败，请重新选择文件。'); },
+            });
           }} />
       </div>
       <div className="flex flex-wrap gap-2">
         <Button asChild variant="ghost"><a href="/templates/learner-import-v1.xlsx" download>下载模板</a></Button>
-        <Button type="submit" disabled={!canImport || !file || reading || busy}>{reading ? '正在读取文件…' : busy && !submitting ? '正在预检…' : '预检导入'}</Button>
+        <Button type="submit" disabled={!canImport || !file || fileReader.reading || busy}>{fileReader.reading ? '正在读取文件…' : busy && !submitting ? '正在预检…' : '预检导入'}</Button>
       </div>
     </form>
     <p className="mb-3 text-xs text-muted-foreground">支持 XLSX、UTF-8 CSV，最多 500 名、1 MiB。预检不创建账号、不预留用户名，创建时仍会复核。</p>
     <AdminWorkbenchControls title="预检结果" views={<span aria-label="预检摘要" className="text-sm font-mono">共 {summary?.total ?? '—'} 行 · 可创建 {summary?.create ?? '—'} · 已在本班 {summary?.skip ?? '—'} · 原开通待处理 {summary?.pending ?? '—'} · 待管理员核验 {summary?.review ?? '—'} · 需修正 {summary?.invalid ?? '—'}</span>}
       actions={summary?.pending && target ? <Button variant="outline" onClick={() => router.push(teachingImportHref(null, returnTo, target.id))}>查看导入记录</Button> : undefined} />
-    <div ref={list}><AdminPaginatedList className={`admin-records-list ${styles.list}`} footer={<ImportPagination label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined} pageSize={25} loading={loading || busy || reading} unknownLabel={!visibleError && !preview ? '尚未预检' : undefined} onPage={changePage} />}>
+    <div ref={list}><AdminPaginatedList className={`admin-records-list ${styles.list}`} footer={<ImportPagination label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined} pageSize={25} loading={loading || busy || fileReader.reading} unknownLabel={!visibleError && !preview ? '尚未预检' : undefined} onPage={changePage} />}>
       <AdminDataTable label="学员导入预检" columns={columns}>
         {(tableColumns, visible) => loading || busy ? <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'} />
           : visibleError ? <AdminDataTableState columns={tableColumns} variant="error" title="预检未完成" description={`${visibleError}${unconfirmed && frozen.current ? ` 原提交编号 ${frozen.current.operationId}。提交结果尚未确认，请先核验原批次，关闭后仅保留原提交编号。` : ''}`} onRetry={unconfirmed || denied ? undefined : catalogError ? onReload : file ? () => void preflight() : undefined}

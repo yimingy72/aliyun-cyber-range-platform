@@ -1,37 +1,9 @@
-import {
-  createAdminHeaders,
-  fetchImageImportSloSegments,
-  signImageImportSloSegmentUrl,
-} from '@/lib/admin-api';
+import { createAdminHeaders, fetchImageImportSloSegments, signImageImportSloSegmentUrl } from '@/lib/admin-api';
 import { readAdminSession } from '@/lib/admin-auth-storage';
 import type { ImageImportUploadSession } from '@/lib/admin-types';
+import { xhrPutBlob } from './image-center-helpers';
 
-export type OpenStackUploadProgress = {
-  percent: number;
-  label: string;
-  uploadedSegments?: number;
-  totalSegments?: number;
-};
-
-function xhrPutBlob(input: {
-  url: string;
-  headers: Record<string, string>;
-  body: Blob;
-  onProgress?: (loaded: number, total: number) => void;
-}) {
-  return new Promise<void>((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open('PUT', input.url);
-    Object.entries(input.headers).forEach(([k, v]) => request.setRequestHeader(k, v));
-    request.upload.onprogress = (e) => { if (e.lengthComputable && input.onProgress) input.onProgress(e.loaded, e.total); };
-    request.onerror = () => reject(new Error('镜像文件上传失败，请检查网络连接。'));
-    request.onload = () => {
-      if (request.status >= 200 && request.status < 300) { resolve(); return; }
-      reject(new Error(`镜像文件上传失败（HTTP ${request.status}）。`));
-    };
-    request.send(input.body);
-  });
-}
+export type OpenStackUploadProgress = { percent: number; label: string; uploadedSegments?: number; totalSegments?: number };
 
 export async function uploadOpenStackImageFile(input: {
   apiBaseUrl: string;

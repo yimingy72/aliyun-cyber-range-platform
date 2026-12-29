@@ -11,46 +11,37 @@ export const TOPOLOGY_FIT_VIEW_OPTIONS = { maxZoom: 1.2, padding: 0.2 } as const
 const RESOURCE_NODE_FOOTPRINT = { height: 96, width: 208 };
 const RESOURCE_PLACEMENT_STEP = { x: 240, y: 144 };
 
-export function isTopologyResourceKind(value: string): value is TopologyResourceKind {
-  return value === 'router' || value === 'switch' || value === 'ecs' || value === 'container';
-}
+export const isTopologyResourceKind = (value: string): value is TopologyResourceKind =>
+  value === 'router' || value === 'switch' || value === 'ecs' || value === 'container';
 
-export function isEditableKeyboardTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable;
-}
+export const isEditableKeyboardTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
 
-export function hasSameViewport(left: TopologyViewport | null, right: TopologyViewport | null) {
-  return left === right || (left?.x === right?.x && left?.y === right?.y && left?.zoom === right?.zoom);
-}
+export const hasSameViewport = (left: TopologyViewport | null, right: TopologyViewport | null) =>
+  left === right || (left?.x === right?.x && left?.y === right?.y && left?.zoom === right?.zoom);
 
 export function applyNodeSelection(nodes: TopologyFlowNodeState[], selection: TopologySelection) {
   const selectedNodeIds = new Set(selection.nodeIds);
   return nodes.map((node) => ({ ...node, selected: selectedNodeIds.has(node.id) }));
 }
 
-function overlaps(a: XYPosition, b: XYPosition) {
-  return a.x < b.x + RESOURCE_NODE_FOOTPRINT.width
-    && a.x + RESOURCE_NODE_FOOTPRINT.width > b.x
-    && a.y < b.y + RESOURCE_NODE_FOOTPRINT.height
-    && a.y + RESOURCE_NODE_FOOTPRINT.height > b.y;
-}
+const overlaps = (a: XYPosition, b: XYPosition) =>
+  a.x < b.x + RESOURCE_NODE_FOOTPRINT.width && a.x + RESOURCE_NODE_FOOTPRINT.width > b.x
+  && a.y < b.y + RESOURCE_NODE_FOOTPRINT.height && a.y + RESOURCE_NODE_FOOTPRINT.height > b.y;
 
 export function findResourceInsertionPosition(nodes: TemplateNode[], preferredPosition: XYPosition) {
   const existing = nodes.flatMap((node) => (node.position ? [node.position] : []));
+  const check = (column: number, row: number) => {
+    const c = { x: preferredPosition.x + column * RESOURCE_PLACEMENT_STEP.x, y: preferredPosition.y + row * RESOURCE_PLACEMENT_STEP.y };
+    return existing.some((pos) => overlaps(c, pos)) ? null : c;
+  };
   for (let ring = 0; ring <= existing.length + 1; ring += 1) {
-    const cardinal = ring === 0
-      ? [{ column: 0, row: 0 }]
-      : [{ column: ring, row: 0 }, { column: 0, row: ring }, { column: -ring, row: 0 }, { column: 0, row: -ring }];
-    for (const { column, row } of cardinal) {
-      const candidate = { x: preferredPosition.x + column * RESOURCE_PLACEMENT_STEP.x, y: preferredPosition.y + row * RESOURCE_PLACEMENT_STEP.y };
-      if (!existing.some((pos) => overlaps(candidate, pos))) return candidate;
-    }
+    const cardinal = ring === 0 ? [[0, 0]] : [[ring, 0], [0, ring], [-ring, 0], [0, -ring]];
+    for (const [col, row] of cardinal) { const hit = check(col, row); if (hit) return hit; }
     for (let row = -ring; row <= ring; row += 1) {
-      for (let column = -ring; column <= ring; column += 1) {
-        if (ring === 0 || (Math.abs(row) !== ring && Math.abs(column) !== ring) || row === 0 || column === 0) continue;
-        const candidate = { x: preferredPosition.x + column * RESOURCE_PLACEMENT_STEP.x, y: preferredPosition.y + row * RESOURCE_PLACEMENT_STEP.y };
-        if (!existing.some((pos) => overlaps(candidate, pos))) return candidate;
+      for (let col = -ring; col <= ring; col += 1) {
+        if (ring === 0 || (Math.abs(row) !== ring && Math.abs(col) !== ring) || row === 0 || col === 0) continue;
+        const hit = check(col, row); if (hit) return hit;
       }
     }
   }
@@ -148,19 +139,13 @@ export function buildUpdatedRegions(regions: TopologyRegion[], region: CanvasReg
   const key = regionKey(region);
   const index = regions.findIndex((item) => regionKey(item) === key);
   const existing = index >= 0 ? regions[index] : undefined;
-  const patchingBounds = 'x' in patch || 'y' in patch || 'width' in patch || 'height' in patch;
-  const baseCandidate = region.kind === 'network'
-    ? {
-        kind: 'network' as const, id: region.id, title: region.title, color: region.color, borderStyle: region.borderStyle, fill: region.fill,
-        ...(region.hasCustomBounds || patchingBounds ? { x: region.x, y: region.y, width: region.width, height: region.height } : {}),
-        ...patch,
-      }
-    : {
-        kind: 'manual' as const, id: region.id, title: region.title, color: region.color, borderStyle: region.borderStyle, fill: region.fill,
-        x: region.x, y: region.y, width: region.width, height: region.height,
-        ...(region.content !== undefined ? { content: region.content } : {}),
-        ...patch,
-      };
+  const includeBounds = region.kind === 'manual' || region.hasCustomBounds || 'x' in patch || 'y' in patch || 'width' in patch || 'height' in patch;
+  const baseCandidate = {
+    kind: region.kind, id: region.id, title: region.title, color: region.color, borderStyle: region.borderStyle, fill: region.fill,
+    ...(includeBounds ? { x: region.x, y: region.y, width: region.width, height: region.height } : {}),
+    ...(region.kind === 'manual' && region.content !== undefined ? { content: region.content } : {}),
+    ...patch,
+  };
   const [next] = readTopologyRegions([baseCandidate]);
   if (!next || (existing && JSON.stringify(existing) === JSON.stringify(next))) return null;
   if (!existing && next.kind === 'network' && region.defaultAppearance) {

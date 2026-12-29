@@ -32,9 +32,33 @@ import {
   type NetworkRuleFieldSpec,
 } from './property-panel-primitives';
 
-const PROTOCOL_OPTIONS = [
+export const PROTOCOL_OPTIONS = [
   { label: 'tcp', value: 'tcp' }, { label: 'udp', value: 'udp' }, { label: 'icmp', value: 'icmp' }, { label: 'all', value: 'all' },
 ] as const;
+
+function BasicNodeInfoGroup({
+  badge, nameAriaLabel, descAriaLabel, selectedNode, onUpdateNode, runtimeExistingNode, readOnly,
+}: {
+  badge: string; nameAriaLabel: string; descAriaLabel: string;
+  selectedNode: SwitchTemplateNode | RouterTemplateNode;
+  onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void;
+  runtimeExistingNode: boolean; readOnly: boolean;
+}) {
+  return (
+    <>
+      <PropertyGroup title="基础信息" disabled={runtimeExistingNode} action={<span className="template-property-group-badge">{badge}</span>}
+        actionClassName="template-property-group-action-badge" formClassName="template-property-form-grid template-property-form-grid-switch" headClassName="template-property-group-head-badge">
+        <PropertyField label="名称">
+          <Input aria-label={nameAriaLabel} value={selectedNode.label} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, label: e.target.value })} />
+        </PropertyField>
+        <PropertyField label="描述" className="template-property-field-switch-description-inline">
+          <Textarea aria-label={descAriaLabel} rows={3} placeholder="请输入描述" value={selectedNode.description ?? ''} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, description: e.target.value })} />
+        </PropertyField>
+      </PropertyGroup>
+      <NodeIconGroup selectedNode={selectedNode} onUpdateNode={onUpdateNode} readOnly={readOnly} />
+    </>
+  );
+}
 
 function parseCidrParts(cidr: string) {
   const [ipPart = '', prefixPart = '24'] = cidr.split('/');
@@ -102,17 +126,7 @@ export function SwitchPropertyFields({
 
   return (
     <>
-      <PropertyGroup title="基础信息" disabled={runtimeExistingNode} action={<span className="template-property-group-badge">交换机</span>}
-        actionClassName="template-property-group-action-badge" formClassName="template-property-form-grid template-property-form-grid-switch" headClassName="template-property-group-head-badge">
-        <PropertyField label="名称">
-          <Input aria-label="交换机名称" value={selectedNode.label} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, label: e.target.value })} />
-        </PropertyField>
-        <PropertyField label="描述" className="template-property-field-switch-description-inline">
-          <Textarea aria-label="描述" rows={3} placeholder="请输入描述" value={selectedNode.description ?? ''} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, description: e.target.value })} />
-        </PropertyField>
-      </PropertyGroup>
-
-      <NodeIconGroup selectedNode={selectedNode} onUpdateNode={onUpdateNode} readOnly={readOnly} />
+      <BasicNodeInfoGroup badge="交换机" nameAriaLabel="交换机名称" descAriaLabel="描述" selectedNode={selectedNode} onUpdateNode={onUpdateNode} runtimeExistingNode={runtimeExistingNode} readOnly={readOnly} />
 
       <PropertyGroup disabled={runtimeExistingNode} title="网段配置" formClassName="template-property-form">
         <div className="template-switch-cidr-field">
@@ -164,20 +178,7 @@ export function RouterPropertyFields({
 }: {
   selectedNode: RouterTemplateNode; onUpdateNode: (nodeId: string, nextNode: TemplateNode) => void; runtimeExistingNode?: boolean; readOnly?: boolean;
 }) {
-  return (
-    <>
-      <PropertyGroup title="基础信息" disabled={runtimeExistingNode} action={<span className="template-property-group-badge">路由器</span>}
-        actionClassName="template-property-group-action-badge" formClassName="template-property-form-grid template-property-form-grid-switch" headClassName="template-property-group-head-badge">
-        <PropertyField label="名称">
-          <Input aria-label="名称" value={selectedNode.label} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, label: e.target.value })} />
-        </PropertyField>
-        <PropertyField label="描述" className="template-property-field-switch-description-inline">
-          <Textarea aria-label="路由描述" rows={3} placeholder="请输入描述" value={selectedNode.description ?? ''} onChange={(e) => onUpdateNode(selectedNode.id, { ...selectedNode, description: e.target.value })} />
-        </PropertyField>
-      </PropertyGroup>
-      <NodeIconGroup selectedNode={selectedNode} onUpdateNode={onUpdateNode} readOnly={readOnly} />
-    </>
-  );
+  return <BasicNodeInfoGroup badge="路由器" nameAriaLabel="名称" descAriaLabel="路由描述" selectedNode={selectedNode} onUpdateNode={onUpdateNode} runtimeExistingNode={runtimeExistingNode} readOnly={readOnly} />;
 }
 
 const formatEnvLines = (env?: Record<string, string>) => Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');

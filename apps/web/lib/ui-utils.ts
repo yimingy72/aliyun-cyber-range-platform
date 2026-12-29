@@ -52,16 +52,85 @@ export function formatDuration(startedAt?: string | null, finishedAt?: string | 
   return `${seconds} 秒`;
 }
 
-export function downloadCsv(content: string, filename: string): void {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+export function downloadBlob(blob: Blob, filename: string, revokeDelayMs = 0): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
+  try {
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    if (revokeDelayMs > 0) window.setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
+    else URL.revokeObjectURL(url);
+  }
+}
+
+export function downloadCsv(content: string, filename: string): void {
+  downloadBlob(new Blob([content], { type: 'text/csv;charset=utf-8' }), filename);
+}
+
+export function formatBytes(raw?: string | number | null, options?: { binary?: boolean; empty?: string | null }): string | null {
+  const empty = options?.empty ?? null;
+  if (raw === null || raw === undefined || raw === '') return empty;
+  const value = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(value) || value < 0 || (options?.binary && value === 0)) return empty;
+  if (options?.binary) {
+    if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GiB`;
+    if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+    if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
+    return `${value} B`;
+  }
+  if (value < 1024) return `${value} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let unit = value / 1024;
+  let index = 0;
+  while (unit >= 1024 && index < units.length - 1) {
+    unit /= 1024;
+    index += 1;
+  }
+  return `${unit.toFixed(unit >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+export function toSafeHttpUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredOperationIds(storageKey: string): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(storageKey) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberStoredOperationId(storageKey: string, id: string, limit = 12): string[] {
+  const next = [id, ...readStoredOperationIds(storageKey).filter((item) => item !== id)].slice(0, limit);
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+  }
+  return next;
+}
+
+export function replaceUrlQuery(pathname: string, params: URLSearchParams, state: unknown = null): void {
+  if (typeof window === 'undefined') return;
+  const query = params.toString();
+  window.history.replaceState(state, '', query ? `${pathname}?${query}` : pathname);
 }
 
 export function getErrorMessage(error: unknown, fallback = '操作失败，请稍后重试。'): string {

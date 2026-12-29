@@ -2,75 +2,24 @@
 
 import { useRef, useState } from 'react';
 import {
-  collectPlatformImage,
-  createPlatformImageTag,
-  deleteCustomImageSnapshot,
-  deleteOwnedPlatformImage,
-  deletePlatformImageTag,
-  publishPlatformImage,
-  removePlatformContainerImage,
-  removePlatformImage,
-  renamePlatformImage,
-  setPlatformImageTags,
-  syncCustomImages,
-  syncPublicImages,
-  unpublishPlatformImage,
+  collectPlatformImage, createPlatformImageTag, deleteCustomImageSnapshot, deleteOwnedPlatformImage,
+  deletePlatformImageTag, publishPlatformImage, removePlatformContainerImage, removePlatformImage,
+  renamePlatformImage, setPlatformImageTags, syncCustomImages, syncPublicImages, unpublishPlatformImage,
 } from '@/lib/admin-api';
 import { useAdminScreenCache } from '@/lib/admin-screen-cache';
+import { getErrorMessage } from '@/lib/ui-utils';
 import type { ImageCatalogScopePayload, ImageSnapshot, PlatformContainerImage, PlatformImageAsset, PlatformImageTag } from '@/lib/admin-types';
 import { canCreateInstanceFromAsset, removeSnapshot, type ActiveTab, type CollectImageDraft, type ImageCenterConfirmState } from './image-center-helpers';
 
-export function useImageCenterActions({
-  apiBaseUrl,
-  token,
-  isReadOnly,
-  canManageCloud,
-  canWriteImages,
-  canPublishImages,
-  canDeleteImages,
-  canManageAsset,
-  mountedRef,
-  reqVersions,
-  pendingActionKeys,
-  beginAction,
-  endAction,
-  setTabRefreshing,
-  markTabLoaded,
-  markTableUpdated,
-  setActionErrorMessage,
-  platformAssets,
-  myAssets,
-  setPlatformAssets,
-  setMyAssets,
-  setPlatformContainers,
-  setPublicScope,
-  setCustomScope,
-  setAvailablePlatformImageTags,
-  setPlatformTagFilter,
-  setMyTagFilter,
-  setLoadAttempt,
-  syncAssetAcrossViews,
-  removeAssetFromViews,
-}: {
-  apiBaseUrl: string;
-  token: string | null;
-  isReadOnly: boolean;
-  canManageCloud: boolean;
-  canWriteImages: boolean;
-  canPublishImages: boolean;
-  canDeleteImages: boolean;
-  canManageAsset: (asset: PlatformImageAsset) => boolean;
+type UseImageCenterActionsOptions = {
+  apiBaseUrl: string; token: string | null; isReadOnly: boolean; canManageCloud: boolean; canWriteImages: boolean;
+  canPublishImages: boolean; canDeleteImages: boolean; canManageAsset: (asset: PlatformImageAsset) => boolean;
   mountedRef: React.MutableRefObject<boolean>;
   reqVersions: React.MutableRefObject<{ platform: number; mine: number; tags: number; jobs: number; public: number; custom: number }>;
-  pendingActionKeys: string[];
-  beginAction: (key: string) => void;
-  endAction: (key: string) => void;
-  setTabRefreshing: (tab: ActiveTab, val: boolean) => void;
-  markTabLoaded: (tab: ActiveTab) => void;
-  markTableUpdated: (tab: ActiveTab) => void;
-  setActionErrorMessage: (msg: string) => void;
-  platformAssets: PlatformImageAsset[];
-  myAssets: PlatformImageAsset[];
+  pendingActionKeys: string[]; beginAction: (key: string) => void; endAction: (key: string) => void;
+  setTabRefreshing: (tab: ActiveTab, val: boolean) => void; markTabLoaded: (tab: ActiveTab) => void;
+  markTableUpdated: (tab: ActiveTab) => void; setActionErrorMessage: (msg: string) => void;
+  platformAssets: PlatformImageAsset[]; myAssets: PlatformImageAsset[];
   setPlatformAssets: React.Dispatch<React.SetStateAction<PlatformImageAsset[]>>;
   setMyAssets: React.Dispatch<React.SetStateAction<PlatformImageAsset[]>>;
   setPlatformContainers: React.Dispatch<React.SetStateAction<PlatformContainerImage[]>>;
@@ -80,9 +29,11 @@ export function useImageCenterActions({
   setPlatformTagFilter: React.Dispatch<React.SetStateAction<string>>;
   setMyTagFilter: React.Dispatch<React.SetStateAction<string>>;
   setLoadAttempt: React.Dispatch<React.SetStateAction<number>>;
-  syncAssetAcrossViews: (asset: PlatformImageAsset) => void;
-  removeAssetFromViews: (id: string) => void;
-}) {
+  syncAssetAcrossViews: (asset: PlatformImageAsset) => void; removeAssetFromViews: (id: string) => void;
+};
+
+export function useImageCenterActions(o: UseImageCenterActionsOptions) {
+  const { apiBaseUrl, token, isReadOnly, canManageCloud, canWriteImages, canPublishImages, canDeleteImages, mountedRef, reqVersions, beginAction, endAction, setActionErrorMessage, syncAssetAcrossViews, removeAssetFromViews } = o;
   const screenCache = useAdminScreenCache();
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [deletingTag, setDeletingTag] = useState<PlatformImageTag | null>(null);
@@ -96,7 +47,7 @@ export function useImageCenterActions({
 
   async function runAssetMutation(key: string, fn: () => Promise<void>, fallback: string) {
     try { setActionErrorMessage(''); beginAction(key); await fn(); }
-    catch (error) { setActionErrorMessage(error instanceof Error ? error.message : fallback); }
+    catch (error) { setActionErrorMessage(getErrorMessage(error, fallback)); }
     finally { endAction(key); }
   }
 
@@ -105,15 +56,15 @@ export function useImageCenterActions({
     const key = `sync:${scope}`;
     const v = ++reqVersions.current[scope];
     try {
-      setActionErrorMessage(''); setTabRefreshing(scope, true); beginAction(key);
+      setActionErrorMessage(''); o.setTabRefreshing(scope, true); beginAction(key);
       const next = await (scope === 'public' ? syncPublicImages : syncCustomImages)(apiBaseUrl, token);
       if (reqVersions.current[scope] === v) {
-        if (scope === 'public') setPublicScope(next); else setCustomScope(next);
-        markTabLoaded(scope); markTableUpdated(scope);
+        if (scope === 'public') o.setPublicScope(next); else o.setCustomScope(next);
+        o.markTabLoaded(scope); o.markTableUpdated(scope);
       }
     } catch (error) {
-      setActionErrorMessage(error instanceof Error ? error.message : scope === 'public' ? '公共镜像同步失败' : '自定义镜像同步失败');
-    } finally { endAction(key); setTabRefreshing(scope, false); }
+      setActionErrorMessage(getErrorMessage(error, scope === 'public' ? '公共镜像同步失败' : '自定义镜像同步失败'));
+    } finally { endAction(key); o.setTabRefreshing(scope, false); }
   }
 
   async function handleCollectSnapshot() {
@@ -143,7 +94,7 @@ export function useImageCenterActions({
       setCollectDraft(null);
     } catch (error) {
       if (!mountedRef.current) return;
-      setCollectDraft((cur) => cur ? { ...cur, error: (cur.asset ? '镜像已收录，标签尚未保存；可重试保存标签。' : '') + (error instanceof Error ? error.message : '镜像收录失败') } : cur);
+      setCollectDraft((cur) => cur ? { ...cur, error: (cur.asset ? '镜像已收录，标签尚未保存；可重试保存标签。' : '') + getErrorMessage(error, '镜像收录失败') } : cur);
     } finally {
       collectSubmittingRef.current = false;
       if (mountedRef.current) { setCollectSubmitting(false); endAction(key); }
@@ -156,14 +107,14 @@ export function useImageCenterActions({
     try {
       setActionErrorMessage(''); beginAction(key);
       const tag = await createPlatformImageTag(apiBaseUrl, token, name);
-      setAvailablePlatformImageTags((cur) => [...cur.filter((i) => i.id !== tag.id), tag].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')));
+      o.setAvailablePlatformImageTags((cur) => [...cur.filter((i) => i.id !== tag.id), tag].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')));
       return tag;
-    } catch (error) { setActionErrorMessage(error instanceof Error ? error.message : '镜像标签创建失败'); throw error; }
+    } catch (error) { setActionErrorMessage(getErrorMessage(error, '镜像标签创建失败')); throw error; }
     finally { endAction(key); }
   }
 
   async function handleDeleteTag() {
-    if (!deletingTag || !token || !canManageCloud || isReadOnly || pendingActionKeys.includes('delete:platform-image-tag')) return;
+    if (!deletingTag || !token || !canManageCloud || isReadOnly || o.pendingActionKeys.includes('delete:platform-image-tag')) return;
     const tagId = deletingTag.id, key = 'delete:platform-image-tag';
     try {
       setTagManagerError(''); beginAction(key);
@@ -172,29 +123,29 @@ export function useImageCenterActions({
       reqVersions.current.tags += 1; reqVersions.current.platform += 1; reqVersions.current.mine += 1;
       screenCache?.invalidate(apiBaseUrl, token, 'image-center:');
       screenCache?.invalidate(apiBaseUrl, token, 'platform-images:');
-      setAvailablePlatformImageTags((cur) => cur.filter((t) => t.id !== tagId));
+      o.setAvailablePlatformImageTags((cur) => cur.filter((t) => t.id !== tagId));
       const strip = (items: PlatformImageAsset[]) => items.map((a) => ({ ...a, tags: a.tags.filter((t) => t.id !== tagId) }));
-      setPlatformAssets(strip); setMyAssets(strip);
-      setPlatformTagFilter((cur) => (cur === tagId ? '' : cur));
-      setMyTagFilter((cur) => (cur === tagId ? '' : cur));
-      setDeletingTag(null); setLoadAttempt((c) => c + 1);
-    } catch (error) { if (mountedRef.current) setTagManagerError(error instanceof Error ? error.message : '镜像标签删除失败'); }
+      o.setPlatformAssets(strip); o.setMyAssets(strip);
+      o.setPlatformTagFilter((cur) => (cur === tagId ? '' : cur));
+      o.setMyTagFilter((cur) => (cur === tagId ? '' : cur));
+      setDeletingTag(null); o.setLoadAttempt((c) => c + 1);
+    } catch (error) { if (mountedRef.current) setTagManagerError(getErrorMessage(error, '镜像标签删除失败')); }
     finally { if (mountedRef.current) endAction(key); }
   }
 
   async function savePlatformImageTags(asset: PlatformImageAsset, tagIds: string[]) {
-    if (!token || !canWriteImages || !canManageAsset(asset)) throw new Error('登录已失效。');
+    if (!token || !canWriteImages || !o.canManageAsset(asset)) throw new Error('登录已失效。');
     const key = `tags:platform:${asset.id}`;
     try {
       setActionErrorMessage(''); beginAction(key);
       const next = await setPlatformImageTags(apiBaseUrl, token, asset.id, tagIds);
       if (mountedRef.current) syncAssetAcrossViews(next);
-    } catch (error) { if (mountedRef.current) setActionErrorMessage(error instanceof Error ? error.message : '镜像标签保存失败'); throw error; }
+    } catch (error) { if (mountedRef.current) setActionErrorMessage(getErrorMessage(error, '镜像标签保存失败')); throw error; }
     finally { if (mountedRef.current) endAction(key); }
   }
 
   const handleRenamePlatformAsset = () => {
-    if (!renamingAsset || !token || !canWriteImages || !canManageAsset(renamingAsset)) return;
+    if (!renamingAsset || !token || !canWriteImages || !o.canManageAsset(renamingAsset)) return;
     const next = renameDraft.trim();
     if (!next) { setActionErrorMessage('请输入镜像名。'); return; }
     if (next === renamingAsset.displayName) { setRenamingAsset(null); setRenameDraft(''); return; }
@@ -205,7 +156,7 @@ export function useImageCenterActions({
   };
 
   const handleVisibility = (asset: PlatformImageAsset, publish: boolean) => {
-    if (!token || !canPublishImages || !canManageAsset(asset) || asset.canChangeVisibility === false) return;
+    if (!token || !canPublishImages || !o.canManageAsset(asset) || asset.canChangeVisibility === false) return;
     if (publish && !canCreateInstanceFromAsset(asset)) return;
     void runAssetMutation(`${publish ? 'publish' : 'unpublish'}:platform:${asset.id}`, async () => {
       syncAssetAcrossViews(await (publish ? publishPlatformImage : unpublishPlatformImage)(apiBaseUrl, token, asset.id));
@@ -214,7 +165,7 @@ export function useImageCenterActions({
   };
 
   const handleRemovePlatformAsset = (asset: PlatformImageAsset) => {
-    if (!token || !canDeleteImages || !canManageAsset(asset)) return;
+    if (!token || !canDeleteImages || !o.canManageAsset(asset)) return;
     void runAssetMutation(`remove:platform:${asset.id}`, async () => {
       if (asset.sourceScope === 'public') await removePlatformImage(apiBaseUrl, token, asset.id);
       else await deleteOwnedPlatformImage(apiBaseUrl, token, asset.id);
@@ -226,7 +177,7 @@ export function useImageCenterActions({
     if (!token || !canManageCloud || isReadOnly) return;
     void runAssetMutation(`remove:container:${asset.id}`, async () => {
       await removePlatformContainerImage(apiBaseUrl, token, asset.id);
-      if (mountedRef.current) setPlatformContainers((cur) => cur.filter((i) => i.id !== asset.id));
+      if (mountedRef.current) o.setPlatformContainers((cur) => cur.filter((i) => i.id !== asset.id));
       setConfirmState(null);
     }, '容器镜像删除失败');
   };
@@ -238,12 +189,12 @@ export function useImageCenterActions({
       await deleteCustomImageSnapshot(apiBaseUrl, token, snapshot.id, { deleteOwnedSnapshots });
       if (!mountedRef.current) return;
       reqVersions.current.custom += 1;
-      setCustomScope((prev) => {
+      o.setCustomScope((prev) => {
         const without = removeSnapshot(prev, snapshot.id);
         if (!without || !prev || deleteOwnedSnapshots || !snapshot.ownedSnapshotCleanup) return without;
         return { ...without, snapshots: prev.snapshots.map((item) => (item.id === snapshot.id ? { ...item, status: 'Deleted', isAvailable: false } : item)) };
       });
-      for (const a of [...platformAssets, ...myAssets]) if (a.sourceSnapshotId === snapshot.id) removeAssetFromViews(a.id);
+      for (const a of [...o.platformAssets, ...o.myAssets]) if (a.sourceSnapshotId === snapshot.id) removeAssetFromViews(a.id);
       setConfirmState(null);
     }, '云上镜像删除失败');
   };

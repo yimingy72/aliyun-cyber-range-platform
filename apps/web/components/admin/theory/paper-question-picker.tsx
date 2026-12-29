@@ -17,20 +17,16 @@ import styles from './paper-editor.module.css';
 import { QuestionWpPreview as MarkdownWp } from './question-wp';
 
 export type SelectedQuestion = QuestionRow & { subquestions?: Omit<Subquestion, 'answers'>[] };
-const theoryColumns: readonly AdminDataColumn[] = [
-  { id: 'pick', label: '勾选', width: '7%', minWidth: '3.5rem', priority: 'primary' },
-  { id: 'title', label: '题干', width: '49%', minWidth: '12rem', priority: 'primary' },
-  { id: 'type', label: '题型', width: '12%', minWidth: '5.5rem', priority: 'secondary' },
-  { id: 'creator', label: '创建人', width: '18%', minWidth: '7.5rem', priority: 'secondary' },
-  { id: 'points', label: '默认分值', width: '14%', minWidth: '6rem', priority: 'secondary', align: 'left' },
-];
-const practicalColumns: readonly AdminDataColumn[] = [
-  { id: 'pick', label: '勾选', width: '7%', minWidth: '3.5rem', priority: 'primary' },
-  { id: 'title', label: '题目名称', width: '47%', minWidth: '12rem', priority: 'primary' },
-  { id: 'creator', label: '创建人', width: '18%', minWidth: '7.5rem', priority: 'secondary' },
-  { id: 'points', label: '默认分值', width: '14%', minWidth: '6rem', priority: 'secondary', align: 'left' },
-  { id: 'wp', label: 'WP', width: '14%', minWidth: '5.5rem', priority: 'primary', align: 'left' },
-];
+function pickerColumns(practical: boolean): readonly AdminDataColumn[] {
+  return [
+    { id: 'pick', label: '勾选', width: '7%', minWidth: '3.5rem', priority: 'primary' },
+    { id: 'title', label: practical ? '题目名称' : '题干', width: practical ? '47%' : '49%', minWidth: '12rem', priority: 'primary' },
+    ...(practical ? [] : [{ id: 'type', label: '题型', width: '12%', minWidth: '5.5rem', priority: 'secondary' as const }]),
+    { id: 'creator', label: '创建人', width: '18%', minWidth: '7.5rem', priority: 'secondary' },
+    { id: 'points', label: '默认分值', width: '14%', minWidth: '6rem', priority: 'secondary', align: 'left' },
+    ...(practical ? [{ id: 'wp', label: 'WP', width: '14%', minWidth: '5.5rem', priority: 'primary' as const, align: 'left' as const }] : []),
+  ];
+}
 
 export function PaperQuestionPicker({ existing, initialCategory, visibility, onCancel, onConfirm }: {
   existing: ReadonlyMap<string, string>;
@@ -108,7 +104,7 @@ export function PaperQuestionPicker({ existing, initialCategory, visibility, onC
         onPageSizeChange={value => { setPage(1); setPageSize(value); }} onPageSelect={setPage} />}>
         <RecordsTable label="候选题目" rows={candidates.data?.items} error={candidates.error} retry={candidates.retry}
         empty={keyword || type !== 'all' ? '没有符合条件的候选题。' : `此题库暂无${category === 'theory' ? '理论题' : '实操题'}。`} id={row => row.id}
-        columns={category === 'practical' ? practicalColumns : theoryColumns}
+        columns={pickerColumns(category === 'practical')}
         cell={(row, key) => {
           const versionInPaper = existing.get(row.id);
           const newer = versionInPaper !== undefined && versionInPaper !== row.versionId;

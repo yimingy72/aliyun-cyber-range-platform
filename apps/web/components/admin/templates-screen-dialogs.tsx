@@ -2,8 +2,6 @@
 
 import type React from 'react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import type { RangeTemplateView, Scenario } from '@/lib/admin-types';
 import type { RangeLaunchBatchRequest } from '@/lib/range-launch-batch';
 import { TemplateMetadataDialog } from './resource-metadata-dialogs';
@@ -12,6 +10,7 @@ import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
 import { AdminRouteLink } from './shared/admin-route-link';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { AdminTextField } from './shared/form-fields';
 import { RangeInstanceCreateDialog } from './shared/range-instance-create-dialog';
 
 export type TemplateDraft = { name: string; description: string };
@@ -49,37 +48,7 @@ export const upsertScenario = (items: Scenario[], next: Scenario) => (items.some
 export const removeScenario = (items: Scenario[], id: string) => items.filter((s) => s.id !== id);
 export const templateCreator = (t: Scenario) => t.createdBy?.trim() || '未记录';
 
-export function TemplatesScreenDialogs({
-  isPageActive,
-  isSubmitting,
-  actionErrorMessage,
-  isCreateDialogOpen,
-  createNameRef,
-  createDraft,
-  onCreateDraftChange,
-  onCloseCreate,
-  onConfirmCreate,
-  editingTemplate,
-  editingTemplateId,
-  editDraft,
-  onEditDraftChange,
-  onCloseEdit,
-  onSaveEdit,
-  launchConflict,
-  originalLaunchHref,
-  onCloseLaunchConflict,
-  launchDraft,
-  launchNameRef,
-  canLaunchRange,
-  canReplayLaunch,
-  launchAcceptedCount,
-  onLaunchDraftChange,
-  onCloseLaunch,
-  onConfirmLaunch,
-  confirmState,
-  onCloseConfirm,
-  onConfirmDelete,
-}: {
+type TemplatesScreenDialogsProps = {
   isPageActive: boolean;
   isSubmitting: boolean;
   actionErrorMessage: string | null;
@@ -109,46 +78,43 @@ export function TemplatesScreenDialogs({
   confirmState: TemplateConfirmState;
   onCloseConfirm: () => void;
   onConfirmDelete: (id: string) => void;
-}) {
+};
+
+export function TemplatesScreenDialogs(props: TemplatesScreenDialogsProps) {
+  const { isPageActive, isSubmitting, actionErrorMessage, createDraft, editingTemplate, launchConflict, launchDraft, confirmState } = props;
   return (
     <>
       <AdminDialog
         size="compact"
         returnFocusId="range-create-template"
-        initialFocusRef={createNameRef}
-        open={isPageActive && isCreateDialogOpen}
+        initialFocusRef={props.createNameRef}
+        open={isPageActive && props.isCreateDialogOpen}
         pending={isSubmitting}
         title="新建拓扑"
-        onOpenChange={(open) => { if (!open) onCloseCreate(); }}
+        onOpenChange={(open) => { if (!open) props.onCloseCreate(); }}
         footer={
           <>
-            <Button disabled={isSubmitting} type="button" variant="outline" onClick={onCloseCreate}>取消</Button>
-            <Button disabled={isSubmitting} type="button" onClick={onConfirmCreate}>创建并进入编排</Button>
+            <Button disabled={isSubmitting} type="button" variant="outline" onClick={props.onCloseCreate}>取消</Button>
+            <Button disabled={isSubmitting} type="button" onClick={props.onConfirmCreate}>创建并进入编排</Button>
           </>
         }
       >
         <div className="grid gap-3">
           {actionErrorMessage ? <AdminNotice tone="error">{actionErrorMessage}</AdminNotice> : null}
-          <div className="grid gap-1.5">
-            <Label htmlFor="create-template-name">拓扑名称</Label>
-            <Input id="create-template-name" ref={createNameRef} value={createDraft.name} onChange={(e) => onCreateDraftChange((p) => ({ ...p, name: e.target.value }))} />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="create-template-description">拓扑描述</Label>
-            <Input id="create-template-description" value={createDraft.description} onChange={(e) => onCreateDraftChange((p) => ({ ...p, description: e.target.value }))} />
-          </div>
+          <AdminTextField id="create-template-name" label="拓扑名称" inputRef={props.createNameRef} value={createDraft.name} onChange={(name) => props.onCreateDraftChange((p) => ({ ...p, name }))} />
+          <AdminTextField id="create-template-description" label="拓扑描述" value={createDraft.description} onChange={(description) => props.onCreateDraftChange((p) => ({ ...p, description }))} />
         </div>
       </AdminDialog>
 
       {isPageActive && editingTemplate ? (
         <TemplateMetadataDialog
-          draft={editDraft}
-          onChange={onEditDraftChange}
+          draft={props.editDraft}
+          onChange={props.onEditDraftChange}
           error={actionErrorMessage}
-          returnFocusId={`range-edit-template-menu-${editingTemplateId}`}
+          returnFocusId={`range-edit-template-menu-${props.editingTemplateId}`}
           pending={isSubmitting}
-          onClose={onCloseEdit}
-          onSave={() => onSaveEdit(editingTemplate.id)}
+          onClose={props.onCloseEdit}
+          onSave={() => props.onSaveEdit(editingTemplate.id)}
         />
       ) : null}
 
@@ -157,11 +123,11 @@ export function TemplatesScreenDialogs({
           open
           size="compact"
           title="原创建请求待核验"
-          onOpenChange={(open) => { if (!open) onCloseLaunchConflict(); }}
+          onOpenChange={(open) => { if (!open) props.onCloseLaunchConflict(); }}
           footer={
             <>
-              <Button type="button" variant="outline" onClick={onCloseLaunchConflict}>取消</Button>
-              <Button asChild><AdminRouteLink href={originalLaunchHref(launchConflict)}>返回原拓扑核验</AdminRouteLink></Button>
+              <Button type="button" variant="outline" onClick={props.onCloseLaunchConflict}>取消</Button>
+              <Button asChild><AdminRouteLink href={props.originalLaunchHref(launchConflict)}>返回原拓扑核验</AdminRouteLink></Button>
             </>
           }
         >
@@ -172,20 +138,20 @@ export function TemplatesScreenDialogs({
       <RangeInstanceCreateDialog
         title="创建实例"
         confirmLabel="确认创建"
-        initialFocusRef={launchNameRef}
+        initialFocusRef={props.launchNameRef}
         open={isPageActive && Boolean(launchDraft.templateId)}
         pending={isSubmitting}
-        canCreate={canLaunchRange}
-        canReplay={canReplayLaunch}
-        onOpenChange={(open) => { if (!open) onCloseLaunch(); }}
-        onConfirm={onConfirmLaunch}
+        canCreate={props.canLaunchRange}
+        canReplay={props.canReplayLaunch}
+        onOpenChange={(open) => { if (!open) props.onCloseLaunch(); }}
+        onConfirm={props.onConfirmLaunch}
         name={launchDraft.name}
         expiresAt={launchDraft.expiresAt}
         quantity={launchDraft.quantity}
-        acceptedCount={launchAcceptedCount}
-        onQuantityChange={(quantity) => onLaunchDraftChange((p) => ({ ...p, quantity }))}
-        onNameChange={(name) => onLaunchDraftChange((p) => ({ ...p, name }))}
-        onExpiryChange={(expiresAt) => onLaunchDraftChange((p) => ({ ...p, expiresAt }))}
+        acceptedCount={props.launchAcceptedCount}
+        onQuantityChange={(quantity) => props.onLaunchDraftChange((p) => ({ ...p, quantity }))}
+        onNameChange={(name) => props.onLaunchDraftChange((p) => ({ ...p, name }))}
+        onExpiryChange={(expiresAt) => props.onLaunchDraftChange((p) => ({ ...p, expiresAt }))}
         error={actionErrorMessage}
       />
 
@@ -195,8 +161,8 @@ export function TemplatesScreenDialogs({
         open={isPageActive && confirmState?.type === 'delete'}
         pending={isSubmitting}
         title="删除拓扑"
-        onConfirm={() => { if (confirmState) onConfirmDelete(confirmState.template.id); }}
-        onOpenChange={(open) => { if (!open) onCloseConfirm(); }}
+        onConfirm={() => { if (confirmState) props.onConfirmDelete(confirmState.template.id); }}
+        onOpenChange={(open) => { if (!open) props.onCloseConfirm(); }}
       />
     </>
   );

@@ -18,47 +18,21 @@ import {
 
 type RecoveryScope = { apiBaseUrl: string; userId: string; workspaceId: string; rangeId: string };
 
-export function useRangeInstanceRecovery({
-  apiBaseUrl,
-  workspaceId,
-  rangeId,
-  resourceKey,
-  identityKey,
-  scopeKey,
-  detailScopeMatches,
-  detail,
-  isPageActive,
-  isWorkspaceReadOnly,
-  userId,
-  canReadDetail,
-  canReadJobs,
-  canPerformRecovery,
-  readActiveToken,
-  isCurrentScope,
-  reloadDetailSnapshot,
-  setErrorMessage,
-  setSuccessMessage,
-}: {
-  apiBaseUrl: string;
-  workspaceId: string;
-  rangeId: string;
-  resourceKey: string;
-  identityKey: string;
-  scopeKey: string;
-  detailScopeMatches: boolean;
-  detail: RangeInstanceDetail | null;
-  isPageActive: boolean;
-  isWorkspaceReadOnly: boolean;
-  userId: string;
-  canReadDetail: boolean;
-  canReadJobs: boolean;
+interface UseRangeInstanceRecoveryParams {
+  apiBaseUrl: string; workspaceId: string; rangeId: string; resourceKey: string; identityKey: string; scopeKey: string;
+  detailScopeMatches: boolean; detail: RangeInstanceDetail | null; isPageActive: boolean; isWorkspaceReadOnly: boolean;
+  userId: string; canReadDetail: boolean; canReadJobs: boolean;
   canPerformRecovery: (trigger: 'retry' | 'destroy') => boolean;
-  readActiveToken: () => string | null;
-  isCurrentScope: () => boolean;
+  readActiveToken: () => string | null; isCurrentScope: () => boolean;
   reloadDetailSnapshot: () => Promise<RangeInstanceDetail | null>;
-  setErrorMessage: (msg: string | null) => void;
-  setSuccessMessage: (msg: string | null) => void;
-}) {
+  setErrorMessage: (msg: string | null) => void; setSuccessMessage: (msg: string | null) => void;
+}
+
+export function useRangeInstanceRecovery({
+  apiBaseUrl, workspaceId, rangeId, resourceKey, identityKey, scopeKey, detailScopeMatches, detail,
+  isPageActive, isWorkspaceReadOnly, userId, canReadDetail, canReadJobs, canPerformRecovery,
+  readActiveToken, isCurrentScope, reloadDetailSnapshot, setErrorMessage, setSuccessMessage,
+}: UseRangeInstanceRecoveryParams) {
   const sharedScreenCache = useAdminScreenCache();
   const recoveryScope: RecoveryScope = { apiBaseUrl, userId, workspaceId, rangeId };
   const recoveryContextRef = useRef({ scope: scopeKey });
@@ -252,19 +226,10 @@ export function useRangeInstanceRecovery({
   }
 
   return {
-    trackedUpdateJobId,
-    setTrackedUpdateJobId,
-    isNodeResetBusy,
-    setIsNodeResetBusy,
-    pendingRecoveryTrigger,
-    setPendingRecoveryTrigger,
-    isRecoverySubmitting,
-    pendingRecoveryLookup,
-    setPendingRecoveryLookup,
-    recoveryInFlight,
-    acceptedRecoveryJobId: acceptedRecoveryRef.current?.jobId ?? null,
-    resetRecoveryForIdentity,
-    performRecoveryAction,
+    trackedUpdateJobId, setTrackedUpdateJobId, isNodeResetBusy, setIsNodeResetBusy,
+    pendingRecoveryTrigger, setPendingRecoveryTrigger, isRecoverySubmitting, pendingRecoveryLookup,
+    setPendingRecoveryLookup, recoveryInFlight, acceptedRecoveryJobId: acceptedRecoveryRef.current?.jobId ?? null,
+    resetRecoveryForIdentity, performRecoveryAction,
   };
 }
 

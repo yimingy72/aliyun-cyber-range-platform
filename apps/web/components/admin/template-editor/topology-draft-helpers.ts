@@ -1,10 +1,7 @@
 import { createClientUuid } from '@/lib/client-uuid';
 import {
-  defaultSwitchCidr as readDefaultSwitchCidr,
-  normalizeTopologyNodeIcon,
-  topologyRegionFields,
-  validateAliyunEcsPassword,
-  type TemplateAuthoringMetadata,
+  defaultSwitchCidr as readDefaultSwitchCidr, normalizeTopologyNodeIcon, topologyRegionFields,
+  validateAliyunEcsPassword, type TemplateAuthoringMetadata,
 } from '@aliyun-cyber-range/scenario-runtime';
 import { AdminApiError } from '../../../lib/admin-api';
 import type { CloudProvider, PlatformImageAsset, RangeTemplate } from '../../../lib/admin-types';
@@ -12,26 +9,14 @@ import { workspaceStorageKey } from '../../../lib/cloud-workspace-selection';
 import { hostDnsErrors, readHostDns } from '../../../lib/host-dns';
 import { resolvePreferredInstanceTypes } from '../../../lib/instance-type-catalog';
 import {
-  findDuplicateDnatExternalPorts,
-  isTemplateNodeKind,
-  type ContainerTemplateNode,
-  type EcsTemplateNode,
-  type ScenarioGraphDraft,
-  type ScenarioGraphEdge,
-  type SwitchTemplateNode,
-  type TemplateNode,
-  type TemplateNodeImageStrategy,
+  findDuplicateDnatExternalPorts, isTemplateNodeKind, type ContainerTemplateNode, type EcsTemplateNode,
+  type ScenarioGraphDraft, type ScenarioGraphEdge, type SwitchTemplateNode, type TemplateNode, type TemplateNodeImageStrategy,
 } from '../../../lib/scenario-graph';
 import { buildTemplateImageOsHints, buildTopologyDraftPayload } from '../../../lib/topology-draft-payload';
 import { readTopologyViewport, writeTopologyViewport } from './topology-flow-adapter';
 import type { TopologyViewport } from './topology-flow-types';
 import {
-  createDefaultEcsNode,
-  createDefaultSwitchNode,
-  createNodePosition,
-  isCompleteIpv4,
-  isIpv4InCidr,
-  readDefaultNodeLabel,
+  createDefaultEcsNode, createDefaultSwitchNode, createNodePosition, isCompleteIpv4, isIpv4InCidr, readDefaultNodeLabel,
 } from './topology-graph-mutations';
 
 export type DraftTopologyGraph = ScenarioGraphDraft & { viewport?: TopologyViewport };
@@ -46,6 +31,10 @@ const TEMPLATE_MODULE_PATH = 'infra/opentofu/modules/alicloud-enterprise-range';
 type TopologyCachePayload = { topologyGraph: DraftTopologyGraph; persistedGraphSignature: string };
 
 const readStr = (v: unknown) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined);
+const asStr = (v: unknown, fb = '') => (typeof v === 'string' ? v : fb);
+const asNum = (v: unknown, fb: number) => (typeof v === 'number' ? v : fb);
+const asBool = (v: unknown, fb = false) => (typeof v === 'boolean' ? v : fb);
+const asArr = <T,>(v: unknown, fb: T[] = []): T[] => (Array.isArray(v) ? (v as T[]) : fb);
 
 export function applyEconomyInstanceType(
   node: Pick<EcsTemplateNode, 'cpu' | 'memory' | 'instanceType' | 'instanceTypeStrategy'>,
@@ -254,33 +243,27 @@ export function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown
     const kind = typeof r.kind === 'undefined' ? 'ecs' : isTemplateNodeKind(r.kind) ? r.kind : null;
     if (!kind) return [];
     const ord = ++counts[kind];
-    const id = typeof r.id === 'string' ? r.id : kind === 'container' ? `ctr-${ord}` : `node-${index + 1}`;
-    const label = typeof r.label === 'string' ? r.label : readDefaultNodeLabel(kind, ord);
+    const id = asStr(r.id, kind === 'container' ? `ctr-${ord}` : `node-${index + 1}`);
+    const label = asStr(r.label, readDefaultNodeLabel(kind, ord));
     const icon = normalizeTopologyNodeIcon(r.icon);
     const iconPart = icon ? { icon } : {};
 
     if (kind === 'switch') {
-      const def = createDefaultSwitchNode(id, label, typeof r.zoneKey === 'string' ? r.zoneKey : `zone-${ord}`, typeof r.cidr === 'string' ? r.cidr : readDefaultSwitchCidr(ord), ord);
+      const def = createDefaultSwitchNode(id, label, asStr(r.zoneKey, `zone-${ord}`), asStr(r.cidr, readDefaultSwitchCidr(ord)), ord);
       const nat = r.nat && typeof r.nat === 'object' ? (r.nat as Record<string, unknown>) : null;
       return [{
         ...def, ...iconPart,
         position: readStoredPosition(r.position, def.position ?? createNodePosition('switch', ord)),
-        purpose: typeof r.purpose === 'string' ? r.purpose : 'business-zone',
-        description: typeof r.description === 'string' ? r.description : '',
-        aclRules: Array.isArray(r.aclRules) ? (r.aclRules as SwitchTemplateNode['aclRules']) : [],
-        nat: nat
-          ? { snatEnabled: typeof nat.snatEnabled === 'boolean' ? nat.snatEnabled : false, dnatMappings: Array.isArray(nat.dnatMappings) ? (nat.dnatMappings as NonNullable<SwitchTemplateNode['nat']>['dnatMappings']) : [] }
-          : { snatEnabled: typeof r.snatEnabled === 'boolean' ? r.snatEnabled : false, dnatMappings: [] },
+        purpose: asStr(r.purpose, 'business-zone'), description: asStr(r.description),
+        aclRules: asArr<NonNullable<SwitchTemplateNode['aclRules']>[number]>(r.aclRules),
+        nat: { snatEnabled: asBool(nat ? nat.snatEnabled : r.snatEnabled), dnatMappings: nat ? asArr<NonNullable<SwitchTemplateNode['nat']>['dnatMappings'][number]>(nat.dnatMappings) : [] },
       }];
     }
     if (kind === 'router') {
       return [{
         id, kind: 'router', label, ...iconPart,
         position: r.position && typeof r.position === 'object' ? (r.position as { x: number; y: number }) : { x: 120, y: 220 },
-        description: typeof r.description === 'string' ? r.description : '',
-        routeRole: typeof r.routeRole === 'string' ? r.routeRole : 'egress',
-        egressType: typeof r.egressType === 'string' ? r.egressType : 'internet',
-        bindEip: typeof r.bindEip === 'boolean' ? r.bindEip : false,
+        description: asStr(r.description), routeRole: asStr(r.routeRole, 'egress'), egressType: asStr(r.egressType, 'internet'), bindEip: asBool(r.bindEip),
       }];
     }
     hostSlots += 1;
@@ -288,52 +271,34 @@ export function readNodesFromTopologyGraph(topologyGraph: Record<string, unknown
       return [{
         id, kind: 'container', label, ...iconPart,
         position: readStoredPosition(r.position, createNodePosition('container', hostSlots)),
-        image: typeof r.image === 'string' ? r.image : '',
-        zoneKey: typeof r.zoneKey === 'string' ? r.zoneKey : 'core',
-        switchId: typeof r.switchId === 'string' ? r.switchId : undefined,
-        fixedIp: typeof r.fixedIp === 'string' ? r.fixedIp : typeof r.privateIp === 'string' ? r.privateIp : '',
-        ports: Array.isArray(r.ports) ? (r.ports as ContainerTemplateNode['ports']) : [{ containerPort: 80, protocol: 'tcp' }],
+        image: asStr(r.image), zoneKey: asStr(r.zoneKey, 'core'), switchId: typeof r.switchId === 'string' ? r.switchId : undefined,
+        fixedIp: asStr(r.fixedIp, asStr(r.privateIp)),
+        ports: asArr<NonNullable<ContainerTemplateNode['ports']>[number]>(r.ports, [{ containerPort: 80, protocol: 'tcp' }]),
         env: r.env && typeof r.env === 'object' && !Array.isArray(r.env) ? (r.env as Record<string, string>) : {},
-        cpuLimit: typeof r.cpuLimit === 'number' ? r.cpuLimit : 1,
-        memoryLimitMb: typeof r.memoryLimitMb === 'number' ? r.memoryLimitMb : 512,
-        diskQuotaGb: typeof r.diskQuotaGb === 'number' ? r.diskQuotaGb : typeof r.storageQuotaGb === 'number' ? r.storageQuotaGb : 10,
-        privileged: Boolean(r.privileged),
-        capabilitiesAdd: Array.isArray(r.capabilitiesAdd) ? (r.capabilitiesAdd as string[]) : [],
+        cpuLimit: asNum(r.cpuLimit, 1), memoryLimitMb: asNum(r.memoryLimitMb, 512), diskQuotaGb: asNum(r.diskQuotaGb, asNum(r.storageQuotaGb, 10)),
+        privileged: Boolean(r.privileged), capabilitiesAdd: asArr<string>(r.capabilitiesAdd),
         ...(Array.isArray(r.command) ? { command: r.command as string[] } : {}),
         ...(Array.isArray(r.entrypoint) ? { entrypoint: r.entrypoint as string[] } : {}),
         ...(Array.isArray(r.securityGroupRules) ? { securityGroupRules: r.securityGroupRules as ContainerTemplateNode['securityGroupRules'] } : {}),
         publicAccess: r.publicAccess && typeof r.publicAccess === 'object' ? (r.publicAccess as ContainerTemplateNode['publicAccess']) : { mode: 'none' },
-        description: typeof r.description === 'string' ? r.description : '',
+        description: asStr(r.description),
       }];
     }
-    const zoneKey = typeof r.zoneKey === 'string' ? r.zoneKey : 'core';
-    const privateIp = typeof r.privateIp === 'string' ? r.privateIp : '';
-    const def = createDefaultEcsNode(id, label, zoneKey, privateIp, typeof r.exposePublic === 'boolean' ? r.exposePublic : false, ord, resolvedProvider);
-    const imgStr = typeof r.image === 'string' ? r.image : '';
-    const cpu = typeof r.cpu === 'number' ? r.cpu : 1;
-    const memory = typeof r.memory === 'number' ? r.memory : 2;
+    const zoneKey = asStr(r.zoneKey, 'core'), privateIp = asStr(r.privateIp), imgStr = asStr(r.image);
+    const cpu = asNum(r.cpu, 1), memory = asNum(r.memory, 2);
+    const def = createDefaultEcsNode(id, label, zoneKey, privateIp, asBool(r.exposePublic), ord, resolvedProvider);
     return [{
       ...def, ...iconPart,
       position: readStoredPosition(r.position, createNodePosition('ecs', hostSlots)),
-      instanceName: typeof r.instanceName === 'string' ? r.instanceName : readDefaultNodeLabel('ecs', ord),
-      hostName: typeof r.hostName === 'string' ? r.hostName : `ecs-${ord}`,
-      role: typeof r.role === 'string' ? r.role : 'ecs',
-      customPassword: typeof r.customPassword === 'string' ? r.customPassword : '',
-      image: imgStr,
+      instanceName: asStr(r.instanceName, readDefaultNodeLabel('ecs', ord)), hostName: asStr(r.hostName, `ecs-${ord}`),
+      role: asStr(r.role, 'ecs'), customPassword: asStr(r.customPassword), image: imgStr,
       platformImageAssetId: typeof r.platformImageAssetId === 'string' ? r.platformImageAssetId : undefined,
-      imageName: typeof r.imageName === 'string' ? r.imageName : imgStr,
-      imageId: typeof r.imageId === 'string' ? r.imageId : imgStr,
-      cpu, memory,
-      description: typeof r.description === 'string' ? r.description : '',
-      bootPriority: typeof r.bootPriority === 'number' ? r.bootPriority : 1,
-      bootWaitSeconds: typeof r.bootWaitSeconds === 'number' ? r.bootWaitSeconds : 0,
-      dnatMappings: Array.isArray(r.dnatMappings) ? r.dnatMappings : [],
-      networkInterfaces: Array.isArray(r.networkInterfaces) ? r.networkInterfaces : [{ zoneKey, privateIp }],
-      portGroups: Array.isArray(r.portGroups) ? r.portGroups : [],
-      nics: Array.isArray(r.nics) ? (r.nics as EcsTemplateNode['nics']) : [{ id: `${id}-nic-1`, switchId: typeof r.switchId === 'string' ? r.switchId : '', privateIp, secondaryIps: [], securityGroupRules: [] }],
-      initScript: typeof r.initScript === 'string' ? r.initScript : '',
-      dns: readHostDns(r.dns),
-      imageStrategy: normalizeImageStrategy(r.imageStrategy, imgStr),
+      imageName: asStr(r.imageName, imgStr), imageId: asStr(r.imageId, imgStr), cpu, memory,
+      description: asStr(r.description), bootPriority: asNum(r.bootPriority, 1), bootWaitSeconds: asNum(r.bootWaitSeconds, 0),
+      dnatMappings: asArr(r.dnatMappings), networkInterfaces: asArr(r.networkInterfaces, [{ zoneKey, privateIp }]),
+      portGroups: asArr(r.portGroups),
+      nics: asArr<NonNullable<EcsTemplateNode['nics']>[number]>(r.nics, [{ id: `${id}-nic-1`, switchId: asStr(r.switchId), privateIp, secondaryIps: [], securityGroupRules: [] }]),
+      initScript: asStr(r.initScript), dns: readHostDns(r.dns), imageStrategy: normalizeImageStrategy(r.imageStrategy, imgStr),
       ...normalizeInstanceTypeStrategy(r.instanceTypeStrategy, cpu, memory, r.instanceType, resolvedProvider),
     }];
   });

@@ -10,7 +10,8 @@ import { Input } from '@/components/ui/input';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { canAccessAdminPath, moduleLinks, navigationForModule } from '@/lib/admin-modules';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
-import { adminMinuteFormatter } from '@/lib/admin-screen';
+import { formatAdminMinute } from '@/lib/admin-screen';
+import { getErrorMessage } from '@/lib/ui-utils';
 import type { AdminProfile, CloudWorkspaceView } from '@/lib/admin-types';
 import { canCreateTeachingClass, hasTeachingPermission } from '@/lib/teaching-api';
 import { teachingClassHref } from '@/lib/platform-management-navigation';
@@ -26,6 +27,7 @@ import { AdminPaginatedList } from './shared/admin-paginated-list';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { StatusBadge } from './shared/status-badge';
 import { TableLoadingState } from './shared/table-loading-state';
+import { useAbortController, useMountedRef } from './shared/use-async-helpers';
 import styles from './workbench-home-screen.module.css';
 import { TeacherWorkbenchModules, TeacherWorkbenchSchedule, WorkbenchModuleCard, WorkbenchModuleGrid } from './teacher-workbench-schedule';
 import { WorkbenchInstanceActions, WorkbenchMaterialActions, workbenchImageHref, workbenchTemplateHref } from './workbench-resource-actions';
@@ -67,12 +69,7 @@ const classColumns: readonly AdminDataColumn[] = [
   { id: 'actions', label: '操作', priority: 'primary', width: '16%', minWidth: '9.5rem' },
 ];
 
-function dateTime(value: string | null) {
-  if (!value) return '未记录';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '未记录';
-  return adminMinuteFormatter.format(date);
-}
+const dateTime = (value: string | null) => formatAdminMinute(value, '未记录');
 
 function instanceStatus(row: WorkbenchInstance) {
   if (row.status !== 'running' || !row.powerState) return row.status;
@@ -128,6 +125,27 @@ function HomeSection({ title, headerExtra, actions, children, fullWidth, classNa
   </section>;
 }
 
+function RecentMaterialsCard<T extends { id: string; name: string; createdAt: string | null }>(p: {
+  title: string; href: string; actionLabel: string; empty: string; section: WorkbenchSection<T> | null | undefined;
+  error: string | null; isRefreshing: boolean; reload: () => void; canOpenSettings?: boolean;
+  itemHref: (row: T) => string; itemStatus: (row: T) => string;
+}) {
+  return (
+    <HomeSection title={p.title} actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={p.href}>{p.actionLabel}</AdminRouteLink></Button>}>
+      <AdminDataTable label={p.title} columns={materialColumns} isRefreshing={p.isRefreshing}>
+        {(_, columns) => !p.section?.items.length || p.error || p.section.error
+          ? <SectionState section={p.section} columns={columns} error={p.error} reload={p.reload} empty={p.empty} canOpenSettings={p.canOpenSettings} />
+          : p.section.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
+            {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={p.itemHref(row)}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
+            {column.id === 'name' && !columns.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
+            {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
+            {column.id === 'status' ? <StatusBadge status={p.itemStatus(row)} /> : null}
+          </AdminDataTableCell>)}</TableRow>)}
+      </AdminDataTable>
+    </HomeSection>
+  );
+}
+
 type ManagedMaterialAccess = { profile: AdminProfile; workspace: CloudWorkspaceView; apiBaseUrl: string; returnTo: string };
 
 function WorkbenchManagedMaterialSection({
@@ -172,28 +190,22 @@ function WorkbenchManagedMaterialSection({
   const [lastTotal, setLastTotal] = useState<number | null>(null);
 
   const requestSeq = useRef(0);
-  const controllerRef = useRef<AbortController | null>(null);
+  const { nextSignal, abort } = useAbortController();
   const debounceTimer = useRef<number | undefined>(undefined);
   const composing = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const mounted = useRef(true);
+  const mounted = useMountedRef();
   const skipNextEffectKey = useRef<string | null>(null);
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      window.clearTimeout(debounceTimer.current);
-      controllerRef.current?.abort();
-    };
+  useEffect(() => () => {
+    window.clearTimeout(debounceTimer.current);
   }, []);
 
   const runFetch = useCallback(async (targetPage: number, targetQuery: string) => {
-    controllerRef.current?.abort();
+    abort();
     if (!enabled || !isReady || !token || !workspaceId) return;
     const seq = ++requestSeq.current;
-    const controller = new AbortController();
-    controllerRef.current = controller;
+    const controller = nextSignal();
     setIsPending(true);
     setError(null);
     try {
@@ -222,11 +234,11 @@ function WorkbenchManagedMaterialSection({
       }
     } catch (failure) {
       if (!mounted.current || controller.signal.aborted || seq !== requestSeq.current) return;
-      setError(failure instanceof Error ? failure.message : '加载失败，请重试。');
+      setError(getErrorMessage(failure, '加载失败，请重试。'));
       setIsPending(false);
       if (!targetQuery) onUnfilteredTotalChange(null);
     }
-  }, [baseUrl, enabled, isReady, onUnfilteredTotalChange, template, token, workspaceId]);
+  }, [abort, baseUrl, enabled, isReady, mounted, nextSignal, onUnfilteredTotalChange, template, token, workspaceId]);
 
   useEffect(() => {
     if (!enabled || !isReady || !token || !workspaceId) return;
@@ -565,46 +577,28 @@ function WorkbenchHomeContent() {
   </HomeSection> : null;
   const materials = isPlatformManager ? <>
     {access && workspaceId && capabilities.personalTemplates ? <WorkbenchManagedMaterialSection
-      kind="templates"
-      workspaceId={workspaceId}
-      enabled={ready && capabilities.personalTemplates}
-      workspaceError={workspaceError}
-      canOpenSettings={accessible('/admin/workbench/settings')}
-      access={access}
-      reloadRef={templatesReloadRef}
-      onUnfilteredTotalChange={setManagedTemplateTotal}
+      kind="templates" workspaceId={workspaceId} enabled={ready && capabilities.personalTemplates} workspaceError={workspaceError}
+      canOpenSettings={accessible('/admin/workbench/settings')} access={access} reloadRef={templatesReloadRef} onUnfilteredTotalChange={setManagedTemplateTotal}
     /> : null}
     {access && workspaceId && capabilities.personalImages ? <WorkbenchManagedMaterialSection
-      kind="images"
-      workspaceId={workspaceId}
-      enabled={ready && capabilities.personalImages}
-      workspaceError={workspaceError}
-      canOpenSettings={accessible('/admin/workbench/settings')}
-      access={access}
-      reloadRef={imagesReloadRef}
-      onUnfilteredTotalChange={setManagedImageTotal}
+      kind="images" workspaceId={workspaceId} enabled={ready && capabilities.personalImages} workspaceError={workspaceError}
+      canOpenSettings={accessible('/admin/workbench/settings')} access={access} reloadRef={imagesReloadRef} onUnfilteredTotalChange={setManagedImageTotal}
     /> : null}
   </> : capabilities.personalTemplates || capabilities.personalImages ? <div className={styles.materials}>
-    {capabilities.personalTemplates ? <HomeSection title="最近创建的场景拓扑" actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={`/admin/scenarios?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}>全部拓扑</AdminRouteLink></Button>}>
-      <AdminDataTable label="最近创建的场景拓扑" columns={materialColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.templates?.items.length || error || data.templates.error
-        ? <SectionState section={data?.templates} columns={columns} error={error} reload={retry} empty="暂无拓扑创建记录。" />
-        : data.templates.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
-          {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/scenarios/${encodeURIComponent(row.id)}?returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
-          {column.id === 'name' && !columns.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
-          {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
-          {column.id === 'status' ? <StatusBadge status={row.status} /> : null}
-        </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
-    </HomeSection> : null}
-    {capabilities.personalImages ? <HomeSection title="最近创建的镜像" actions={<Button asChild size="sm" variant="ghost"><AdminRouteLink href={`/admin/image-center?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}>全部镜像</AdminRouteLink></Button>}>
-      <AdminDataTable label="最近创建的镜像" columns={materialColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.images?.items.length || error || data.images.error
-        ? <SectionState section={data?.images} columns={columns} error={error} reload={retry} empty="暂无镜像创建记录。" canOpenSettings={accessible('/admin/workbench/settings')} />
-        : data.images.items.map(row => <TableRow key={row.id}>{columns.map(column => <AdminDataTableCell key={column.id} column={column}>
-          {column.id === 'name' ? <AdminDataTableText asChild><AdminRouteLink className="font-medium hover:underline" href={`/admin/image-center?view=mine&creator=me&assetId=${encodeURIComponent(row.id)}&returnTo=${encodeURIComponent(returnTo)}`}>{row.name}</AdminRouteLink></AdminDataTableText> : null}
-          {column.id === 'name' && !columns.some(item => item.id === 'createdAt') && <div className={styles.rowDetails}>{dateTime(row.createdAt)}</div>}
-          {column.id === 'createdAt' ? <span className="font-mono text-xs tabular-nums">{dateTime(row.createdAt)}</span> : null}
-          {column.id === 'status' ? <StatusBadge status={!row.enabled ? 'disabled' : row.visibility === 'platform' ? 'published' : 'private'} /> : null}
-        </AdminDataTableCell>)}</TableRow>)}</AdminDataTable>
-    </HomeSection> : null}
+    {capabilities.personalTemplates ? <RecentMaterialsCard
+      title="最近创建的场景拓扑" actionLabel="全部拓扑" empty="暂无拓扑创建记录。"
+      href={`/admin/scenarios?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}
+      section={data?.templates} error={error} isRefreshing={isRefreshing} reload={retry}
+      itemHref={row => `/admin/scenarios/${encodeURIComponent(row.id)}?returnTo=${encodeURIComponent(returnTo)}`}
+      itemStatus={row => row.status}
+    /> : null}
+    {capabilities.personalImages ? <RecentMaterialsCard
+      title="最近创建的镜像" actionLabel="全部镜像" empty="暂无镜像创建记录。"
+      href={`/admin/image-center?view=mine&creator=me&returnTo=${encodeURIComponent(returnTo)}`}
+      section={data?.images} error={error} isRefreshing={isRefreshing} reload={retry} canOpenSettings={accessible('/admin/workbench/settings')}
+      itemHref={row => `/admin/image-center?view=mine&creator=me&assetId=${encodeURIComponent(row.id)}&returnTo=${encodeURIComponent(returnTo)}`}
+      itemStatus={row => (!row.enabled ? 'disabled' : row.visibility === 'platform' ? 'published' : 'private')}
+    /> : null}
   </div> : null;
   const classes = showClasses ? <HomeSection title="我的班级" actions={<Button asChild size="sm" variant="outline"><AdminRouteLink href="/admin/teaching/classes">全部班级</AdminRouteLink></Button>}>
         <AdminDataTable label="我的班级" columns={classColumns} isRefreshing={isRefreshing}>{(_, columns) => !data?.classes?.items.length || resourceError || data.classes.error

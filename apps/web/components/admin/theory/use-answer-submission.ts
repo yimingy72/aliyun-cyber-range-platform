@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminApiError } from '@/lib/admin-api';
+import { useAbortController, useLatestRef } from '../shared/use-async-helpers';
 import { type Attempt, learningApi } from './assessment-model';
 import { reason, type useTheoryRequest } from './workspace';
 
@@ -45,25 +46,26 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   const [restoredDrafts, setRestoredDrafts] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
-  const active = useRef<AbortController | null>(null);
+  const active = useAbortController();
   const storageKey = `learner-answer-drafts:${storageScope}:${initial.id}`;
   const restoredKeyRef = useRef<string | null>(null);
   const persistTimerRef = useRef<number | null>(null);
   const lastPersistedAtRef = useRef(0);
   const pendingPersistRef = useRef<{ key: string; deadline: string; state: Attempt['state']; drafts: Map<string, Selection> } | null>(null);
-  const failureRef = useRef(failure);
-  failureRef.current = failure;
-  const requestRef = useRef(request);
-  requestRef.current = request;
-  const onForbiddenRef = useRef(onForbidden);
-  onForbiddenRef.current = onForbidden;
+  const failureRef = useLatestRef(failure);
+  const requestRef = useLatestRef(request);
+  const onForbiddenRef = useLatestRef(onForbidden);
 
-  const flushDraftStorage = useCallback((key: string, nextDrafts: Map<string, Selection>, state: Attempt['state'], deadline: string) => {
+  const clearPersistTimer = useCallback(() => {
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
     pendingPersistRef.current = null;
+  }, []);
+
+  const flushDraftStorage = useCallback((key: string, nextDrafts: Map<string, Selection>, state: Attempt['state'], deadline: string) => {
+    clearPersistTimer();
     try {
       if (nextDrafts.size && state === 'in_progress') {
         lastPersistedAtRef.current = Date.now();
@@ -72,29 +74,22 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
         lastPersistedAtRef.current = 0;
         sessionStorage.removeItem(key);
       }
-    } catch {
-      // Unsaved-change protection still guards the in-memory draft.
-    }
-  }, []);
+    } catch { /* Unsaved-change protection still guards the in-memory draft. */ }
+  }, [clearPersistTimer]);
 
   const flushPendingDraftStorage = useCallback(() => {
     const pendingWrite = pendingPersistRef.current;
-    if (!pendingWrite) return;
-    flushDraftStorage(pendingWrite.key, pendingWrite.drafts, pendingWrite.state, pendingWrite.deadline);
+    if (pendingWrite) flushDraftStorage(pendingWrite.key, pendingWrite.drafts, pendingWrite.state, pendingWrite.deadline);
   }, [flushDraftStorage]);
 
   useEffect(() => {
-    const handlePageHide = () => flushPendingDraftStorage();
-    const handleVisibility = () => {
-      if (document.hidden) flushPendingDraftStorage();
-    };
-    window.addEventListener('pagehide', handlePageHide);
+    const handleVisibility = () => { if (document.hidden) flushPendingDraftStorage(); };
+    window.addEventListener('pagehide', flushPendingDraftStorage);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pagehide', flushPendingDraftStorage);
       document.removeEventListener('visibilitychange', handleVisibility);
       flushPendingDraftStorage();
-      active.current?.abort();
     };
   }, [flushPendingDraftStorage]);
 
@@ -153,8 +148,7 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
   const answers = useMemo(() => new Map(attempt.answers
     .filter(answer => answer.textAnswer?.length || answer.selectedOptionIds?.length)
     .map(answer => [answer.questionId, answer])), [attempt.answers]);
-  const answersRef = useRef(answers);
-  answersRef.current = answers;
+  const answersRef = useLatestRef(answers);
 
   const edit = useCallback((id: string, values: Selection) => {
     setRestoredDrafts(false);
@@ -164,25 +158,20 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
       else next.set(id, values);
       return next;
     });
-  }, []);
+  }, [answersRef]);
 
   const discardDrafts = useCallback(() => {
-    if (persistTimerRef.current !== null) {
-      window.clearTimeout(persistTimerRef.current);
-      persistTimerRef.current = null;
-    }
-    pendingPersistRef.current = null;
+    clearPersistTimer();
     setDrafts(new Map());
     setRestoredDrafts(false);
     try { sessionStorage.removeItem(storageKey); } catch { /* Browser storage can be unavailable. */ }
-  }, [storageKey]);
+  }, [clearPersistTimer, storageKey]);
 
   const send = useCallback(async (id: string, values?: Selection) => {
     const current = latest.current;
-    if (active.current || (values !== undefined && (failureRef.current || current.state !== 'in_progress'))) return;
+    if (active.controllerRef.current || (values !== undefined && (failureRef.current || current.state !== 'in_progress'))) return;
     flushPendingDraftStorage();
-    const controller = new AbortController();
-    active.current = controller;
+    const controller = active.nextSignal();
     setPending(id);
     try {
       const next = values === undefined ? await requestRef.current<Attempt>(address, 'GET', undefined, controller.signal)
@@ -200,9 +189,9 @@ export function useAnswerSubmission(initial: Attempt, request: ReturnType<typeof
       if (error instanceof AdminApiError && [401, 403, 404].includes(error.status)) onForbiddenRef.current();
       else setFailure({ id, message: reason(error) });
     } finally {
-      if (!controller.signal.aborted) { active.current = null; setPending(null); }
+      if (active.controllerRef.current === controller) { active.controllerRef.current = null; setPending(null); }
     }
-  }, [address, flushPendingDraftStorage, setAttempt]);
+  }, [active, address, failureRef, flushPendingDraftStorage, onForbiddenRef, requestRef, setAttempt]);
 
   return { attempt, setAttempt, drafts, answers, edit, send, pending, failure, restoredDrafts, discardDrafts };
 }
