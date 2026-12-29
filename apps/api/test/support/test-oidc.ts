@@ -11,46 +11,25 @@ type TestClaims = { issuer: string; subject: string; audience: string[] };
 const b64 = (v: Record<string, unknown>) => Buffer.from(JSON.stringify(v), 'utf8').toString('base64url');
 
 export function overrideTestOidc(moduleBuilder: TestingModuleBuilder, prisma?: PrismaService) {
-  moduleBuilder
-    .overrideProvider(OidcJwtVerifier)
-    .useValue({ verifyAccessToken: async (token: string): Promise<TestClaims> => decodeTestToken(token) });
-  if (prisma)
-    moduleBuilder
-      .overrideProvider(OidcPrincipalResolver)
-      .useValue(new OidcPrincipalResolver(prisma, undefined));
+  moduleBuilder.overrideProvider(OidcJwtVerifier).useValue({ verifyAccessToken: async (token: string): Promise<TestClaims> => decodeTestToken(token) });
+  if (prisma) moduleBuilder.overrideProvider(OidcPrincipalResolver).useValue(new OidcPrincipalResolver(prisma, undefined));
   return moduleBuilder;
 }
 
 export async function loginAsStubUser(prisma: PrismaService, username: string) {
   let user = await prisma.platformUser.findFirst({ where: { username } });
   if (!user && username === process.env.ADMIN_USERNAME?.trim()) {
-    user = await prisma.platformUser.create({
-      data: {
-        id: username,
-        username,
-        loginUsername: username,
-        passwordHash: 'unused',
-        role: 'admin',
-        status: 'active',
-        isPlatformManager: true,
-      },
-    });
+    user = await prisma.platformUser.create({ data: { id: username, username, loginUsername: username, passwordHash: 'unused', role: 'admin', status: 'active', isPlatformManager: true } });
   }
   if (!user) throw new Error(`Platform user not found: ${username}`);
   const subject = `${user.id}-oidc`;
-  await prisma.platformUser.update({
-    where: { id: user.id },
-    data: { oidcIssuer: TEST_OIDC_ISSUER, oidcSubject: subject },
-  });
+  await prisma.platformUser.update({ where: { id: user.id }, data: { oidcIssuer: TEST_OIDC_ISSUER, oidcSubject: subject } });
   return createTestAccessToken(subject);
 }
 
 export async function loginAsPrismaUser(app: INestApplication, username: string) {
-  const user = await app
-    .get(PrismaService)
-    .platformUser.findFirst({ where: { OR: [{ loginUsername: username }, { username }] } });
-  if (!user?.oidcSubject || user.oidcIssuer !== TEST_OIDC_ISSUER)
-    throw new Error(`Test OIDC identity not bound: ${username}`);
+  const user = await app.get(PrismaService).platformUser.findFirst({ where: { OR: [{ loginUsername: username }, { username }] } });
+  if (!user?.oidcSubject || user.oidcIssuer !== TEST_OIDC_ISSUER) throw new Error(`Test OIDC identity not bound: ${username}`);
   return createTestAccessToken(user.oidcSubject);
 }
 
@@ -66,16 +45,7 @@ export function createTestAccessToken(subject: string) {
 function decodeTestToken(token: string): TestClaims {
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('OIDC token is malformed');
-  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-    iss?: string;
-    sub?: string;
-    aud?: string | string[];
-  };
-  if (payload.iss !== TEST_OIDC_ISSUER || !payload.sub)
-    throw new Error('OIDC token issuer or subject is invalid');
-  return {
-    issuer: payload.iss,
-    subject: payload.sub,
-    audience: Array.isArray(payload.aud) ? payload.aud : payload.aud ? [payload.aud] : [],
-  };
+  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { iss?: string; sub?: string; aud?: string | string[] };
+  if (payload.iss !== TEST_OIDC_ISSUER || !payload.sub) throw new Error('OIDC token issuer or subject is invalid');
+  return { issuer: payload.iss, subject: payload.sub, audience: Array.isArray(payload.aud) ? payload.aud : payload.aud ? [payload.aud] : [] };
 }
