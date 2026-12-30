@@ -1,7 +1,6 @@
 'use client';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
-import { AdminRouteLink } from './shared/admin-route-link';
 import { KeyRound } from 'lucide-react';
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
@@ -18,6 +17,7 @@ import {
   type PlatformRole,
 } from '@/lib/platform-accounts-api';
 import { getErrorMessage, rememberStoredOperationId } from '@/lib/ui-utils';
+import { AccountPasswordDialog } from './account-password-dialog';
 import { AccountPasswordRecord } from './account-password-record';
 import { IdentityOperationPanel } from './identity-operation-panel';
 import { AccountActionDialog, type AccountAction } from './platform-account-action-dialog';
@@ -60,6 +60,7 @@ export function PlatformAccountDetailDialog({
   const { data, error, reload } = useAdminData(loader);
   const canWrite = writable && !error;
   const [tab, setTab] = useState('profile');
+  const [selfPasswordOpen, setSelfPasswordOpen] = useState(false);
   const [action, setAction] = useState<AccountAction | null>(initialAction ?? null);
   const [revoking, setRevoking] = useState<{ id: string; name: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -229,8 +230,16 @@ export function PlatformAccountDetailDialog({
                   ) : null}
                   {id === actorId ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                      <span>本人密码请前往个人账号修改。</span>
-                      <Button size="sm" variant="outline" asChild><AdminRouteLink href="/admin/account">前往个人账号</AdminRouteLink></Button>
+                      <span>本人密码可在此直接修改。</span>
+                      <Button
+                        id="account-self-password"
+                        size="sm"
+                        variant="outline"
+                        type="button"
+                        onClick={() => setSelfPasswordOpen(true)}
+                      >
+                        修改个人密码
+                      </Button>
                     </div>
                   ) : null}
                 </TabsContent>
@@ -373,9 +382,23 @@ export function PlatformAccountDetailDialog({
           {actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}
         </AdminDialog>
       ) : null}
+      {id === actorId ? (
+        <AccountPasswordDialog
+          key={actorId}
+          open={selfPasswordOpen}
+          onOpenChange={setSelfPasswordOpen}
+          returnFocusId="account-self-password"
+        />
+      ) : null}
     </>
   );
 }
+
+const ACCOUNT_DIALOG_CLASS = [
+  'h-[min(33rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
+  '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+].join(' ');
 
 function AccountDetailFrame({ presentation, title, titleBadge, footer, onClose, children, returnFocusId }: {
   presentation: 'dialog' | 'page'; title: string; titleBadge?: ReactNode; footer: ReactNode;
@@ -385,7 +408,7 @@ function AccountDetailFrame({ presentation, title, titleBadge, footer, onClose, 
     return (
       <AdminDialog
         open title={title} titleBadge={titleBadge} size="wide"
-        className="h-[min(33rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden"
+        className={ACCOUNT_DIALOG_CLASS}
         returnFocusId={returnFocusId} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}
       >
         {children}
