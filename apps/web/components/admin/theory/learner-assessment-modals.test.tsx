@@ -180,6 +180,9 @@ describe('learner assessment brief & score modals', () => {
     const titleBtn = await screen.findByRole('button', { name: '网络基础期中考核' });
     expect(titleBtn.tagName).toBe('BUTTON');
     expect(titleBtn.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(titleBtn.getAttribute('data-slot')).toBe('admin-data-table-text');
+    expect(titleBtn.className).toContain('truncate');
+    expect(titleBtn.className).not.toContain('taskTitle ');
     fireEvent.click(titleBtn);
 
     const dialog = await screen.findByRole('dialog');
@@ -340,7 +343,7 @@ describe('learner assessment brief & score modals', () => {
     const recordsDialog = await screen.findByRole('dialog');
     expect(mocks.push).not.toHaveBeenCalled();
     expect(recordsDialog.className).toContain('h-[min(44rem,calc(100dvh-4rem))]');
-    expect(recordsDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden');
+    expect(recordsDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
 
     expect(await within(recordsDialog).findByText('第 2 轮解析：HTTPS 默认使用 TCP 443 端口。')).toBeTruthy();
     expect(within(recordsDialog).getByText('90 / 100', { selector: 'strong' })).toBeTruthy();
@@ -454,5 +457,82 @@ describe('learner assessment brief & score modals', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('95 / 100', { selector: 'strong' })).toBeTruthy();
+  });
+
+  it('switches to the new attemptId when restarting practice after starting on direct TaskEntry', async () => {
+    const practiceTask = makeTask({
+      id: 'p-restart',
+      kind: 'practice',
+      title: '直接链接练习重开回归',
+      usedAttempts: 1,
+      maxAttempts: null,
+      durationMinutes: null,
+      activeAttemptId: null,
+      canStart: true,
+    });
+    const round1 = {
+      id: 'att-r1',
+      kind: 'practice',
+      taskId: 'p-restart',
+      taskTitle: practiceTask.title,
+      number: 2,
+      state: 'in_progress',
+      revision: 1,
+      deadline: closesAt,
+      serverNow: now,
+      scoreStatus: 'unpublished',
+      totalPoints: 10,
+      answers: [],
+      questions: [
+        {
+          id: 'q-r1',
+          type: 'single_choice',
+          title: '第一轮题目',
+          stem: '第 1 轮原始题干',
+          points: 10,
+          options: [{ id: 'a', text: '选项 A' }],
+        },
+      ],
+    };
+    const round2 = {
+      ...round1,
+      id: 'att-r2',
+      number: 3,
+      questions: [
+        {
+          id: 'q-r2',
+          type: 'single_choice',
+          title: '重新练习新题',
+          stem: '重新练习后的第 2 轮题干',
+          points: 10,
+          options: [{ id: 'b', text: '选项 B' }],
+        },
+      ],
+    };
+
+    respond((path, method) => {
+      if (method === 'GET' && path === '/admin/learning/theory/tasks/p-restart') return practiceTask;
+      if (method === 'POST' && path === '/admin/learning/theory/tasks/p-restart/attempts') return round1;
+      if (method === 'GET' && path === '/admin/learning/theory/attempts/att-r1') return round1;
+      if (method === 'POST' && path === '/admin/learning/theory/tasks/p-restart/attempts/restart') {
+        return round2;
+      }
+      if (method === 'GET' && path === '/admin/learning/theory/attempts/att-r2') return round2;
+    });
+
+    const view = render(<LearnerAssessment id="p-restart" />);
+    fireEvent.click(await screen.findByRole('button', { name: '再次练习' }));
+    expect(await screen.findByText('第 1 轮原始题干')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新练习' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认重开' }));
+
+    await waitFor(() => expect(window.location.search).toContain('attempt=att-r2'));
+    mocks.query = window.location.search.replace(/^\?/, '');
+    view.rerender(<LearnerAssessment id="p-restart" />);
+
+    expect(await screen.findByText('重新练习后的第 2 轮题干')).toBeTruthy();
+    expect(screen.queryByText('第 1 轮原始题干')).toBeNull();
   });
 });

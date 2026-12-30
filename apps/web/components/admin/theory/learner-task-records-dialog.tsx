@@ -19,9 +19,10 @@ import learnerStyles from './learner-assessment.module.css';
 const styles = { ...workspaceStyles, ...learnerStyles };
 
 const RECORDS_DIALOG_CLASS = [
+  styles.recordsDialog,
   'h-[min(44rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
   '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 type RecordsPage = PageData<PublishedRecord> & {

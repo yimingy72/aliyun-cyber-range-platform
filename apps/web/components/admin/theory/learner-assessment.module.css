@@ -36,13 +36,17 @@
   -webkit-line-clamp: 2;
 }
 .taskTitleButton {
+  display: block;
   max-width: 100%;
+  overflow: hidden;
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: transparent;
   text-align: start;
   text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 .taskTitleButton:hover {
@@ -78,6 +82,12 @@
   font-size: .875rem;
 }
 .briefRemaining strong { color: var(--foreground); }
+.recordsDialog > :global(.admin-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
 .recordsDialogPinned {
   display: flex;
   flex: none;

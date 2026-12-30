@@ -239,11 +239,13 @@ function MyTasks({ kind }: { kind: TaskKind }) {
           if (key === 'title') {
             const titleTriggerId = `learner-task-title-${row.id}`;
             return <>
-              <button id={titleTriggerId} type="button" aria-haspopup="dialog"
-                className={`${styles.rowTitle} ${styles.taskTitle} ${styles.taskTitleButton}`}
-                title={row.title} onClick={() => openBrief(row, titleTriggerId)}>
-                {row.title}
-              </button>
+              <AdminDataTableText asChild>
+                <button id={titleTriggerId} type="button" aria-haspopup="dialog"
+                  className={`${styles.rowTitle} ${styles.taskTitleButton}`}
+                  onClick={() => openBrief(row, titleTriggerId)}>
+                  {row.title}
+                </button>
+              </AdminDataTableText>
               <span className={styles.compactFacts}><TaskStatus state={state} />{assessmentCategory(row.category)}</span>
             </>;
           }
@@ -483,13 +485,16 @@ function TaskEntry({ id }: { id: string }) {
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [startedAttemptId, setStartedAttemptId] = useState<string | null>(null);
   const requestedAttemptId = params.get('attempt');
-  const attemptId = startedAttemptId || requestedAttemptId || task.data?.activeAttemptId;
+  useEffect(() => {
+    if (requestedAttemptId) setStartedAttemptId(null);
+  }, [requestedAttemptId]);
+  const attemptId = requestedAttemptId || startedAttemptId || task.data?.activeAttemptId;
 
   useEffect(() => {
     if (attemptId) void AnswerRoom.preload().catch(() => undefined);
   }, [attemptId]);
 
-  const attemptPath = (startedAttemptId || requestedAttemptId || task.data) && attemptId
+  const attemptPath = (requestedAttemptId || startedAttemptId || task.data) && attemptId
     ? `${learningApi}/attempts/${encodeURIComponent(attemptId)}` : null;
   const attempt = useLearnerTaskRead<Attempt>(api.request, attemptPath);
   const operation = useRef<string | null>(null);
