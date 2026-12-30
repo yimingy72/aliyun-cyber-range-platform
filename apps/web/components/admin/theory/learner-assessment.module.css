@@ -1,7 +1,10 @@
 @media (max-width: 640px) {
   :global(.admin-page-header-tools) > .taskSearch[role='search'] { flex: 1 0 8rem; }
 }
-:global(html[data-platform-theme]) .taskStatus :global(.admin-pill) { padding-inline: 4px; letter-spacing: normal; }
+:global(html[data-platform-theme]) .taskStatus :global(.admin-pill) {
+  padding-inline: 4px;
+  letter-spacing: normal;
+}
 .compactFacts { display: none; }
 :global([data-column-level='primary']) .compactFacts {
   display: flex;
@@ -32,15 +35,151 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+.taskTitleButton {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: start;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.taskTitleButton:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.taskTitleButton:focus-visible {
+  color: var(--primary);
+  text-decoration: underline;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.briefDialogNotes {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-size: .875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.briefRemaining {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 45%, var(--card));
+  font-size: .875rem;
+}
+.briefRemaining strong { color: var(--foreground); }
+.recordsDialog > :global(.admin-dialog-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.recordsDialogPinned {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+.recordsDialogScroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding-block-start: 4px;
+}
+.roundTabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding-block: 2px;
+}
+.roundTab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: .8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.roundTab:hover {
+  border-color: var(--primary);
+  color: var(--foreground);
+}
+.roundTab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.roundTab[data-active] {
+  border-color: var(--primary);
+  background: var(--accent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+:global(.admin-dialog-summary).recordSummaryGrid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+.recordSummaryItem {
+  display: grid;
+  grid-template-columns: 4.75rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
 .score { white-space: normal; overflow-wrap: anywhere; }
-.recordFacts { display: grid; gap: 8px; padding-block: 12px; border-block-end: 1px solid var(--border); font-size: .8125rem; }
-.recordFacts > div { display: grid; grid-template-columns: 5rem minmax(0,1fr); gap: 12px; }
+.recordFacts {
+  display: grid;
+  gap: 8px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--border);
+  font-size: .8125rem;
+}
+.recordFacts > div {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 12px;
+}
 .recordFacts dt { color: var(--muted-foreground); }
 .recordFacts dd { overflow-wrap: anywhere; }
 .learnerBrief { width: min(100%, 66rem); min-width: 0; }
-.recordScore { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; margin-block-end: 4px; overflow-wrap: anywhere; }
+.recordScore {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: baseline;
+  margin-block-end: 4px;
+  overflow-wrap: anywhere;
+}
 .recordScore strong { font-size: 1.25rem; }
 @media (max-width: 560px) {
-  :global(html[data-platform-theme]) .learnerBrief > dl { grid-template-columns: minmax(0,1fr); }
-  :global(html[data-platform-theme]) .learnerBrief > dl > div + div { border-inline-start: 0; border-block-start: 1px solid var(--border); }
+  :global(.admin-dialog-summary).recordSummaryGrid { grid-template-columns: minmax(0, 1fr); }
+  :global(html[data-platform-theme]) .learnerBrief > dl { grid-template-columns: minmax(0, 1fr); }
+  :global(html[data-platform-theme]) .learnerBrief > dl > div + div {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
 }
