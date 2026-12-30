@@ -397,7 +397,7 @@ export function PlatformAccountDetailDialog({
 const ACCOUNT_DIALOG_CLASS = [
   'h-[min(33rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
   '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 function AccountDetailFrame({ presentation, title, titleBadge, footer, onClose, children, returnFocusId }: {

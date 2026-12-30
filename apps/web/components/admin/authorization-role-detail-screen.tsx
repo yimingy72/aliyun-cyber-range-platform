@@ -37,7 +37,7 @@ import { useUnsavedChanges } from './use-unsaved-changes';
 const EDITOR_DIALOG_CLASS = [
   'h-[min(44rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
   '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 export function roleModules(role: PlatformRole) {
@@ -295,10 +295,11 @@ export function RoleEditor({
     if (!impact || !impactHeading.current) return;
     const heading = impactHeading.current;
     heading.focus({ preventScroll: true });
-    const body = heading.closest('.admin-dialog-body');
-    if (body) {
-      const inset = parseFloat(getComputedStyle(body).paddingTop) || 0;
-      body.scrollTop += heading.getBoundingClientRect().top - body.getBoundingClientRect().top - inset;
+    const scroller = heading.closest<HTMLElement>('#platform-role-form, .admin-dialog-body');
+    if (scroller) {
+      const inset = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+      scroller.scrollTop +=
+        heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top - inset;
     }
   }, [impact]);
 
@@ -452,6 +453,7 @@ export function RoleEditor({
       >
         {error ? (
           <AdminNotice
+            className="shrink-0"
             tone="error"
             actions={
               stale ? (
@@ -499,14 +501,15 @@ export function RoleEditor({
           </label>
         </div>
         {mode === 'copy' && role && role.permissions.some((key) => !allowed.has(key)) ? (
-          <AdminNotice tone="info">副本仅保留可自定义的功能。</AdminNotice>
+          <AdminNotice className="shrink-0" tone="info">副本仅保留可自定义的功能。</AdminNotice>
         ) : null}
         <PermissionCategoryTabs
           catalog={catalog}
           selected={permissions}
           disabled={busy}
+          className={inDialog && hasSupplemental ? 'flex-none!' : undefined}
           panelClassName={
-            inDialog ? (hasSupplemental ? 'h-[15rem] flex-none' : '') : 'h-[22rem] flex-none'
+            inDialog ? (hasSupplemental ? 'h-[15rem] flex-none!' : '') : 'h-[22rem] flex-none!'
           }
           onChange={(key, checked) => {
             setPermissions((current) =>
@@ -531,7 +534,10 @@ export function RoleEditor({
           }}
         />
         {rechecked && baseline ? (
-          <section className="grid gap-2 border-t border-border pt-4 text-sm" aria-label="当前角色核对">
+          <section
+            className="grid shrink-0 gap-2 border-t border-border pt-4 text-sm"
+            aria-label="当前角色核对"
+          >
             <h2 className="font-semibold">当前服务器角色</h2>
             <p>
               {baseline.name} · 关联用户{' '}
@@ -548,7 +554,7 @@ export function RoleEditor({
         ) : null}
         {impact ? (
           <section
-            className="grid gap-3 border-t border-border pt-4 [overflow-wrap:anywhere]"
+            className="grid shrink-0 gap-3 border-t border-border pt-4 [overflow-wrap:anywhere]"
             aria-label="角色变更影响"
           >
             <h2 ref={impactHeading} tabIndex={-1} className="text-base font-semibold">

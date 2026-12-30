@@ -21,7 +21,7 @@ import { useAbortController, useLatestRef } from './shared/use-async-helpers';
 const DIALOG_FRAME_CLASS = [
   'h-[min(44rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
   '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 export type RoleDetailFocusSection = 'overview' | 'permissions';
@@ -236,7 +236,7 @@ export function AuthorizationRoleDetailDialog({
               {error}
             </AdminNotice>
           ) : null}
-          <dl className="admin-dialog-summary shrink-0 sm:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <dl className="admin-dialog-summary shrink-0 sm:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]!">
             <dt>权限总数</dt>
             <dd className="font-mono tabular-nums">{displayRole.permissions.length} 项</dd>
             <dt>关联用户</dt>

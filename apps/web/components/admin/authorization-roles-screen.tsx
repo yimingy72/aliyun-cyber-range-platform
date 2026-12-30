@@ -62,7 +62,7 @@ const triggerFocusClass = [
   'cursor-pointer rounded-sm text-left underline-offset-4',
   'hover:text-primary hover:underline',
   'focus-visible:text-primary focus-visible:underline',
-  'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+  'focus-visible:outline-2 focus-visible:-outline-offset-2! focus-visible:outline-ring',
 ].join(' ');
 
 type RoleListProps = {
@@ -429,16 +429,18 @@ function AuthorizationRolesContent({
                           {column.id === 'type' ? (role.preset ? '预置' : '自定义') : null}
                           {column.id === 'description' ? <AdminDataTableText>{roleDescription(role) || '—'}</AdminDataTableText> : null}
                           {column.id === 'permissions' ? (
-                            <button
-                              id={permsId}
-                              type="button"
-                              className={`block max-w-full truncate ${triggerFocusClass}`}
-                              aria-label={`${role.name}，查看 ${role.permissions.length} 项权限明细`}
-                              onClick={() => openRoleDetail(role, 'permissions', permsId)}
-                            >
-                              <span className="font-medium">{role.permissions.length} 项</span>
-                              {previewPerms}
-                            </button>
+                            <AdminDataTableText asChild>
+                              <button
+                                id={permsId}
+                                type="button"
+                                className={`max-w-full ${triggerFocusClass}`}
+                                aria-label={`${role.name}，查看 ${role.permissions.length} 项权限明细`}
+                                onClick={() => openRoleDetail(role, 'permissions', permsId)}
+                              >
+                                <span className="font-medium">{role.permissions.length} 项</span>
+                                {previewPerms}
+                              </button>
+                            </AdminDataTableText>
                           ) : null}
                           {column.id === 'members' ? <span className="font-mono tabular-nums">{role.memberCount ?? '未取得'}</span> : null}
                           {column.id === 'actions' ? (

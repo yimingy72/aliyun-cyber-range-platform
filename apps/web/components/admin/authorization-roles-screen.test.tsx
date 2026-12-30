@@ -457,6 +457,7 @@ describe('AuthorizationRolesScreen modal interactions', () => {
     );
 
     const detailDialog = await screen.findByRole('dialog', { name: 'superadmin' });
+    expect(detailDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
     expect(within(detailDialog).queryByRole('link', { name: '前往个人账号' })).toBeNull();
 
     const changePwdBtn = within(detailDialog).getByRole('button', { name: '修改个人密码' });
@@ -472,5 +473,71 @@ describe('AuthorizationRolesScreen modal interactions', () => {
     fireEvent.click(within(passwordDialog).getByRole('button', { name: '取消' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改密码' })).toBeNull());
     expect(screen.getByRole('dialog', { name: 'superadmin' })).toBeTruthy();
+  });
+
+  it('prevents flex overlap on multi-row RoleEditor impact, scrolls form, and enforces Tailwind v4 overrides', async () => {
+    mocks.fetchRoleImpact.mockResolvedValue({
+      items: Array.from({ length: 12 }, (_, idx) => ({
+        id: `impact-${idx + 1}`,
+        scopeType: 'workspace' as const,
+        scopeId: 'ws-1',
+        user: {
+          id: `u-${idx + 1}`,
+          loginUsername: `ops${idx + 1}`,
+          displayName: `运维成员 ${idx + 1}`,
+          status: 'active',
+        },
+      })),
+      total: 12,
+      page: 1,
+      pageSize: 20,
+      revision: customRole.revision,
+    });
+
+    render(<AuthorizationRolesScreen />);
+
+    const nameTrigger = await screen.findByRole('button', { name: '靶场运维专员' });
+    const permsTrigger = screen.getByRole('button', {
+      name: `${customRole.name}，查看 ${customRole.permissions.length} 项权限明细`,
+    });
+    expect(nameTrigger.className).toContain('focus-visible:-outline-offset-2!');
+    expect(permsTrigger.className).toContain('focus-visible:-outline-offset-2!');
+    expect(permsTrigger.getAttribute('data-slot')).toBe('admin-data-table-text');
+
+    fireEvent.click(nameTrigger);
+    const detailDialog = await screen.findByRole('dialog', { name: '靶场运维专员' });
+    expect(detailDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
+    const summaryDl = detailDialog.querySelector('dl.admin-dialog-summary');
+    expect(summaryDl?.className).toContain('sm:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]!');
+
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '编辑角色' }));
+    const editDialog = await screen.findByRole('dialog', { name: '编辑角色' });
+    expect(editDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
+
+    const form = editDialog.querySelector<HTMLFormElement>('#platform-role-form')!;
+    const dialogBody = editDialog.querySelector<HTMLElement>('.admin-dialog-body')!;
+    form.scrollTop = 0;
+    dialogBody.scrollTop = 0;
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.id === 'platform-role-form') {
+        return { top: 100, bottom: 660, left: 0, right: 700, width: 700, height: 560, x: 0, y: 100, toJSON: () => ({}) };
+      }
+      if (this.tagName === 'H2' && this.textContent?.includes('本次变更影响')) {
+        return { top: 420, bottom: 444, left: 0, right: 700, width: 700, height: 24, x: 0, y: 420, toJSON: () => ({}) };
+      }
+      return origRect.call(this);
+    });
+
+    fireEvent.click(within(editDialog).getByRole('button', { name: '查看影响并继续' }));
+
+    const impactSection = await within(editDialog).findByLabelText('角色变更影响');
+    const tabsWrap = within(editDialog).getByLabelText('角色功能');
+    const fieldset = tabsWrap.querySelector('fieldset');
+    expect(tabsWrap.className).toContain('flex-none!');
+    expect(fieldset?.className).toContain('flex-none!');
+    expect(impactSection.className).toContain('shrink-0');
+    expect(form.scrollTop).toBe(320);
+    expect(dialogBody.scrollTop).toBe(0);
   });
 });
