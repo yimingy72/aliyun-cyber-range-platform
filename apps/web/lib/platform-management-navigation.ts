@@ -38,15 +38,27 @@ export function teachingReturnPath(value: string | null | undefined, section: 'c
     const parsed = new URL(value, 'https://platform.invalid');
     const classDetail = section === 'learners' && /^\/admin\/teaching\/classes\/[a-zA-Z0-9_-]+$/.test(parsed.pathname);
     const teacherList = section === 'classes' && parsed.pathname === '/admin/teaching/teachers';
-    if (parsed.origin !== 'https://platform.invalid' || parsed.hash || (parsed.pathname !== fallback && !classDetail && !teacherList)) return fallback;
+    const learnerList = section === 'classes' && parsed.pathname === '/admin/teaching/learners';
+    if (
+      parsed.origin !== 'https://platform.invalid' ||
+      parsed.hash ||
+      (parsed.pathname !== fallback && !classDetail && !teacherList && !learnerList)
+    ) {
+      return fallback;
+    }
     const params = new URLSearchParams();
-    const keys = teacherList ? ['search', 'status', 'page', 'pageSize']
-      : ['search', 'status', 'classId', 'teacherId', 'page', 'pageSize', 'scope', 'tab', 'learnerSearch', 'learnerStatus', 'learnerPage'];
+    const keys = teacherList
+      ? ['search', 'status', 'page', 'pageSize']
+      : learnerList
+        ? ['search', 'status', 'classId', 'page', 'pageSize']
+        : ['search', 'status', 'classId', 'teacherId', 'page', 'pageSize', 'scope', 'tab', 'learnerSearch', 'learnerStatus', 'learnerPage'];
     for (const key of keys) {
       const item = parsed.searchParams.get(key);
       if (item && item.length <= 200) params.set(key, item);
     }
-    if (classDetail && parsed.searchParams.has('returnTo')) params.set('returnTo', teachingReturnPath(parsed.searchParams.get('returnTo'), 'classes'));
+    if (classDetail && parsed.searchParams.has('returnTo')) {
+      params.set('returnTo', teachingReturnPath(parsed.searchParams.get('returnTo'), 'classes'));
+    }
     return `${parsed.pathname}${params.size ? `?${params}` : ''}`;
   } catch { return fallback; }
 }

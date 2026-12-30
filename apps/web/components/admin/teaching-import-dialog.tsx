@@ -25,9 +25,9 @@ export interface TeachingImportDialogProps {
 
 const DIALOG_CLASS_NAME = [
   'w-[min(70rem,calc(100vw-3rem))]! max-w-[calc(100vw-3rem)]!',
-  'h-[min(46rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
-  '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  'h-[min(46rem,calc(100dvh-4rem))]! max-h-[calc(100dvh-2rem)]!',
+  '[&>.admin-dialog-body]:flex! [&>.admin-dialog-body]:min-h-0!',
+  '[&>.admin-dialog-body]:flex-col! [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 export function TeachingImportDialog({

@@ -57,9 +57,9 @@ const teacherColumns: readonly AdminDataColumn[] = [
 ];
 
 const QUICK_MODAL_CLASS = [
-  'h-[min(32rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
-  '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  'h-[min(32rem,calc(100dvh-4rem))]! max-h-[calc(100dvh-2rem)]!',
+  '[&>.admin-dialog-body]:flex! [&>.admin-dialog-body]:min-h-0!',
+  '[&>.admin-dialog-body]:flex-col! [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 export function TeachingClassDetailDialog({

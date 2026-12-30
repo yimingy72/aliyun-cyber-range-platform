@@ -57,9 +57,9 @@ const stateLabels: Record<string, string> = {
 };
 
 const BATCH_DIALOG_CLASS = [
-  'h-[min(42rem,calc(100dvh-5rem))]',
-  '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
-  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden',
+  'h-[min(42rem,calc(100dvh-5rem))]! max-h-[calc(100dvh-2rem)]!',
+  '[&>.admin-dialog-body]:flex! [&>.admin-dialog-body]:min-h-0!',
+  '[&>.admin-dialog-body]:flex-col! [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
 
 export function TeachingPasswordResetDialog({
@@ -409,7 +409,7 @@ export function TeachingPasswordResetDialog({
         {batchId ? (
           <>
             {!revoked ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => setRefresh((v) => v + 1)}>
                   {batch && !unconfirmed ? '刷新结果' : '查询原批次'}
                 </Button>
@@ -491,8 +491,8 @@ export function TeachingPasswordResetDialog({
                                 <span className="block text-xs text-muted-foreground">{item.className || '待分班'}</span>
                               ) : null}
                               {column.id === 'result' ? (
-                                <div className="grid gap-1">
-                                  <span className={`admin-pill admin-pill-${tone}`}>
+                                <div className="grid justify-items-start gap-1">
+                                  <span className={`admin-pill w-fit admin-pill-${tone}`}>
                                     {stateLabels[item.state] || '待核验'}
                                   </span>
                                   {item.state !== 'completed' ? (
@@ -589,7 +589,7 @@ export function TeachingPasswordResetDialog({
                     setPage(next);
                   }}
                 />
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <span className="text-sm">已选 {selected.length} 人密码</span>
                   <Button
                     variant="outline"
@@ -614,7 +614,7 @@ export function TeachingPasswordResetDialog({
               </>
             ) : null}
             {passwordsOpen && selected.length ? (
-              <div ref={passwordSection} tabIndex={-1}>
+              <div ref={passwordSection} tabIndex={-1} className="shrink-0 max-h-48 overflow-y-auto">
                 <AccountPasswordRecord
                   kind="password-reset-batch"
                   id={batchId}

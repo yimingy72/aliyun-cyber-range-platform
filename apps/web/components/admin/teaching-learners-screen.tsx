@@ -185,17 +185,18 @@ function TeachingLearnersContent({
   const [passwordTarget, setPasswordTarget] = useState<LearnerTarget | null>(null);
   const [renameTarget, setRenameTarget] = useState<LearnerTarget | null>(null);
   const [classTarget, setClassTarget] = useState<LearnerTarget | null>(null);
-  const transferClassCatalog = useTeachingClassCatalog(workspaceId, scope, canLoad && embeddedClass !== undefined && Boolean(classTarget));
-  const transferClasses = useMemo(
-    () => (embeddedClass === undefined ? classes : transferClassCatalog.data ?? (embeddedClass ? [embeddedClass] : [])),
-    [embeddedClass, classes, transferClassCatalog.data],
-  );
-  const transferClassesLoading = Boolean(embeddedClass !== undefined && classTarget && !transferClassCatalog.data && !transferClassCatalog.error);
   const [removeTarget, setRemoveTarget] = useState<LearnerRemoveTarget | null>(null);
   const [removing, setRemoving] = useState(false);
   const [operationsTarget, setOperationsTarget] = useState<ManagedLearner | null>(null);
   const [historyBatchId, setHistoryBatchId] = useState<string | null>(null);
   const [historyOperation, setHistoryOperation] = useState<TeachingLearnerOperation | null>(null);
+  const needsFullClassCatalog = Boolean(classTarget || resetOpen || historyBatchId || fullDetailTarget);
+  const transferClassCatalog = useTeachingClassCatalog(workspaceId, scope, canLoad && embeddedClass !== undefined && needsFullClassCatalog);
+  const transferClasses = useMemo(
+    () => (embeddedClass === undefined ? classes : transferClassCatalog.data ?? (embeddedClass ? [embeddedClass] : [])),
+    [embeddedClass, classes, transferClassCatalog.data],
+  );
+  const transferClassesLoading = Boolean(embeddedClass !== undefined && classTarget && !transferClassCatalog.data && !transferClassCatalog.error);
   const [accountTarget, setAccountTarget] = useState<LearnerAccountTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeTone, setNoticeTone] = useState<AdminNoticeTone>('success');
@@ -606,7 +607,7 @@ function TeachingLearnersContent({
 
         {fullDetailTarget && session.token && workspaceId ? (
           <TeachingLearnerDetailDialog
-            key={fullDetailTarget.learner.id} presentation="dialog" learner={fullDetailTarget.learner} classes={classes}
+            key={fullDetailTarget.learner.id} presentation="dialog" learner={fullDetailTarget.learner} classes={transferClasses}
             token={session.token} profile={profile} workspaceId={workspaceId} writable={writableWorkspace}
             isPlatformAdmin={isPlatformAdmin} returnFocusId={fullDetailTarget.returnFocusId}
             onOpenOperations={() => { const t = fullDetailTarget.learner; setFullDetailTarget(null); setOperationsTarget(t); }}
@@ -637,7 +638,7 @@ function TeachingLearnersContent({
           <TeachingLearnerHistoryModals
             operationsUserId={operationsTarget?.id ?? null} historyBatchId={historyBatchId} historyOperation={historyOperation}
             returnTo={returnTo} actorId={profile?.id} token={session.token} workspaceId={workspaceId} profile={profile}
-            classes={classes} writable={writableWorkspace} isPlatformAdmin={isPlatformAdmin}
+            classes={transferClasses} writable={writableWorkspace} isPlatformAdmin={isPlatformAdmin}
             onCloseOperations={() => setOperationsTarget(null)}
             onSelectOperation={(item) => {
               setOperationsTarget(null);
@@ -656,7 +657,7 @@ function TeachingLearnersContent({
         {canReset && resetOpen && session.token && workspaceId ? (
           <TeachingPasswordResetDialog
             learners={resetTargets} returnTo={returnTo} actorId={profile?.id} token={session.token}
-            workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} profile={profile} classes={classes}
+            workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} profile={profile} classes={transferClasses}
             writable={writableWorkspace} onClose={() => { setResetOpen(false); void refreshMembership(); }}
             onAccepted={() => {
               setSelected((values) => values.filter((l) => !resetTargets.some((t) => t.id === l.id)));

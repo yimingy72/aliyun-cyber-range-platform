@@ -82,7 +82,7 @@ export function TeachingLearnerDetailDialog({
   const [accountAction, setAccountAction] = useState<TeachingLearnerAccountAction | null>(null);
   const [deleteReceipt, setDeleteReceipt] = useState<TeachingLearnerOperation | null>(null);
   const [pending, setPending] = useState<'transfer' | 'remove' | 'restore' | null>(null);
-  const { base, detail, setDetail, loading, error, setError, nextSignal, load } = useTeachingLearnerLoader(
+  const { base, detail, setDetail, error, setError, nextSignal, load } = useTeachingLearnerLoader(
     learner.id,
     token,
     workspaceId,
@@ -408,10 +408,14 @@ export function TeachingLearnerDetailDialog({
       >
         {deleteReceipt ? (
           <AdminNotice tone="warning">{deleteReceipt.message}</AdminNotice>
-        ) : !detail && loading && !error && !row.username ? (
-          <ContentActivity label="正在加载学员详情" />
-        ) : (
+        ) : detail ? (
           content
+        ) : error ? (
+          <AdminNotice tone="error" actions={<Button variant="outline" onClick={() => void load()}>重新加载</Button>}>
+            {error}
+          </AdminNotice>
+        ) : (
+          <ContentActivity label="正在加载学员详情" />
         )}
       </AdminDialog>
       {accountDialog}

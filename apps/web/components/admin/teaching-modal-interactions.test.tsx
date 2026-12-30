@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   fetchTeachingLearner: vi.fn(),
   fetchTeachingTeacherAccounts: vi.fn(),
   fetchTeachingTeacherCandidates: vi.fn(),
+  createTeachingPasswordReset: vi.fn(),
   fetchTeachingPasswordReset: vi.fn(),
   previewSingleClassImport: vi.fn(),
   confirmTeachingImport: vi.fn(),
@@ -130,6 +131,7 @@ vi.mock('@/lib/teaching-api', async (importOriginal) => {
     fetchTeachingLearner: mocks.fetchTeachingLearner,
     fetchTeachingTeacherAccounts: mocks.fetchTeachingTeacherAccounts,
     fetchTeachingTeacherCandidates: mocks.fetchTeachingTeacherCandidates,
+    createTeachingPasswordReset: mocks.createTeachingPasswordReset,
     fetchTeachingPasswordReset: mocks.fetchTeachingPasswordReset,
     previewSingleClassImport: mocks.previewSingleClassImport,
     confirmTeachingImport: mocks.confirmTeachingImport,
@@ -144,10 +146,27 @@ import TeachingImportDetailPage from '@/app/admin/teaching/imports/[batchId]/pag
 import TeachingImportNewPage from '@/app/admin/teaching/imports/new/page';
 import TeachingImportsPage from '@/app/admin/teaching/imports/page';
 import TeachingLearnerDetailPage from '@/app/admin/teaching/learners/[learnerId]/page';
+import { teachingReturnPath } from '@/lib/platform-management-navigation';
+import { TeachingClassDetailScreen } from './teaching-class-detail-screen';
 import { TeachingImportDialog } from './teaching-import-dialog';
 import { TeachingLearnersScreen } from './teaching-learners-screen';
 import { TeachingPasswordResetDialog } from './teaching-password-reset-dialog';
 import { TeachingTeachersScreen } from './teaching-teachers-screen';
+
+const secondClass: TeachingClass = {
+  id: 'cls-2',
+  code: 'SEC-2026B',
+  name: '渗透测试实战二班',
+  expiresAt: '2030-07-01T12:00:00.000Z',
+  createdByUserId: 'admin-1',
+  teacherIds: ['teacher-1'],
+  teachers: [{ id: 'teacher-1', loginUsername: 'teacher1', displayName: '王老师', effective: true }],
+  learnerCount: 15,
+  cloudWorkspaceId: 'ws-1',
+  cloudWorkspace: { id: 'ws-1', displayName: '默认教学空间', provider: 'openstack' },
+  workspaceBindingStatus: 'bound',
+  lifecycleVersion: 2,
+};
 
 const sampleClass: TeachingClass = {
   id: 'cls-1',
@@ -299,7 +318,7 @@ describe('Track 2 teaching modal interactions', () => {
     fireEvent.click(importBtn);
 
     const dialog = await screen.findByRole('dialog', { name: '导入学员' }, { timeout: 5000 });
-    expect(dialog).toBeTruthy();
+    expect(dialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
     expect(mocks.routerPush).not.toHaveBeenCalled();
 
     // Closing unmodified import dialog never prompts unsaved changes confirmation.
@@ -438,6 +457,10 @@ describe('Track 2 teaching modal interactions', () => {
       ],
     };
     mocks.fetchTeachingPasswordReset.mockResolvedValue(resetBatch);
+    let resolveLearner!: (value: TeachingLearnerDetail) => void;
+    mocks.fetchTeachingLearner.mockImplementationOnce(
+      () => new Promise<TeachingLearnerDetail>((resolve) => { resolveLearner = resolve; }),
+    );
 
     render(
       <TeachingPasswordResetDialog
@@ -445,17 +468,30 @@ describe('Track 2 teaching modal interactions', () => {
         token="token-initial"
         workspaceId="ws-1"
         isPlatformAdmin
-        classes={[sampleClass]}
+        classes={[sampleClass, secondClass]}
         writable
         onClose={vi.fn()}
       />,
     );
 
-    const detailBtn = await screen.findByRole('button', { name: '学员详情' });
-    fireEvent.click(detailBtn);
+    const resetDialog = await screen.findByRole('dialog', { name: '批量重置密码结果' });
+    expect(resetDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
+    const statusPill = await within(resetDialog).findByText('成功');
+    expect(statusPill.className).toContain('w-fit');
+    expect(statusPill.parentElement?.className).toContain('justify-items-start');
 
+    fireEvent.click(within(resetDialog).getByRole('button', { name: '学员详情' }));
+
+    // P2-1: shows loading indicator instead of flashing stale 待分班 / 恢复班级关系 before detail resolves.
     const detailDialog = await screen.findByRole('dialog', { name: '学员详情 · alice' });
-    expect(detailDialog).toBeTruthy();
+    expect(within(detailDialog).getByRole('status', { name: '正在加载学员详情' })).toBeTruthy();
+    expect(within(detailDialog).queryByText('待分班')).toBeNull();
+    expect(within(detailDialog).queryByText('恢复班级关系')).toBeNull();
+
+    await act(async () => {
+      resolveLearner(sampleLearnerDetail);
+    });
+    expect(await within(detailDialog).findByText('调班')).toBeTruthy();
     expect(mocks.fetchTeachingLearner).toHaveBeenCalledWith(
       expect.any(String),
       'token-initial',
@@ -469,7 +505,60 @@ describe('Track 2 teaching modal interactions', () => {
     expect(await screen.findByRole('dialog', { name: '批量重置密码结果' })).toBeTruthy();
   });
 
-  it('opens TeachingClassDetailDialog in-page from 所属班级 popover on learners screen with 前往班级学员 link', async () => {
+  it('loads full workspace classes for 调班 when opening 学员详情 from embedded class bulk password reset (P1-2)', async () => {
+    const resetBatch: TeachingPasswordResetBatch = {
+      id: 'reset-batch-embed',
+      operationId: 'reset-batch-embed',
+      createdAt: '2026-05-01T08:00:00.000Z',
+      status: 'completed',
+      hasUnavailableItems: false,
+      page: 1,
+      pageSize: 25,
+      total: 1,
+      summary: { queued: 0, running: 0, completed: 1, failed: 0, pending: 0, identityUnconfirmed: 0 },
+      items: [
+        {
+          id: 'op-reset-embed',
+          operationId: 'op-reset-embed',
+          userId: 'learner-1',
+          username: 'alice',
+          className: '渗透测试实战一班',
+          state: 'completed',
+          status: 'completed',
+          stage: 'completed',
+          errorCode: null,
+          message: '密码已重置',
+          credentialAvailable: false,
+          credentialState: 'unavailable',
+          allowedActions: { retry: false, reconcile: false, claimCredential: false, viewPassword: false },
+        },
+      ],
+    };
+    mocks.fetchTeachingClasses.mockResolvedValue([sampleClass, secondClass]);
+    mocks.createTeachingPasswordReset.mockResolvedValue(resetBatch);
+    mocks.fetchTeachingPasswordReset.mockResolvedValue(resetBatch);
+
+    render(<TeachingLearnersScreen embedded routeClassId="cls-1" embeddedClass={sampleClass} />);
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择alice' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量重置密码' }));
+
+    const confirmDialog = await screen.findByRole('dialog', { name: '批量重置密码' }, { timeout: 5000 });
+    fireEvent.click(within(confirmDialog).getByRole('checkbox', { name: '确认替换所选学员密码并退出登录会话' }));
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认重置 1 人密码' }));
+
+    const detailBtn = await screen.findByRole('button', { name: '学员详情' });
+    fireEvent.click(detailBtn);
+
+    const detailDialog = await screen.findByRole('dialog', { name: '学员详情 · alice' });
+    await within(detailDialog).findByText('调班');
+    const transferSelect = within(detailDialog).getByLabelText('调班目标班级') as HTMLButtonElement;
+    await waitFor(() => expect(transferSelect.disabled).toBe(false));
+    expect(mocks.fetchTeachingClasses).toHaveBeenCalled();
+  });
+
+  it('opens TeachingClassDetailDialog in-page from 所属班级 popover on learners screen with preserved returnTo (P1-1, P2-2)', async () => {
+    mocks.searchParams = 'search=alice';
     render(<TeachingLearnersScreen />);
 
     const classTrigger = await screen.findByRole('button', { name: '管理学员“alice”的班级' });
@@ -479,7 +568,7 @@ describe('Track 2 teaching modal interactions', () => {
     fireEvent.click(classBtn);
 
     const classDialog = await screen.findByRole('dialog', { name: '渗透测试实战一班' }, { timeout: 5000 });
-    expect(classDialog).toBeTruthy();
+    expect(classDialog.className).toContain('[&>.admin-dialog-body]:overflow-hidden!');
     expect(mocks.fetchTeachingClass).toHaveBeenCalledWith(
       expect.any(String),
       'token-initial',
@@ -488,12 +577,20 @@ describe('Track 2 teaching modal interactions', () => {
     );
     expect(await within(classDialog).findByText('SEC-2026A')).toBeTruthy();
     const goLearnersLink = within(classDialog).getByRole('link', { name: '前往班级学员' });
-    expect(goLearnersLink.getAttribute('href')).toContain('/admin/teaching/classes/cls-1');
+    expect(goLearnersLink.getAttribute('href')).toBe(
+      '/admin/teaching/classes/cls-1?returnTo=%2Fadmin%2Fteaching%2Flearners%3Fsearch%3Dalice&tab=learners',
+    );
+    expect(teachingReturnPath('/admin/teaching/learners?search=alice', 'classes')).toBe('/admin/teaching/learners?search=alice');
+    expect(teachingReturnPath('/admin/teaching/teachers?search=wang', 'classes')).toBe('/admin/teaching/teachers?search=wang');
 
     // Switch to 任课老师 tab in-page without leaving the screen.
     activateTab(within(classDialog).getByRole('tab', { name: '任课老师' }));
     expect(await within(classDialog).findByText('王老师')).toBeTruthy();
     expect(mocks.routerPush).not.toHaveBeenCalled();
+
+    cleanup();
+    render(<TeachingClassDetailScreen classId="cls-1" returnTo="/admin/teaching/learners?search=alice" />);
+    expect(await screen.findByRole('button', { name: '返回学员列表' })).toBeTruthy();
   });
 
   it('opens TeachingClassDetailDialog in-page from 负责班级 popover on teachers screen', async () => {
