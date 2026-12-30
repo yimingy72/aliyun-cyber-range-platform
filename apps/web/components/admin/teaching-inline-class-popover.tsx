@@ -1,7 +1,7 @@
 'use client';
 
 import { ChevronDown, Plus, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -19,6 +19,9 @@ interface TeachingInlineClassPopoverProps {
   canManage: boolean;
   canRemoveClass?: (classId: string) => boolean;
   canAddClass?: (classId: string) => boolean;
+  canOpenClass?: (classId: string) => boolean;
+  onOpenClass?: (item: { id: string; name: string }, triggerId?: string) => void;
+  triggerId?: string;
   classHref?: (classId: string) => string | undefined;
   emptyLabel?: string;
   onAdd: (classId: string) => Promise<void>;
@@ -34,12 +37,17 @@ export function TeachingInlineClassPopover({
   canManage,
   canRemoveClass,
   canAddClass,
+  canOpenClass,
+  onOpenClass,
+  triggerId,
   classHref,
   emptyLabel = '—',
   onAdd,
   onRemove,
   onOpen,
 }: TeachingInlineClassPopoverProps) {
+  const autoTriggerId = useId();
+  const resolvedTriggerId = triggerId ?? autoTriggerId;
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -83,6 +91,19 @@ export function TeachingInlineClassPopover({
 
   if (!canManage && classes.length <= 1) {
     if (!first) return <span className="text-muted-foreground">{emptyLabel}</span>;
+    if (onOpenClass && (!canOpenClass || canOpenClass(first.id))) {
+      return (
+        <button
+          id={resolvedTriggerId}
+          type="button"
+          className="block max-w-full cursor-pointer truncate text-left admin-list-link"
+          title={first.name}
+          onClick={() => onOpenClass(first, resolvedTriggerId)}
+        >
+          {first.name}
+        </button>
+      );
+    }
     return firstHref ? (
       <AdminRouteLink className="block truncate admin-list-link" href={firstHref} title={first.name}>
         {first.name}
@@ -102,6 +123,7 @@ export function TeachingInlineClassPopover({
 
   const trigger = (
     <button
+      id={resolvedTriggerId}
       type="button"
       aria-label={triggerAriaLabel}
       title={classes.length === 1 ? first?.name : undefined}
@@ -170,6 +192,7 @@ export function TeachingInlineClassPopover({
           {classes.length ? (
             <ul>
               {classes.map((item) => {
+                const canOpen = Boolean(onOpenClass && (!canOpenClass || canOpenClass(item.id)));
                 const href = classHref?.(item.id);
                 const removable = canManage && (!canRemoveClass || canRemoveClass(item.id));
                 return (
@@ -177,7 +200,19 @@ export function TeachingInlineClassPopover({
                     key={item.id}
                     className="box-border flex h-9 items-center justify-between gap-2 border-b border-border/60 px-3 text-sm last:border-b-0"
                   >
-                    {href ? (
+                    {canOpen ? (
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 cursor-pointer truncate text-left admin-list-link text-foreground hover:text-primary focus-visible:underline"
+                        title={item.name}
+                        onClick={() => {
+                          setOpen(false);
+                          onOpenClass?.(item, resolvedTriggerId);
+                        }}
+                      >
+                        {item.name}
+                      </button>
+                    ) : href ? (
                       <AdminRouteLink
                         className="min-w-0 flex-1 truncate admin-list-link text-foreground hover:text-primary focus-visible:underline"
                         href={href}

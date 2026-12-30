@@ -22,6 +22,7 @@ import { AdminFormField } from './shared/admin-form-field';
 import { AdminNotice, type AdminNoticeTone } from './shared/admin-notice';
 import { AdminPageHeader } from './shared/admin-page-header';
 import { ConfirmActionDialog } from './shared/confirm-action-dialog';
+import { PasswordViewDialog } from './shared/password-view-dialog';
 import { TeachingClassSelect } from './teaching-class-select';
 import { learnerAccountState, learnerStateLabel, localDateTime } from './teaching-display';
 import { TeachingLearnerAccountButtons, TeachingLearnerAccountDialog } from './teaching-learner-account-dialog';
@@ -31,6 +32,9 @@ import {
   resolveLearnerClassState,
   syncAnomalyMessage,
   syncLabel,
+  TeachingLearnerClassDialog,
+  TeachingLearnerRenameDialog,
+  TeachingLearnerSummaryDialog,
   useTeachingLearnerLoader,
 } from './teaching-learner-action-dialogs';
 import { teachingErrorMessage } from './teaching-workspace-scope';
@@ -52,6 +56,7 @@ export function TeachingLearnerDetailDialog({
   writable,
   isPlatformAdmin,
   presentation = 'dialog',
+  returnFocusId,
   onOpenOperations,
   onClose,
   onChanged,
@@ -65,6 +70,7 @@ export function TeachingLearnerDetailDialog({
   writable: boolean;
   isPlatformAdmin: boolean;
   presentation?: 'dialog' | 'page';
+  returnFocusId?: string;
   onOpenOperations?: () => void;
   onClose: () => void;
   onChanged: () => void;
@@ -76,7 +82,7 @@ export function TeachingLearnerDetailDialog({
   const [accountAction, setAccountAction] = useState<TeachingLearnerAccountAction | null>(null);
   const [deleteReceipt, setDeleteReceipt] = useState<TeachingLearnerOperation | null>(null);
   const [pending, setPending] = useState<'transfer' | 'remove' | 'restore' | null>(null);
-  const { base, detail, setDetail, error, setError, nextSignal, load } = useTeachingLearnerLoader(
+  const { base, detail, setDetail, loading, error, setError, nextSignal, load } = useTeachingLearnerLoader(
     learner.id,
     token,
     workspaceId,
@@ -377,15 +383,231 @@ export function TeachingLearnerDetailDialog({
     <>
       <AdminDialog
         open
-        title={`学员详情 · ${row.username}`}
+        title={row.username ? `学员详情 · ${row.username}` : '学员详情'}
         size="wide"
         pending={busy}
+        returnFocusId={returnFocusId}
         onOpenChange={(open) => { if (!open) onClose(); }}
-        footer={<Button variant="outline" disabled={busy} onClick={onClose}>关闭</Button>}
+        footer={
+          <>
+            {onOpenOperations ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || (!detail && !deleteReceipt)}
+                onClick={onOpenOperations}
+              >
+                账号操作记录
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+              关闭
+            </Button>
+          </>
+        }
       >
-        {deleteReceipt ? <AdminNotice tone="warning">{deleteReceipt.message}</AdminNotice> : content}
+        {deleteReceipt ? (
+          <AdminNotice tone="warning">{deleteReceipt.message}</AdminNotice>
+        ) : !detail && loading && !error && !row.username ? (
+          <ContentActivity label="正在加载学员详情" />
+        ) : (
+          content
+        )}
       </AdminDialog>
       {accountDialog}
+    </>
+  );
+}
+
+export type LearnerTarget = { learner: ManagedLearner; returnFocusId: string };
+export type LearnerAccountTarget = {
+  learner: ManagedLearner;
+  action: TeachingLearnerAccountAction;
+  returnFocusId?: string;
+};
+export type LearnerRemoveTarget = { learner: ManagedLearner; classRow: TeachingClass; returnFocusId: string };
+
+export function TeachingLearnerRowModals({
+  token,
+  workspaceId,
+  profile,
+  classes,
+  transferClasses,
+  transferClassesLoading,
+  transferClassesError,
+  onRetryTransferClasses,
+  writableWorkspace,
+  isPlatformAdmin,
+  detailTarget,
+  passwordTarget,
+  renameTarget,
+  classTarget,
+  removeTarget,
+  removing,
+  accountTarget,
+  onCloseDetail,
+  onOpenOperations,
+  onStartResetPassword,
+  onClosePassword,
+  onCloseRename,
+  onRenamed,
+  onCloseClass,
+  onCloseRemove,
+  onConfirmRemove,
+  onCloseAccount,
+  onChanged,
+  onAccountChanged,
+  onAccountRevoked,
+  onNotice,
+}: {
+  token: string;
+  workspaceId: string;
+  profile: AdminProfile | null;
+  classes: TeachingClass[];
+  transferClasses: TeachingClass[];
+  transferClassesLoading: boolean;
+  transferClassesError: string | null;
+  onRetryTransferClasses: () => void;
+  writableWorkspace: boolean;
+  isPlatformAdmin: boolean;
+  detailTarget: LearnerTarget | null;
+  passwordTarget: LearnerTarget | null;
+  renameTarget: LearnerTarget | null;
+  classTarget: LearnerTarget | null;
+  removeTarget: LearnerRemoveTarget | null;
+  removing: boolean;
+  accountTarget: LearnerAccountTarget | null;
+  onCloseDetail: () => void;
+  onOpenOperations: (learner: ManagedLearner) => void;
+  onStartResetPassword: (learner: ManagedLearner, returnFocusId: string) => void;
+  onClosePassword: () => void;
+  onCloseRename: () => void;
+  onRenamed: () => Promise<void>;
+  onCloseClass: () => void;
+  onCloseRemove: () => void;
+  onConfirmRemove: () => void;
+  onCloseAccount: () => void;
+  onChanged: () => void | Promise<void>;
+  onAccountChanged: (result: TeachingLearnerOperation) => Promise<void>;
+  onAccountRevoked: () => void;
+  onNotice: (message: string, tone?: AdminNoticeTone) => void;
+}) {
+  return (
+    <>
+      {detailTarget ? (
+        <TeachingLearnerSummaryDialog
+          key={detailTarget.learner.id}
+          learner={detailTarget.learner}
+          classes={classes}
+          token={token}
+          profile={profile}
+          workspaceId={workspaceId}
+          isPlatformAdmin={isPlatformAdmin}
+          returnFocusId={detailTarget.returnFocusId}
+          onOpenOperations={() => {
+            const target = detailTarget.learner;
+            onCloseDetail();
+            onOpenOperations(target);
+          }}
+          onResetPassword={
+            writableWorkspace && detailTarget.learner.accountActions?.allowedActions.resetPassword
+              ? () => {
+                  const { learner: target, returnFocusId } = detailTarget;
+                  onCloseDetail();
+                  onStartResetPassword(target, returnFocusId);
+                }
+              : undefined
+          }
+          onClose={onCloseDetail}
+        />
+      ) : null}
+
+      {passwordTarget ? (
+        <PasswordViewDialog
+          open
+          returnFocusId={passwordTarget.returnFocusId}
+          onClose={onClosePassword}
+          recordProps={{
+            kind: 'learner',
+            id: passwordTarget.learner.id,
+            token,
+            workspaceId,
+            onResetPassword:
+              writableWorkspace && passwordTarget.learner.accountActions?.allowedActions.resetPassword
+                ? () => {
+                    const { learner: target, returnFocusId } = passwordTarget;
+                    onClosePassword();
+                    onStartResetPassword(target, returnFocusId);
+                  }
+                : undefined,
+            onClose: onClosePassword,
+          }}
+        />
+      ) : null}
+
+      {renameTarget ? (
+        <TeachingLearnerRenameDialog
+          key={renameTarget.learner.id}
+          learner={renameTarget.learner}
+          token={token}
+          workspaceId={workspaceId}
+          isPlatformAdmin={isPlatformAdmin}
+          returnFocusId={renameTarget.returnFocusId}
+          onClose={onCloseRename}
+          onRenamed={onRenamed}
+        />
+      ) : null}
+
+      {classTarget ? (
+        <TeachingLearnerClassDialog
+          key={classTarget.learner.id}
+          learner={classTarget.learner}
+          classes={transferClasses}
+          classesLoading={transferClassesLoading}
+          classesError={transferClassesError}
+          onRetryClasses={onRetryTransferClasses}
+          token={token}
+          profile={profile}
+          workspaceId={workspaceId}
+          writable={writableWorkspace}
+          isPlatformAdmin={isPlatformAdmin}
+          returnFocusId={classTarget.returnFocusId}
+          onClose={onCloseClass}
+          onChanged={onChanged}
+          onNotice={onNotice}
+        />
+      ) : null}
+
+      {removeTarget ? (
+        <ConfirmActionDialog
+          open
+          title="移出当前班级"
+          description={`将“${removeTarget.learner.displayName || removeTarget.learner.username}”移出“${removeTarget.classRow.name}”？历史记录保留。`}
+          confirmLabel="确认移出"
+          returnFocusId={removeTarget.returnFocusId}
+          pending={removing}
+          onOpenChange={(open) => {
+            if (!open && !removing) onCloseRemove();
+          }}
+          onConfirm={onConfirmRemove}
+        />
+      ) : null}
+
+      {accountTarget ? (
+        <TeachingLearnerAccountDialog
+          key={`${accountTarget.learner.id}:${accountTarget.action}`}
+          learner={accountTarget.learner}
+          action={accountTarget.action}
+          actorId={profile?.id}
+          token={token}
+          workspaceId={workspaceId}
+          isPlatformAdmin={isPlatformAdmin}
+          returnFocusId={accountTarget.returnFocusId}
+          onClose={onCloseAccount}
+          onChanged={onAccountChanged}
+          onRevoked={onAccountRevoked}
+        />
+      ) : null}
     </>
   );
 }
