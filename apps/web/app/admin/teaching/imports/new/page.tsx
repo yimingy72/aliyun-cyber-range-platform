@@ -1,5 +1,6 @@
-import { TeachingImportScreen } from '../../../../../components/admin/teaching-import-screen';
+import { redirect } from 'next/navigation';
+import { teachingLearnersDeepLink } from '@/lib/platform-management-navigation';
 
-export default function TeachingImportPage() {
-  return <TeachingImportScreen />;
+export default async function TeachingImportPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  redirect(teachingLearnersDeepLink(await searchParams, { import: 'new' }, true));
 }

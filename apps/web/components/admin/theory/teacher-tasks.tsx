@@ -20,6 +20,7 @@ import { DateTimePicker, parseLocalDate } from '@/components/ui/date-time-picker
 import { AdminActionNotice } from '../shared/admin-action-notice';
 import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { ConfirmActionDialog } from '../shared/confirm-action-dialog';
+import { useAbortController } from '../shared/use-async-helpers';
 import { TeachingConfigSheet } from '../teaching-config-sheet';
 import { useAdminSession } from '../use-admin-session';
 import { useUnsavedChanges } from '../use-unsaved-changes';
@@ -245,12 +246,23 @@ function localInput(iso?: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { draft?: Task; initialKind?: TaskKind; onClose: () => void; onSaved: (saved: Task) => void }) {
+export type InitialTaskPaper = {
+  id: string;
+  versionId: string;
+  title: string;
+  hasEnvironmentQuestions?: boolean;
+};
+
+export function TaskForm({ draft, initialKind = 'assessment', initialPaper, returnFocusId, onClose, onSaved }: {
+  draft?: Task; initialKind?: TaskKind; initialPaper?: InitialTaskPaper;
+  returnFocusId?: string; onClose: () => void; onSaved: (saved: Task) => void;
+}) {
   const api = useTheoryRequest();
   const published = Boolean(draft?.publishedAt);
   const params = useSearchParams();
-  const pinnedId = draft ? null : params.get('paperId');
-  const pinnedVersion = draft ? null : params.get('paperVersionId');
+  const pinnedId = draft || initialPaper ? null : params.get('paperId');
+  const pinnedVersion = draft || initialPaper ? null : params.get('paperVersionId');
+  const isPinnedPaper = Boolean(initialPaper || pinnedVersion);
   const pinned = useTheoryRead<Paper>(
     api.request,
     pinnedId && pinnedVersion
@@ -270,7 +282,11 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     setPickerOpen(false);
     requestAnimationFrame(() => pickerTrigger.current?.focus());
   }
-  const paper = pinned.data ? { id: pinned.data.versionId, title: pinned.data.title, hasEnvironmentQuestions: pinned.data.hasEnvironmentQuestions } : selected;
+  const paper = initialPaper
+    ? { id: initialPaper.versionId, title: initialPaper.title, hasEnvironmentQuestions: initialPaper.hasEnvironmentQuestions }
+    : pinned.data
+      ? { id: pinned.data.versionId, title: pinned.data.title, hasEnvironmentQuestions: pinned.data.hasEnvironmentQuestions }
+      : selected;
   const hasEnvironment = paper?.hasEnvironmentQuestions === true;
   const [form, setForm] = useState({
     kind: draft?.kind ?? initialKind,
@@ -289,6 +305,7 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
   const dirty = useRef(false);
   const requestId = useRef<{ body: string; id: string } | null>(null);
   const mutation = useTheoryMutation();
+  const saveAbort = useAbortController();
   const [error, setError] = useState('');
   const leave = useUnsavedChanges({
     when: () => dirty.current,
@@ -328,13 +345,15 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     if (requestId.current?.body !== serialized) requestId.current = { body: serialized, id: createClientUuid() };
     const operationId = requestId.current.id;
     setError('');
+    const controller = saveAbort.nextSignal();
     void mutation.run(
-      () =>
+      () => (
         draft
           ? api.request<Task>(`${contentApi}/tasks/${encodeURIComponent(draft.id)}`, 'PATCH', {
               ...draftChanges, expectedRevision: draft.revision,
-            })
-          : api.request<Task>(`${contentApi}/tasks`, 'POST', { classId, ...draftChanges, operationId }),
+            }, controller.signal)
+          : api.request<Task>(`${contentApi}/tasks`, 'POST', { classId, ...draftChanges, operationId }, controller.signal)
+      ).finally(() => saveAbort.clear(controller)),
       (saved) => {
         dirty.current = false;
         onSaved(saved);
@@ -345,26 +364,16 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
     <><TeachingConfigSheet
       title={published ? '编辑任务安排' : draft ? `编辑${taskKindLabel(form.kind)}草稿` : `创建${taskKindLabel(form.kind)}`}
       className={styles.taskDialog}
-      returnFocusId={draft ? 'edit-class-task' : `create-class-${initialKind}`}
+      returnFocusId={returnFocusId ?? (draft ? 'edit-class-task' : `create-class-${initialKind}`)}
       onClose={leave.close} pending={mutation.busy}
-      footer={
-        <>
-          <Button variant="outline" disabled={mutation.busy} onClick={leave.close}>
-            取消
-          </Button>
-          <Button form="task-draft" type="submit" disabled={mutation.busy}>
-            {mutation.busy ? '正在保存…' : published ? '保存更新' : '保存草稿'}
-          </Button>
-        </>
-      }
+      footer={<>
+        <Button variant="outline" disabled={mutation.busy} onClick={leave.close}>取消</Button>
+        <Button form="task-draft" type="submit" disabled={mutation.busy}>
+          {mutation.busy ? '正在保存…' : published ? '保存更新' : '保存草稿'}
+        </Button>
+      </>}
     >
-      <form
-        id="task-draft"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save();
-        }}
-      >
+      <form id="task-draft" onSubmit={(event) => { event.preventDefault(); save(); }}>
         <fieldset className={`${styles.form} ${styles.taskDraftForm}`} disabled={mutation.busy}>
           <div className={styles.taskIdentity} data-with-kind={!published || undefined}>
             {!published && <Field label="任务类型">
@@ -372,29 +381,19 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
                 onChange={kind => update({ kind: kind as TaskKind })} />
             </Field>}
             <Field label="任务名称">
-              <Input
-                required
-                value={form.title}
-                maxLength={120}
-                onChange={(event) => update({ title: event.target.value })}
-              />
+              <Input required value={form.title} maxLength={120} onChange={(event) => update({ title: event.target.value })} />
             </Field>
             <Field label="班级">
-              {draft ? (
-                <span className={styles.formValue}>{draft.className}</span>
-              ) : (
-                <Choice
-                  label="目标班级"
-                  value={form.classId}
+              {draft ? <span className={styles.formValue}>{draft.className}</span> : (
+                <Choice label="目标班级" value={form.classId}
                   values={(classes.data?.items ?? []).map((row) => [row.id, `${row.name}（${row.code}）`])}
-                  onChange={(classId) => update({ classId })}
-                />
+                  onChange={(classId) => update({ classId })} />
               )}
             </Field>
           </div>
           <div className={styles.field}>
             <span>试卷</span>
-            {published || pinnedVersion ? <p className={styles.formValue}>{paper?.title ?? <ContentActivity label="正在读取选定版本" />}</p> : <div className={styles.bar}>
+            {published || isPinnedPaper ? <p className={styles.formValue}>{paper?.title ?? <ContentActivity label="正在读取选定版本" />}</p> : <div className={styles.bar}>
               {paper && <span className={styles.paperFormTitle}>{paper.title}</span>}
               <Button ref={pickerTrigger} type="button" size="sm" variant="outline" aria-haspopup="dialog"
                 onClick={() => setPickerOpen(true)}>{paper ? '更换试卷' : '选择试卷'}</Button>
@@ -406,18 +405,10 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
             </div>
             <div className={styles.fields}>
               <Field label="开始时间">
-                <DateTimePicker
-                  aria-label="开始时间"
-                  value={form.opensAt}
-                  onValueChange={(opensAt) => update({ opensAt })}
-                />
+                <DateTimePicker aria-label="开始时间" value={form.opensAt} onValueChange={(opensAt) => update({ opensAt })} />
               </Field>
               <Field label="截止时间">
-                <DateTimePicker
-                  aria-label="截止时间"
-                  value={form.closesAt}
-                  onValueChange={(closesAt) => update({ closesAt })}
-                />
+                <DateTimePicker aria-label="截止时间" value={form.closesAt} onValueChange={(closesAt) => update({ closesAt })} />
               </Field>
             </div>
           </section>
@@ -467,7 +458,10 @@ function TaskForm({ draft, initialKind = 'assessment', onClose, onSaved }: { dra
                   values={[[ 'hide', '不展示' ], [ 'show', '随整轮成绩展示' ]]}
                   onChange={value => update({ showPracticeExplanations: value === 'show' })} /></Field>
               </>}
-              {hasEnvironment && <Field label={environmentLimitLabel}><Input type="number" required min={1} max={500} step={1} value={form.environmentLimit} onChange={event => update({ environmentLimit: event.target.value })} /></Field>}
+              {hasEnvironment && <Field label={environmentLimitLabel}>
+                <Input type="number" required min={1} max={500} step={1} value={form.environmentLimit}
+                  onChange={event => update({ environmentLimit: event.target.value })} />
+              </Field>}
             </div>
           </section>
           <Field label="任务说明">

@@ -1,13 +1,12 @@
 'use client';
 
 import { ChevronDown, Plus, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { getErrorMessage } from '@/lib/ui-utils';
 import { AdminNotice } from './shared/admin-notice';
-import { AdminRouteLink } from './shared/admin-route-link';
 
 export type InlineClassOption = { id: string; name: string; code?: string; expiresAt?: string | null };
 
@@ -19,7 +18,9 @@ interface TeachingInlineClassPopoverProps {
   canManage: boolean;
   canRemoveClass?: (classId: string) => boolean;
   canAddClass?: (classId: string) => boolean;
-  classHref?: (classId: string) => string | undefined;
+  canOpenClass?: (classId: string) => boolean;
+  onOpenClass?: (item: { id: string; name: string }, triggerId?: string) => void;
+  triggerId?: string;
   emptyLabel?: string;
   onAdd: (classId: string) => Promise<void>;
   onRemove: (classId: string) => Promise<void>;
@@ -34,12 +35,16 @@ export function TeachingInlineClassPopover({
   canManage,
   canRemoveClass,
   canAddClass,
-  classHref,
+  canOpenClass,
+  onOpenClass,
+  triggerId,
   emptyLabel = '—',
   onAdd,
   onRemove,
   onOpen,
 }: TeachingInlineClassPopoverProps) {
+  const autoTriggerId = useId();
+  const resolvedTriggerId = triggerId ?? autoTriggerId;
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -57,7 +62,6 @@ export function TeachingInlineClassPopover({
   }, [availableClasses, joinedIds, canAddClass, search]);
 
   const first = classes[0];
-  const firstHref = first && classHref?.(first.id);
   const titleLabel = kind === 'teacher' ? '负责班级' : '所属班级';
   const triggerAriaLabel =
     kind === 'teacher'
@@ -83,15 +87,20 @@ export function TeachingInlineClassPopover({
 
   if (!canManage && classes.length <= 1) {
     if (!first) return <span className="text-muted-foreground">{emptyLabel}</span>;
-    return firstHref ? (
-      <AdminRouteLink className="block truncate admin-list-link" href={firstHref} title={first.name}>
-        {first.name}
-      </AdminRouteLink>
-    ) : (
-      <span className="block truncate" title={first.name}>
-        {first.name}
-      </span>
-    );
+    if (onOpenClass && (!canOpenClass || canOpenClass(first.id))) {
+      return (
+        <button
+          id={resolvedTriggerId}
+          type="button"
+          className="block max-w-full cursor-pointer truncate text-left admin-list-link"
+          title={first.name}
+          onClick={() => onOpenClass(first, resolvedTriggerId)}
+        >
+          {first.name}
+        </button>
+      );
+    }
+    return <span className="block truncate" title={first.name}>{first.name}</span>;
   }
 
   const triggerToneClass = !first
@@ -102,6 +111,7 @@ export function TeachingInlineClassPopover({
 
   const trigger = (
     <button
+      id={resolvedTriggerId}
       type="button"
       aria-label={triggerAriaLabel}
       title={classes.length === 1 ? first?.name : undefined}
@@ -170,21 +180,25 @@ export function TeachingInlineClassPopover({
           {classes.length ? (
             <ul>
               {classes.map((item) => {
-                const href = classHref?.(item.id);
+                const canOpen = Boolean(onOpenClass && (!canOpenClass || canOpenClass(item.id)));
                 const removable = canManage && (!canRemoveClass || canRemoveClass(item.id));
                 return (
                   <li
                     key={item.id}
                     className="box-border flex h-9 items-center justify-between gap-2 border-b border-border/60 px-3 text-sm last:border-b-0"
                   >
-                    {href ? (
-                      <AdminRouteLink
-                        className="min-w-0 flex-1 truncate admin-list-link text-foreground hover:text-primary focus-visible:underline"
-                        href={href}
+                    {canOpen ? (
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 cursor-pointer truncate text-left admin-list-link text-foreground hover:text-primary focus-visible:underline"
                         title={item.name}
+                        onClick={() => {
+                          setOpen(false);
+                          onOpenClass?.(item, resolvedTriggerId);
+                        }}
                       >
                         {item.name}
-                      </AdminRouteLink>
+                      </button>
                     ) : (
                       <span className="min-w-0 flex-1 truncate" title={item.name}>
                         {item.name}

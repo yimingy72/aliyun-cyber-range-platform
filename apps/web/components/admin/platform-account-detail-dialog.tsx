@@ -1,7 +1,6 @@
 'use client';
 
 import { ContentActivity } from '@/components/admin/shared/content-activity';
-import { AdminRouteLink } from './shared/admin-route-link';
 import { KeyRound } from 'lucide-react';
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
@@ -18,6 +17,7 @@ import {
   type PlatformRole,
 } from '@/lib/platform-accounts-api';
 import { getErrorMessage, rememberStoredOperationId } from '@/lib/ui-utils';
+import { AccountPasswordDialog } from './account-password-dialog';
 import { AccountPasswordRecord } from './account-password-record';
 import { IdentityOperationPanel } from './identity-operation-panel';
 import { AccountActionDialog, type AccountAction } from './platform-account-action-dialog';
@@ -26,7 +26,6 @@ import { auditActionLabel, formatAccountTime } from './platform-audit-display';
 import { AccountClassesTable } from './shared/account-classes-table';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
-import { AdminPageHeader } from './shared/admin-page-header';
 import { useAbortController } from './shared/use-async-helpers';
 import { useAdminData } from './use-admin-data';
 
@@ -42,10 +41,9 @@ function KvItem({ label, children, full, wideGap }: { label: string; children: R
 }
 
 export function PlatformAccountDetailDialog({
-  id, actorId, token, writable, roles, onEdit, onClose, onChanged, onNotice,
-  presentation = 'dialog', scope, initialAction, returnFocusId,
+  id, actorId, token, writable, roles, onEdit, onClose, onChanged, onNotice, scope, initialAction, returnFocusId,
 }: {
-  presentation?: 'dialog' | 'page'; id: string; actorId: string; token: string; writable: boolean; roles: PlatformRole[];
+  id: string; actorId: string; token: string; writable: boolean; roles: PlatformRole[];
   onEdit?: (account: { id: string; username: string }) => void; onClose: () => void; onChanged: () => void;
   onNotice: (message: string) => void; scope?: PlatformAccountScope; initialAction?: AccountAction; returnFocusId?: string;
 }) {
@@ -60,6 +58,7 @@ export function PlatformAccountDetailDialog({
   const { data, error, reload } = useAdminData(loader);
   const canWrite = writable && !error;
   const [tab, setTab] = useState('profile');
+  const [selfPasswordOpen, setSelfPasswordOpen] = useState(false);
   const [action, setAction] = useState<AccountAction | null>(initialAction ?? null);
   const [revoking, setRevoking] = useState<{ id: string; name: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -119,7 +118,7 @@ export function PlatformAccountDetailDialog({
     }
   }
 
-  const hideDialogFrame = directAction || (presentation === 'dialog' && Boolean(action && data && canRunAction));
+  const hideDialogFrame = directAction || Boolean(action && data && canRunAction);
   const statusTone = status === '启用' || status === '有效' ? 'success' : status === '待核验' ? 'warning' : 'neutral';
   const statusBadge = status ? <span className={`admin-pill admin-pill-${statusTone}`}>{status}</span> : null;
   const activeAssignments = data?.assignments.filter((item) => item.status === 'active') ?? [];
@@ -151,9 +150,10 @@ export function PlatformAccountDetailDialog({
   return (
     <>
       {!hideDialogFrame ? (
-        <AccountDetailFrame
-          presentation={presentation} returnFocusId={returnFocusId} title={data ? accountDisplayUsername(data) : '用户详情'}
-          titleBadge={statusBadge} footer={detailFooter} onClose={onClose}
+        <AdminDialog
+          open size="wide" title={data ? accountDisplayUsername(data) : '用户详情'} titleBadge={statusBadge}
+          className={ACCOUNT_DIALOG_CLASS} returnFocusId={returnFocusId}
+          onOpenChange={(open) => { if (!open) onClose(); }} footer={detailFooter}
         >
           {error ? (
             <div className="flex flex-1 items-start">
@@ -229,8 +229,16 @@ export function PlatformAccountDetailDialog({
                   ) : null}
                   {id === actorId ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                      <span>本人密码请前往个人账号修改。</span>
-                      <Button size="sm" variant="outline" asChild><AdminRouteLink href="/admin/account">前往个人账号</AdminRouteLink></Button>
+                      <span>本人密码可在此直接修改。</span>
+                      <Button
+                        id="account-self-password"
+                        size="sm"
+                        variant="outline"
+                        type="button"
+                        onClick={() => setSelfPasswordOpen(true)}
+                      >
+                        修改个人密码
+                      </Button>
                     </div>
                   ) : null}
                 </TabsContent>
@@ -323,7 +331,7 @@ export function PlatformAccountDetailDialog({
               ) : null}
             </div>
           ) : null}
-        </AccountDetailFrame>
+        </AdminDialog>
       ) : null}
       {directAction && (!data || !canRunAction) ? (
         <AdminDialog
@@ -373,32 +381,20 @@ export function PlatformAccountDetailDialog({
           {actionError ? <AdminNotice tone="error">{actionError}</AdminNotice> : null}
         </AdminDialog>
       ) : null}
+      {id === actorId ? (
+        <AccountPasswordDialog
+          key={actorId}
+          open={selfPasswordOpen}
+          onOpenChange={setSelfPasswordOpen}
+          returnFocusId="account-self-password"
+        />
+      ) : null}
     </>
   );
 }
 
-function AccountDetailFrame({ presentation, title, titleBadge, footer, onClose, children, returnFocusId }: {
-  presentation: 'dialog' | 'page'; title: string; titleBadge?: ReactNode; footer: ReactNode;
-  onClose: () => void; children: ReactNode; returnFocusId?: string;
-}) {
-  if (presentation === 'dialog') {
-    return (
-      <AdminDialog
-        open title={title} titleBadge={titleBadge} size="wide"
-        className="h-[min(33rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)] [&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0 [&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden"
-        returnFocusId={returnFocusId} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}
-      >
-        {children}
-      </AdminDialog>
-    );
-  }
-  return (
-    <section className="admin-workbench-surface">
-      <AdminPageHeader
-        title={title}
-        action={<>{titleBadge}<Button variant="outline" onClick={onClose}>返回用户列表</Button></>}
-      />
-      <div className="grid gap-4 pt-4">{children}</div>
-    </section>
-  );
-}
+const ACCOUNT_DIALOG_CLASS = [
+  'h-[min(33rem,calc(100dvh-4rem))] max-h-[calc(100dvh-2rem)]',
+  '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
+  '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
+].join(' ');

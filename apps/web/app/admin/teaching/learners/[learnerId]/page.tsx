@@ -1,9 +1,10 @@
-import { TeachingLearnerDetailScreen } from '@/components/admin/teaching-learner-detail-screen';
+import { redirect } from 'next/navigation';
+import { teachingLearnersDeepLink } from '@/lib/platform-management-navigation';
 
 export default async function TeachingLearnerDetailPage({ params, searchParams }: {
   params: Promise<{ learnerId: string }>;
   searchParams: Promise<{ returnTo?: string | string[] }>;
 }) {
-  const [{ learnerId }, { returnTo }] = await Promise.all([params, searchParams]);
-  return <TeachingLearnerDetailScreen learnerId={learnerId} returnTo={Array.isArray(returnTo) ? returnTo[0] : returnTo} />;
+  const [{ learnerId }, query] = await Promise.all([params, searchParams]);
+  redirect(teachingLearnersDeepLink(query, { learnerId }));
 }
