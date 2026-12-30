@@ -26,7 +26,6 @@ import { auditActionLabel, formatAccountTime } from './platform-audit-display';
 import { AccountClassesTable } from './shared/account-classes-table';
 import { AdminDialog } from './shared/admin-dialog';
 import { AdminNotice } from './shared/admin-notice';
-import { AdminPageHeader } from './shared/admin-page-header';
 import { useAbortController } from './shared/use-async-helpers';
 import { useAdminData } from './use-admin-data';
 
@@ -42,10 +41,9 @@ function KvItem({ label, children, full, wideGap }: { label: string; children: R
 }
 
 export function PlatformAccountDetailDialog({
-  id, actorId, token, writable, roles, onEdit, onClose, onChanged, onNotice,
-  presentation = 'dialog', scope, initialAction, returnFocusId,
+  id, actorId, token, writable, roles, onEdit, onClose, onChanged, onNotice, scope, initialAction, returnFocusId,
 }: {
-  presentation?: 'dialog' | 'page'; id: string; actorId: string; token: string; writable: boolean; roles: PlatformRole[];
+  id: string; actorId: string; token: string; writable: boolean; roles: PlatformRole[];
   onEdit?: (account: { id: string; username: string }) => void; onClose: () => void; onChanged: () => void;
   onNotice: (message: string) => void; scope?: PlatformAccountScope; initialAction?: AccountAction; returnFocusId?: string;
 }) {
@@ -120,7 +118,7 @@ export function PlatformAccountDetailDialog({
     }
   }
 
-  const hideDialogFrame = directAction || (presentation === 'dialog' && Boolean(action && data && canRunAction));
+  const hideDialogFrame = directAction || Boolean(action && data && canRunAction);
   const statusTone = status === '启用' || status === '有效' ? 'success' : status === '待核验' ? 'warning' : 'neutral';
   const statusBadge = status ? <span className={`admin-pill admin-pill-${statusTone}`}>{status}</span> : null;
   const activeAssignments = data?.assignments.filter((item) => item.status === 'active') ?? [];
@@ -152,9 +150,10 @@ export function PlatformAccountDetailDialog({
   return (
     <>
       {!hideDialogFrame ? (
-        <AccountDetailFrame
-          presentation={presentation} returnFocusId={returnFocusId} title={data ? accountDisplayUsername(data) : '用户详情'}
-          titleBadge={statusBadge} footer={detailFooter} onClose={onClose}
+        <AdminDialog
+          open size="wide" title={data ? accountDisplayUsername(data) : '用户详情'} titleBadge={statusBadge}
+          className={ACCOUNT_DIALOG_CLASS} returnFocusId={returnFocusId}
+          onOpenChange={(open) => { if (!open) onClose(); }} footer={detailFooter}
         >
           {error ? (
             <div className="flex flex-1 items-start">
@@ -332,7 +331,7 @@ export function PlatformAccountDetailDialog({
               ) : null}
             </div>
           ) : null}
-        </AccountDetailFrame>
+        </AdminDialog>
       ) : null}
       {directAction && (!data || !canRunAction) ? (
         <AdminDialog
@@ -399,29 +398,3 @@ const ACCOUNT_DIALOG_CLASS = [
   '[&>.admin-dialog-body]:flex [&>.admin-dialog-body]:min-h-0',
   '[&>.admin-dialog-body]:flex-col [&>.admin-dialog-body]:overflow-hidden!',
 ].join(' ');
-
-function AccountDetailFrame({ presentation, title, titleBadge, footer, onClose, children, returnFocusId }: {
-  presentation: 'dialog' | 'page'; title: string; titleBadge?: ReactNode; footer: ReactNode;
-  onClose: () => void; children: ReactNode; returnFocusId?: string;
-}) {
-  if (presentation === 'dialog') {
-    return (
-      <AdminDialog
-        open title={title} titleBadge={titleBadge} size="wide"
-        className={ACCOUNT_DIALOG_CLASS}
-        returnFocusId={returnFocusId} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}
-      >
-        {children}
-      </AdminDialog>
-    );
-  }
-  return (
-    <section className="admin-workbench-surface">
-      <AdminPageHeader
-        title={title}
-        action={<>{titleBadge}<Button variant="outline" onClick={onClose}>返回用户列表</Button></>}
-      />
-      <div className="grid gap-4 pt-4">{children}</div>
-    </section>
-  );
-}

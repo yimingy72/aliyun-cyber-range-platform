@@ -30,14 +30,12 @@ import { useAbortController, useLatestRef, useMountedRef } from './shared/use-as
 import { TeachingClassSelect } from './teaching-class-select';
 import { learnerAccountState, learnerStateLabel, localDateTime } from './teaching-display';
 import { TeachingInlineClassPopover } from './teaching-inline-class-popover';
+import { canViewTeachingLearnerPassword, TeachingLearnerDetailDialog } from './teaching-learner-detail-dialog';
 import {
-  canViewTeachingLearnerPassword, TeachingLearnerDetailDialog, TeachingLearnerRowModals,
-  type LearnerAccountTarget, type LearnerRemoveTarget, type LearnerTarget,
-} from './teaching-learner-detail-dialog';
-import {
-  TeachingLearnerBulkBar, TeachingLearnerExportErrorRow, TeachingLearnerHistoryModals,
-  TeachingLearnerSelectionDialog, teachingLearnerColumns, useLearnersDeepLink, type LearnersImportDialogState,
-} from './teaching-learner-detail-screen';
+  TeachingLearnerBulkBar, TeachingLearnerExportErrorRow, TeachingLearnerHistoryModals, TeachingLearnerRowModals,
+  TeachingLearnerSelectionDialog, teachingLearnerColumns, useLearnersDeepLink,
+  type LearnerAccountTarget, type LearnerRemoveTarget, type LearnerTarget, type LearnersImportDialogState,
+} from './teaching-learners-helpers';
 import styles from './teaching-lists.module.css';
 import { teachingErrorMessage, TeachingReadOnlyNotice, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { useAdminData } from './use-admin-data';
@@ -607,7 +605,7 @@ function TeachingLearnersContent({
 
         {fullDetailTarget && session.token && workspaceId ? (
           <TeachingLearnerDetailDialog
-            key={fullDetailTarget.learner.id} presentation="dialog" learner={fullDetailTarget.learner} classes={transferClasses}
+            key={fullDetailTarget.learner.id} learner={fullDetailTarget.learner} classes={transferClasses}
             token={session.token} profile={profile} workspaceId={workspaceId} writable={writableWorkspace}
             isPlatformAdmin={isPlatformAdmin} returnFocusId={fullDetailTarget.returnFocusId}
             onOpenOperations={() => { const t = fullDetailTarget.learner; setFullDetailTarget(null); setOperationsTarget(t); }}
@@ -637,7 +635,7 @@ function TeachingLearnersContent({
         {session.token && workspaceId ? (
           <TeachingLearnerHistoryModals
             operationsUserId={operationsTarget?.id ?? null} historyBatchId={historyBatchId} historyOperation={historyOperation}
-            returnTo={returnTo} actorId={profile?.id} token={session.token} workspaceId={workspaceId} profile={profile}
+            actorId={profile?.id} token={session.token} workspaceId={workspaceId} profile={profile}
             classes={transferClasses} writable={writableWorkspace} isPlatformAdmin={isPlatformAdmin}
             onCloseOperations={() => setOperationsTarget(null)}
             onSelectOperation={(item) => {
@@ -656,7 +654,7 @@ function TeachingLearnersContent({
 
         {canReset && resetOpen && session.token && workspaceId ? (
           <TeachingPasswordResetDialog
-            learners={resetTargets} returnTo={returnTo} actorId={profile?.id} token={session.token}
+            learners={resetTargets} actorId={profile?.id} token={session.token}
             workspaceId={workspaceId} isPlatformAdmin={isPlatformAdmin} profile={profile} classes={transferClasses}
             writable={writableWorkspace} onClose={() => { setResetOpen(false); void refreshMembership(); }}
             onAccepted={() => {

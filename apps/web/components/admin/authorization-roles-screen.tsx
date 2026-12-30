@@ -11,11 +11,7 @@ import { TableRow } from '@/components/ui/table';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { AdminApiError } from '@/lib/api-client';
 import {
-  fetchPermissionCatalog,
-  fetchPlatformRole,
-  fetchPlatformRolesPage,
-  permissionCatalogCacheKey,
-  roleDescription,
+  fetchPermissionCatalog, fetchPlatformRole, fetchPlatformRolesPage, permissionCatalogCacheKey, roleDescription,
   type PlatformRole,
 } from '@/lib/platform-accounts-api';
 import { getErrorMessage } from '@/lib/ui-utils';
@@ -24,11 +20,7 @@ import type { RoleDetailFocusSection } from './authorization-role-detail-dialog'
 import { useCloudWorkspace } from './cloud-workspace-provider';
 import { AdminActionNotice } from './shared/admin-action-notice';
 import {
-  AdminDataTable,
-  AdminDataTableCell,
-  AdminDataTableState,
-  AdminDataTableText,
-  type AdminDataColumn,
+  AdminDataTable, AdminDataTableCell, AdminDataTableState, AdminDataTableText, type AdminDataColumn,
 } from './shared/admin-data-table';
 import { AdminListSearch } from './shared/admin-list-toolbar';
 import { AdminNotice } from './shared/admin-notice';
@@ -42,12 +34,8 @@ import { usePlatformManagement } from './use-platform-management';
 const AuthorizationRoleDetailDialog = dynamic(() =>
   import('./authorization-role-detail-dialog').then((m) => m.AuthorizationRoleDetailDialog),
 );
-const RoleEditor = dynamic(() =>
-  import('./authorization-role-detail-screen').then((m) => m.RoleEditor),
-);
-const DeleteRoleDialog = dynamic(() =>
-  import('./authorization-role-delete-dialog').then((m) => m.DeleteRoleDialog),
-);
+const RoleEditor = dynamic(() => import('./authorization-role-detail-dialog').then((m) => m.RoleEditor));
+const DeleteRoleDialog = dynamic(() => import('./authorization-role-delete-dialog').then((m) => m.DeleteRoleDialog));
 
 const columns: readonly AdminDataColumn[] = [
   { id: 'name', label: '角色名称', priority: 'primary', width: '18%', minWidth: '9rem' },
@@ -60,41 +48,17 @@ const columns: readonly AdminDataColumn[] = [
 
 const triggerFocusClass = [
   'cursor-pointer rounded-sm text-left underline-offset-4',
-  'hover:text-primary hover:underline',
-  'focus-visible:text-primary focus-visible:underline',
+  'hover:text-primary hover:underline focus-visible:text-primary focus-visible:underline',
   'focus-visible:outline-2 focus-visible:-outline-offset-2! focus-visible:outline-ring',
 ].join(' ');
 
 type RoleListProps = {
-  initialSearch?: string;
-  initialType?: string;
-  initialPage?: number;
-  initialPageSize?: number;
-  initialRoleId?: string;
-  initialEdit?: boolean;
-  initialSaved?: boolean;
-  initialAction?: string;
-  initialCopyFrom?: string;
+  initialSearch?: string; initialType?: string; initialPage?: number; initialPageSize?: number;
+  initialRoleId?: string; initialEdit?: boolean; initialSaved?: boolean; initialAction?: string; initialCopyFrom?: string;
 };
-
-type RoleDetailState = {
-  roleId: string;
-  initialRole: PlatformRole | null;
-  focusSection: RoleDetailFocusSection;
-  returnFocusId?: string;
-};
-
-type RoleEditorState =
-  | { mode: 'create'; returnFocusId?: string }
-  | { mode: 'edit' | 'copy'; role: PlatformRole; returnFocusId?: string };
-
-type PendingDeepLink = {
-  roleId?: string;
-  edit?: boolean;
-  saved?: boolean;
-  action?: string;
-  copyFrom?: string;
-};
+type RoleDetailState = { roleId: string; initialRole: PlatformRole | null; focusSection: RoleDetailFocusSection; returnFocusId?: string };
+type RoleEditorState = { mode: 'create'; returnFocusId?: string } | { mode: 'edit' | 'copy'; role: PlatformRole; returnFocusId?: string };
+type PendingDeepLink = { roleId?: string; edit?: boolean; saved?: boolean; action?: string; copyFrom?: string };
 
 function readInitialDeepLink(props: RoleListProps): PendingDeepLink | null {
   const urlQuery = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -103,43 +67,21 @@ function readInitialDeepLink(props: RoleListProps): PendingDeepLink | null {
   const saved = props.initialSaved ?? urlQuery?.get('saved') === '1';
   const action = props.initialAction || urlQuery?.get('action') || undefined;
   const copyFrom = props.initialCopyFrom || urlQuery?.get('copyFrom') || undefined;
-  if (!roleId && !saved && action !== 'create' && !copyFrom) return null;
-  return { roleId, edit, saved, action, copyFrom };
+  return !roleId && !saved && action !== 'create' && !copyFrom ? null : { roleId, edit, saved, action, copyFrom };
 }
 
 export function AuthorizationRolesScreen(props: RoleListProps) {
   const context = usePlatformManagement();
   const workspaceId = useCloudWorkspace()?.workspace?.id;
-  return (
-    <AuthorizationRolesContent
-      key={JSON.stringify([context.source, workspaceId])}
-      context={context}
-      workspaceId={workspaceId}
-      {...props}
-    />
-  );
+  return <AuthorizationRolesContent key={JSON.stringify([context.source, workspaceId])} context={context} workspaceId={workspaceId} {...props} />;
 }
 
 function AuthorizationRolesContent({
-  context,
-  workspaceId,
-  initialSearch = '',
-  initialType = 'all',
-  initialPage = 1,
-  initialPageSize,
-  initialRoleId,
-  initialEdit,
-  initialSaved,
-  initialAction,
-  initialCopyFrom,
-}: RoleListProps & {
-  context: ReturnType<typeof usePlatformManagement>;
-  workspaceId?: string;
-}) {
+  context, workspaceId, initialSearch = '', initialType = 'all', initialPage = 1, initialPageSize,
+  initialRoleId, initialEdit, initialSaved, initialAction, initialCopyFrom,
+}: RoleListProps & { context: ReturnType<typeof usePlatformManagement>; workspaceId?: string }) {
   const [search, setSearch] = useState(initialSearch);
-  const [type, setType] = useState<'all' | 'preset' | 'custom'>(
-    initialType === 'preset' || initialType === 'custom' ? initialType : 'all',
-  );
+  const [type, setType] = useState<'all' | 'preset' | 'custom'>(initialType === 'preset' || initialType === 'custom' ? initialType : 'all');
   const [page, setPage] = useState(initialPage);
   const { pageSize, setPageSize } = useAdminPageSize(initialPageSize);
   const [detail, setDetail] = useState<RoleDetailState | null>(null);
@@ -149,62 +91,30 @@ function AuthorizationRolesContent({
   const [pendingLink, setPendingLink] = useState<PendingDeepLink | null>(() =>
     readInitialDeepLink({ initialRoleId, initialEdit, initialSaved, initialAction, initialCopyFrom }),
   );
-  const deepLinkPropKey = JSON.stringify([
-    initialRoleId ?? '',
-    Boolean(initialEdit),
-    Boolean(initialSaved),
-    initialAction ?? '',
-    initialCopyFrom ?? '',
-  ]);
+  const deepLinkPropKey = JSON.stringify([initialRoleId ?? '', Boolean(initialEdit), Boolean(initialSaved), initialAction ?? '', initialCopyFrom ?? '']);
   const lastDeepLinkPropKey = useRef(deepLinkPropKey);
-  const { nextSignal: nextDeepLinkSignal, abort: abortDeepLink, clear: clearDeepLink } =
-    useAbortController();
-
-  const catalog = useAdminData(
-    fetchPermissionCatalog,
-    context.isPlatformAdmin,
-    permissionCatalogCacheKey,
-    { revalidateOnMount: false },
-  );
-
-  const returnTo = `/admin/workbench/roles?${new URLSearchParams({
-    search,
-    type,
-    page: String(page),
-    pageSize: String(pageSize),
-  })}`;
+  const { nextSignal: nextDeepLinkSignal, abort: abortDeepLink, clear: clearDeepLink } = useAbortController();
+  const catalog = useAdminData(fetchPermissionCatalog, context.isPlatformAdmin, permissionCatalogCacheKey, { revalidateOnMount: false });
+  const returnTo = `/admin/workbench/roles?${new URLSearchParams({ search, type, page: String(page), pageSize: String(pageSize) })}`;
 
   useEffect(() => {
-    if (initialPageSize === 20 || initialPageSize === 50 || initialPageSize === 100) {
-      setPageSize(initialPageSize);
-    }
+    if (initialPageSize === 20 || initialPageSize === 50 || initialPageSize === 100) setPageSize(initialPageSize);
   }, [initialPageSize, setPageSize]);
 
   useEffect(() => {
     if (deepLinkPropKey === lastDeepLinkPropKey.current) return;
     lastDeepLinkPropKey.current = deepLinkPropKey;
     if (initialRoleId || initialSaved || initialAction === 'create' || initialCopyFrom) {
-      setPendingLink({
-        roleId: initialRoleId,
-        edit: initialEdit,
-        saved: initialSaved,
-        action: initialAction,
-        copyFrom: initialCopyFrom,
-      });
+      setPendingLink({ roleId: initialRoleId, edit: initialEdit, saved: initialSaved, action: initialAction, copyFrom: initialCopyFrom });
     }
   }, [deepLinkPropKey, initialAction, initialCopyFrom, initialEdit, initialRoleId, initialSaved]);
 
   useEffect(() => {
-    if (context.isPlatformAdmin && pendingLink === null) {
-      window.history.replaceState(window.history.state, '', returnTo);
-    }
+    if (context.isPlatformAdmin && pendingLink === null) window.history.replaceState(window.history.state, '', returnTo);
   }, [returnTo, context.isPlatformAdmin, pendingLink]);
 
   useEffect(() => {
-    if (!context.writable || !context.session.token) {
-      setEditor(null);
-      setDeleteTarget(null);
-    }
+    if (!context.writable || !context.session.token) { setEditor(null); setDeleteTarget(null); }
   }, [context.writable, context.session.token]);
 
   useEffect(() => () => abortDeepLink(), [abortDeepLink]);
@@ -217,16 +127,12 @@ function AuthorizationRolesContent({
   const { data, setData, error, reload } = useAdminData(loader, context.isPlatformAdmin);
 
   const refreshMissingRole = useCallback(() => {
-    setDetail(null);
-    setDeleteTarget(null);
+    setDetail(null); setDeleteTarget(null);
     setNotice({ message: '角色已不在当前目录。', tone: 'info' });
-    setData(null);
-    void reload();
+    setData(null); void reload();
   }, [reload, setData]);
 
-  useEffect(() => {
-    if (data) setPage(data.page);
-  }, [data]);
+  useEffect(() => { if (data) setPage(data.page); }, [data]);
 
   const token = context.session.token;
   const catalogReady = !context.writable || Boolean(catalog.data || catalog.error);
@@ -234,11 +140,8 @@ function AuthorizationRolesContent({
   useEffect(() => {
     if (!pendingLink || !context.ready || !context.isPlatformAdmin) return;
     const needsRole = Boolean(pendingLink.roleId || pendingLink.copyFrom);
-    const needsCatalog = Boolean(
-      pendingLink.action === 'create' || pendingLink.copyFrom || pendingLink.edit,
-    );
-    if (needsRole && !data && !error) return;
-    if (needsCatalog && !catalogReady) return;
+    const needsCatalog = Boolean(pendingLink.action === 'create' || pendingLink.copyFrom || pendingLink.edit);
+    if ((needsRole && !data && !error) || (needsCatalog && !catalogReady)) return;
 
     const current = pendingLink;
     setPendingLink(null);
@@ -252,77 +155,37 @@ function AuthorizationRolesContent({
           const prefix = mode === 'copy' ? 'role-copy' : 'role-name';
           setEditor({ mode, role: resolved, returnFocusId: matched ? `${prefix}-${resolved.id}` : undefined });
         } else if (fallbackDetail) {
-          setDetail({
-            roleId: resolved.id,
-            initialRole: resolved,
-            focusSection: 'overview',
-            returnFocusId: matched ? `role-name-${resolved.id}` : undefined,
-          });
+          setDetail({ roleId: resolved.id, initialRole: resolved, focusSection: 'overview', returnFocusId: matched ? `role-name-${resolved.id}` : undefined });
         }
       };
-      if (matched) {
-        openResolved(matched);
-        return;
-      }
+      if (matched) { openResolved(matched); return; }
       if (!token) return;
       const controller = nextDeepLinkSignal();
       void fetchPlatformRole(resolveAdminApiBaseUrl(), token, roleId, controller.signal)
-        .then((loaded) => {
-          if (!controller.signal.aborted) openResolved(loaded);
-        })
+        .then((loaded) => { if (!controller.signal.aborted) openResolved(loaded); })
         .catch((failure) => {
           if (controller.signal.aborted) return;
           const isMissing = failure instanceof AdminApiError && failure.status === 404;
-          setNotice({
-            message: isMissing ? '角色已不在当前目录。' : getErrorMessage(failure, '角色加载失败，请重试。'),
-            tone: 'info',
-          });
+          setNotice({ message: isMissing ? '角色已不在当前目录。' : getErrorMessage(failure, '角色加载失败，请重试。'), tone: 'info' });
         })
         .finally(() => clearDeepLink(controller));
     };
 
     if (current.roleId) {
-      if (current.edit) {
-        resolveRoleForEditor(current.roleId, 'edit', true);
-      } else {
-        const matched = data?.items.find((role) => role.id === current.roleId) ?? null;
-        setDetail({
-          roleId: current.roleId,
-          initialRole: matched,
-          focusSection: 'overview',
-          returnFocusId: matched ? `role-name-${matched.id}` : undefined,
-        });
-      }
+      if (current.edit) { resolveRoleForEditor(current.roleId, 'edit', true); return; }
+      const matched = data?.items.find((role) => role.id === current.roleId) ?? null;
+      setDetail({ roleId: current.roleId, initialRole: matched, focusSection: 'overview', returnFocusId: matched ? `role-name-${matched.id}` : undefined });
       return;
     }
-    if (current.copyFrom) {
-      resolveRoleForEditor(current.copyFrom, 'copy', false);
-      return;
-    }
-    if (current.action === 'create' && context.writable && catalog.data) {
-      setEditor({ mode: 'create', returnFocusId: 'role-create' });
-    }
-  }, [
-    catalog.data,
-    catalogReady,
-    clearDeepLink,
-    context.isPlatformAdmin,
-    context.ready,
-    context.writable,
-    data,
-    error,
-    nextDeepLinkSignal,
-    pendingLink,
-    returnTo,
-    token,
-  ]);
+    if (current.copyFrom) { resolveRoleForEditor(current.copyFrom, 'copy', false); return; }
+    if (current.action === 'create' && context.writable && catalog.data) setEditor({ mode: 'create', returnFocusId: 'role-create' });
+  }, [catalog.data, catalogReady, clearDeepLink, context.isPlatformAdmin, context.ready, context.writable, data, error, nextDeepLinkSignal, pendingLink, returnTo, token]);
 
   if (!context.ready) return <AdminRoutePlaceholder />;
   if (!context.isPlatformAdmin) return <AdminNotice tone="error">当前账号无权管理角色。</AdminNotice>;
 
   const labels = new Map(catalog.data?.map((item) => [item.key, item.label]));
   const pagination = getPagination(data?.total ?? 0, data?.page ?? page, pageSize);
-
   const openRoleDetail = (role: PlatformRole, focusSection: RoleDetailFocusSection, returnFocusId: string) => {
     setDetail({ roleId: role.id, initialRole: role, focusSection, returnFocusId });
   };
@@ -334,17 +197,10 @@ function AuthorizationRolesContent({
           title="角色权限"
           filters={
             <div className="flex max-w-full items-center gap-2 [&_.admin-list-search]:min-w-0">
-              <AdminListSearch
-                debounceSearch
-                searchLabel="搜索角色"
-                searchPlaceholder="角色名称或说明"
-                searchValue={search}
-                onSearchChange={(value) => { setSearch(value); setPage(1); }}
-              />
+              <AdminListSearch debounceSearch searchLabel="搜索角色" searchPlaceholder="角色名称或说明"
+                searchValue={search} onSearchChange={(value) => { setSearch(value); setPage(1); }} />
               <Select value={type} onValueChange={(value) => { setType(value as typeof type); setPage(1); }}>
-                <SelectTrigger aria-label="角色类型" className="w-30 shrink-0 sm:w-36">
-                  <SelectValue />
-                </SelectTrigger>
+                <SelectTrigger aria-label="角色类型" className="w-30 shrink-0 sm:w-36"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">全部角色</SelectItem>
                   <SelectItem value="preset">预置角色</SelectItem>
@@ -353,35 +209,21 @@ function AuthorizationRolesContent({
               </Select>
             </div>
           }
-          action={
-            context.writable ? (
-              <Button id="role-create" disabled={!catalog.data} onClick={() => setEditor({ mode: 'create', returnFocusId: 'role-create' })}>
-                创建角色
-              </Button>
-            ) : (
-              <Button disabled>创建角色</Button>
-            )
-          }
+          action={context.writable ? (
+            <Button id="role-create" disabled={!catalog.data} onClick={() => setEditor({ mode: 'create', returnFocusId: 'role-create' })}>创建角色</Button>
+          ) : <Button disabled>创建角色</Button>}
         />
-        {!context.writable ? (
-          <AdminNotice className="mt-3" tone="info">当前环境仅供查看，尚未开放账号与角色修改。</AdminNotice>
-        ) : null}
+        {!context.writable ? <AdminNotice className="mt-3" tone="info">当前环境仅供查看，尚未开放账号与角色修改。</AdminNotice> : null}
         <AdminActionNotice message={notice?.message ?? null} tone={notice?.tone} onDismiss={() => setNotice(null)} />
         {catalog.error ? (
-          <AdminNotice tone="error" actions={<Button variant="outline" onClick={() => void catalog.reload()}>重试权限目录</Button>}>
-            {catalog.error}
-          </AdminNotice>
+          <AdminNotice tone="error" actions={<Button variant="outline" onClick={() => void catalog.reload()}>重试权限目录</Button>}>{catalog.error}</AdminNotice>
         ) : null}
         <AdminPaginatedList
           footer={
             <AdminPaginationControls
-              label="角色分页"
-              pageSize={pageSize}
-              pagination={pagination}
-              isTotalKnown={Boolean(data) && !error}
-              isPending={!data && !error}
-              onPageSelect={setPage}
-              onPageSizeChange={(value) => { setPageSize(value); setPage(1); }}
+              label="角色分页" pageSize={pageSize} pagination={pagination}
+              isTotalKnown={Boolean(data) && !error} isPending={!data && !error}
+              onPageSelect={setPage} onPageSizeChange={(value) => { setPageSize(value); setPage(1); }}
             />
           }
         >
@@ -405,12 +247,8 @@ function AuthorizationRolesContent({
                           {column.id === 'name' ? (
                             <>
                               <AdminDataTableText asChild>
-                                <button
-                                  id={nameId}
-                                  type="button"
-                                  className={`max-w-full font-semibold ${triggerFocusClass}`}
-                                  onClick={() => openRoleDetail(role, 'overview', nameId)}
-                                >
+                                <button id={nameId} type="button" className={`max-w-full font-semibold ${triggerFocusClass}`}
+                                  onClick={() => openRoleDetail(role, 'overview', nameId)}>
                                   {role.name}
                                 </button>
                               </AdminDataTableText>
@@ -420,9 +258,7 @@ function AuthorizationRolesContent({
                                 </div>
                               ) : null}
                               {!visible.some((item) => item.id === 'description') && roleDescription(role) ? (
-                                <AdminDataTableText className="text-xs font-normal text-muted-foreground">
-                                  {roleDescription(role)}
-                                </AdminDataTableText>
+                                <AdminDataTableText className="text-xs font-normal text-muted-foreground">{roleDescription(role)}</AdminDataTableText>
                               ) : null}
                             </>
                           ) : null}
@@ -430,30 +266,18 @@ function AuthorizationRolesContent({
                           {column.id === 'description' ? <AdminDataTableText>{roleDescription(role) || '—'}</AdminDataTableText> : null}
                           {column.id === 'permissions' ? (
                             <AdminDataTableText asChild>
-                              <button
-                                id={permsId}
-                                type="button"
-                                className={`max-w-full ${triggerFocusClass}`}
+                              <button id={permsId} type="button" className={`max-w-full ${triggerFocusClass}`}
                                 aria-label={`${role.name}，查看 ${role.permissions.length} 项权限明细`}
-                                onClick={() => openRoleDetail(role, 'permissions', permsId)}
-                              >
-                                <span className="font-medium">{role.permissions.length} 项</span>
-                                {previewPerms}
+                                onClick={() => openRoleDetail(role, 'permissions', permsId)}>
+                                <span className="font-medium">{role.permissions.length} 项</span>{previewPerms}
                               </button>
                             </AdminDataTableText>
                           ) : null}
                           {column.id === 'members' ? <span className="font-mono tabular-nums">{role.memberCount ?? '未取得'}</span> : null}
                           {column.id === 'actions' ? (
                             <div className="flex items-center gap-2">
-                              <Button
-                                id={`role-copy-${role.id}`}
-                                size="sm"
-                                variant="outline"
-                                disabled={!context.writable || !catalog.data}
-                                onClick={() => setEditor({ mode: 'copy', role, returnFocusId: `role-copy-${role.id}` })}
-                              >
-                                复制
-                              </Button>
+                              <Button id={`role-copy-${role.id}`} size="sm" variant="outline" disabled={!context.writable || !catalog.data}
+                                onClick={() => setEditor({ mode: 'copy', role, returnFocusId: `role-copy-${role.id}` })}>复制</Button>
                               {context.writable && !role.preset ? (
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
@@ -462,15 +286,9 @@ function AuthorizationRolesContent({
                                     </Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
-                                    <DropdownMenuItem
-                                      disabled={!catalog.data}
-                                      onSelect={() => setEditor({ mode: 'edit', role, returnFocusId: `role-actions-${role.id}` })}
-                                    >
-                                      编辑角色
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem variant="destructive" onSelect={() => setDeleteTarget(role)}>
-                                      删除角色
-                                    </DropdownMenuItem>
+                                    <DropdownMenuItem disabled={!catalog.data}
+                                      onSelect={() => setEditor({ mode: 'edit', role, returnFocusId: `role-actions-${role.id}` })}>编辑角色</DropdownMenuItem>
+                                    <DropdownMenuItem variant="destructive" onSelect={() => setDeleteTarget(role)}>删除角色</DropdownMenuItem>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               ) : null}
@@ -491,69 +309,39 @@ function AuthorizationRolesContent({
         {detail && token ? (
           <AuthorizationRoleDetailDialog
             key={`${detail.roleId}:${detail.focusSection}`}
-            roleId={detail.roleId}
-            initialRole={detail.initialRole}
-            catalog={catalog.data}
-            catalogError={catalog.error}
-            onRetryCatalog={() => void catalog.reload()}
-            token={token}
-            writable={context.writable}
-            initialFocusSection={detail.focusSection}
-            returnFocusId={detail.returnFocusId}
-            onClose={() => setDetail(null)}
-            onMissing={refreshMissingRole}
+            roleId={detail.roleId} initialRole={detail.initialRole} catalog={catalog.data} catalogError={catalog.error}
+            onRetryCatalog={() => void catalog.reload()} token={token} writable={context.writable}
+            initialFocusSection={detail.focusSection} returnFocusId={detail.returnFocusId}
+            onClose={() => setDetail(null)} onMissing={refreshMissingRole}
             onCopy={context.writable ? (targetRole) => {
               const focusId = detail.returnFocusId ?? `role-name-${targetRole.id}`;
-              setDetail(null);
-              setEditor({ mode: 'copy', role: targetRole, returnFocusId: focusId });
+              setDetail(null); setEditor({ mode: 'copy', role: targetRole, returnFocusId: focusId });
             } : undefined}
             onEdit={context.writable ? (targetRole) => {
               const focusId = detail.returnFocusId ?? `role-name-${targetRole.id}`;
-              setDetail(null);
-              setEditor({ mode: 'edit', role: targetRole, returnFocusId: focusId });
+              setDetail(null); setEditor({ mode: 'edit', role: targetRole, returnFocusId: focusId });
             } : undefined}
-            onDelete={context.writable ? (targetRole) => {
-              setDetail(null);
-              setDeleteTarget(targetRole);
-            } : undefined}
+            onDelete={context.writable ? (targetRole) => { setDetail(null); setDeleteTarget(targetRole); } : undefined}
           />
         ) : null}
 
         {deleteTarget && context.writable && token ? (
           <DeleteRoleDialog
-            role={deleteTarget}
-            token={token}
-            workspaceId={workspaceId}
-            onClose={() => setDeleteTarget(null)}
-            onMissing={refreshMissingRole}
-            onDeleted={(name) => {
-              setDeleteTarget(null);
-              setNotice({ message: `已删除角色「${name}」。` });
-              void reload();
-            }}
+            role={deleteTarget} token={token} workspaceId={workspaceId} onClose={() => setDeleteTarget(null)} onMissing={refreshMissingRole}
+            onDeleted={(name) => { setDeleteTarget(null); setNotice({ message: `已删除角色「${name}」。` }); void reload(); }}
           />
         ) : null}
 
-        {editor
-        && (editor.mode === 'create' || editor.mode === 'copy' || !editor.role.preset)
-        && context.writable
-        && token
-        && catalog.data ? (
+        {editor && (editor.mode === 'create' || editor.mode === 'copy' || !editor.role.preset) && context.writable && token && catalog.data ? (
           <RoleEditor
             key={editor.mode === 'create' ? 'create' : `${editor.mode}:${editor.role.id}`}
             mode={editor.mode}
-            inDialog
             title={editor.mode === 'create' ? '创建角色' : editor.mode === 'copy' ? '复制角色' : '编辑角色'}
             role={editor.mode === 'create' ? null : editor.role}
-            token={token}
-            catalog={catalog.data}
-            onClose={() => setEditor(null)}
-            returnFocusId={editor.returnFocusId}
+            token={token} catalog={catalog.data} onClose={() => setEditor(null)} returnFocusId={editor.returnFocusId}
             onSaved={() => {
               const message = editor.mode === 'create' ? '角色已创建。' : editor.mode === 'copy' ? '角色副本已创建。' : '角色已保存。';
-              setEditor(null);
-              setNotice({ message });
-              void reload();
+              setEditor(null); setNotice({ message }); void reload();
             }}
           />
         ) : null}

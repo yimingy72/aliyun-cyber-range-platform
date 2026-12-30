@@ -63,18 +63,24 @@ export function teachingReturnPath(value: string | null | undefined, section: 'c
   } catch { return fallback; }
 }
 
-export function teachingLearnerHref(id: string, returnTo: string) {
-  return `/admin/teaching/learners/${encodeURIComponent(id)}?returnTo=${encodeURIComponent(teachingReturnPath(returnTo, 'learners'))}`;
-}
-
 export function teachingClassHref(id: string, returnTo: string, tab?: 'learners' | 'teachers') {
   const query = new URLSearchParams({ returnTo: teachingReturnPath(returnTo, 'classes') });
   if (tab) query.set('tab', tab);
   return `/admin/teaching/classes/${encodeURIComponent(id)}?${query}`;
 }
 
-export function teachingImportHref(operationId: string | null, returnTo: string, classId?: string) {
-  const query = new URLSearchParams({ returnTo: teachingReturnPath(returnTo, 'learners') });
-  if (classId) query.set('classId', classId);
-  return `/admin/teaching/imports${operationId ? `/${encodeURIComponent(operationId)}` : ''}?${query}`;
+export function teachingLearnersDeepLink(
+  query: Record<string, string | string[] | undefined>,
+  extra: Record<string, string | undefined>,
+  includeClassId = false,
+) {
+  const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
+  const parsed = new URL(teachingReturnPath(first(query.returnTo), 'learners'), 'https://platform.invalid');
+  const next = parsed.pathname === '/admin/teaching/learners' ? new URLSearchParams(parsed.searchParams) : new URLSearchParams();
+  if (includeClassId) {
+    const classId = first(query.classId);
+    if (classId) next.set('classId', classId);
+  }
+  for (const [key, value] of Object.entries(extra)) if (value) next.set(key, value);
+  return `/admin/teaching/learners?${next}`;
 }

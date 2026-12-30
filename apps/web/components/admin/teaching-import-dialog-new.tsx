@@ -1,49 +1,28 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { TableRow } from '@/components/ui/table';
 import { AdminApiError } from '@/lib/admin-api';
 import { resolveAdminApiBaseUrl } from '@/lib/admin-api-base-url';
 import { createClientUuid } from '@/lib/client-uuid';
-import { teachingImportHref, teachingReturnPath } from '@/lib/platform-management-navigation';
 import {
-  confirmTeachingImport,
-  fetchTeachingImport,
-  hasTeachingPermission,
-  previewSingleClassImport,
-  type SingleClassImportPreview,
-  type TeachingClass,
-  type TeachingImportInput,
+  confirmTeachingImport, fetchTeachingImport, hasTeachingPermission, previewSingleClassImport,
+  type SingleClassImportPreview, type TeachingClass, type TeachingImportInput,
 } from '@/lib/teaching-api';
 import { rememberTeachingImport } from '@/lib/teaching-import-recovery';
-import {
-  AdminDataTable,
-  AdminDataTableCell,
-  AdminDataTableState,
-  type AdminDataColumn,
-} from './shared/admin-data-table';
-import { AdminPageHeader } from './shared/admin-page-header';
+import { AdminDataTable, AdminDataTableCell, AdminDataTableState, type AdminDataColumn } from './shared/admin-data-table';
 import { AdminPaginatedList } from './shared/admin-paginated-list';
-import { useAdminRouter } from './shared/admin-route-link';
-import { AdminWorkbenchControls } from './shared/admin-workbench-controls';
 import { ContentActivity } from './shared/content-activity';
 import { TableLoadingState } from './shared/table-loading-state';
-import {
-  useAbortController,
-  useBase64FileReader,
-  useLatestRef,
-  useMountedRef,
-} from './shared/use-async-helpers';
+import { useAbortController, useBase64FileReader, useLatestRef, useMountedRef } from './shared/use-async-helpers';
 import { TeachingClassSelect } from './teaching-class-select';
 import { localDateTime } from './teaching-display';
 import { ImportPagination } from './teaching-import-pagination';
 import styles from './teaching-lists.module.css';
 import { teachingErrorMessage, useTeachingWorkspaceScope } from './teaching-workspace-scope';
 import { useTeachingClassCatalog } from './use-teaching-class-catalog';
-import { useUnsavedChanges } from './use-unsaved-changes';
 
 const columns: readonly AdminDataColumn[] = [
   { id: 'selection', label: '新建', priority: 'primary', width: '6%', minWidth: '3.25rem' },
@@ -62,27 +41,17 @@ const outcomes = {
   invalid: ['需修正', 'warning'],
 } as const;
 
-export interface TeachingImportNewViewProps {
+export function TeachingImportNewView({
+  context, defaultClassId = '', lockClassId = false, onDirtyChange, onSubmitted, onOpenHistory, onBusyChange,
+}: {
   context: ReturnType<typeof useTeachingWorkspaceScope>;
   defaultClassId?: string;
   lockClassId?: boolean;
-  compact?: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onSubmitted: (batchId: string, classId: string) => void;
   onOpenHistory: (classId?: string) => void;
   onBusyChange?: (busy: boolean) => void;
-}
-
-export function TeachingImportNewView({
-  context,
-  defaultClassId = '',
-  lockClassId = false,
-  compact = false,
-  onDirtyChange,
-  onSubmitted,
-  onOpenHistory,
-  onBusyChange,
-}: TeachingImportNewViewProps) {
+}) {
   const { workspace, profile, canLoad, writableWorkspace, isPlatformAdmin } = context;
   const workspaceId = workspace?.id;
   const catalog = useTeachingClassCatalog(workspaceId, 'current', canLoad, false);
@@ -93,29 +62,18 @@ export function TeachingImportNewView({
 
   const catalogData = !loadingCatalog && !catalog.error && canLoad ? catalog.data : null;
   const classes = (catalogData ?? []).filter(
-    (row) =>
-      writableWorkspace &&
-      row.cloudWorkspaceId === workspaceId &&
-      row.lifecycleVersion !== undefined &&
-      row.expiresAt &&
-      Date.parse(row.expiresAt) > Date.now() &&
-      hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id) &&
-      hasTeachingPermission(profile, 'iam.user.create_learner', workspaceId, row.id),
+    (row) => writableWorkspace && row.cloudWorkspaceId === workspaceId && row.lifecycleVersion !== undefined
+      && row.expiresAt && Date.parse(row.expiresAt) > Date.now()
+      && hasTeachingPermission(profile, 'teaching.class.manage', workspaceId, row.id)
+      && hasTeachingPermission(profile, 'iam.user.create_learner', workspaceId, row.id),
   );
-  const effectiveClassId = lockClassId ? defaultClassId : selectedId;
-  const target = classes.find((row) => row.id === effectiveClassId) ?? null;
+  const target = classes.find((row) => row.id === (lockClassId ? defaultClassId : selectedId)) ?? null;
 
-  const reload = () => {
-    catalog.setData(null);
-    onDirtyChange(false);
-    setRevision((value) => value + 1);
-    void catalog.reload();
-  };
-
+  const reload = () => { catalog.setData(null); onDirtyChange(false); setRevision((v) => v + 1); void catalog.reload(); };
   const catalogError = catalog.error
     ? teachingErrorMessage(catalog.error, isPlatformAdmin)
     : !canLoad
-      ? isPlatformAdmin ? '请在工作台的「基础配置」完成账号配置。' : '账号尚未配置，请联系管理员。'
+      ? (isPlatformAdmin ? '请在工作台的「基础配置」完成账号配置。' : '账号尚未配置，请联系管理员。')
       : catalogData && !target && lockClassId && defaultClassId
         ? '目标班级已到期或当前无导入权限，请返回班级页面核验。'
         : catalogData && !classes.length
@@ -123,7 +81,7 @@ export function TeachingImportNewView({
           : null;
 
   return (
-    <div className={compact ? 'flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden' : 'grid gap-3'}>
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <span className="text-sm font-medium text-foreground">目标班级</span>
         {lockClassId && defaultClassId ? (
@@ -133,19 +91,16 @@ export function TeachingImportNewView({
         ) : (
           <TeachingClassSelect
             classes={classes} showCode={false} label="导入目标班级" placeholder="请选择班级" className="w-64"
-            value={target?.id ?? ''}
-            onValueChange={(value) => { onDirtyChange(false); setSelectedId(value); }}
+            value={target?.id ?? ''} onValueChange={(value) => { onDirtyChange(false); setSelectedId(value); }}
             disabled={locked || loadingCatalog || !classes.length || Boolean(catalog.error)}
           />
         )}
-        <span className="text-xs text-muted-foreground">
-          到期时间 <span className="font-mono">{localDateTime(target?.expiresAt ?? null) || '—'}</span>
-        </span>
+        <span className="text-xs text-muted-foreground">到期时间 <span className="font-mono">{localDateTime(target?.expiresAt ?? null) || '—'}</span></span>
       </div>
       <TeachingImportForm
         key={`${target?.id ?? ''}:${target?.lifecycleVersion ?? ''}:${revision}`}
         context={context} target={target} catalogError={catalogError} loading={canLoad && loadingCatalog}
-        compact={compact} onDirty={onDirtyChange} onReload={reload} onLocked={setLocked}
+        onDirty={onDirtyChange} onReload={reload} onLocked={setLocked}
         onSubmitted={onSubmitted} onOpenHistory={onOpenHistory} onBusyChange={onBusyChange}
       />
     </div>
@@ -153,13 +108,12 @@ export function TeachingImportNewView({
 }
 
 function TeachingImportForm({
-  context, target, catalogError, loading, compact, onDirty, onReload, onLocked, onSubmitted, onOpenHistory, onBusyChange,
+  context, target, catalogError, loading, onDirty, onReload, onLocked, onSubmitted, onOpenHistory, onBusyChange,
 }: {
   context: ReturnType<typeof useTeachingWorkspaceScope>;
   target: TeachingClass | null;
   catalogError: string | null;
   loading: boolean;
-  compact: boolean;
   onDirty: (value: boolean) => void;
   onReload: () => void;
   onLocked: (value: boolean) => void;
@@ -193,36 +147,17 @@ function TeachingImportForm({
   useEffect(() => {
     callbacksRef.current.onDirty(false);
     callbacksRef.current.onLocked(false);
-    return () => {
-      frozen.current = null;
-      callbacksRef.current.onDirty(false);
-      callbacksRef.current.onBusyChange?.(false);
-    };
+    return () => { frozen.current = null; callbacksRef.current.onDirty(false); callbacksRef.current.onBusyChange?.(false); };
   }, [callbacksRef]);
 
-  useEffect(() => {
-    callbacksRef.current.onBusyChange?.(busy);
-  }, [busy, callbacksRef]);
+  useEffect(() => { callbacksRef.current.onBusyChange?.(busy); }, [busy, callbacksRef]);
 
   const active = (version: number) => alive.current && isCurrent() && fileVersion.current === version;
 
   const clear = () => {
-    ++fileVersion.current;
-    fileReader.abort();
-    abort.abort();
-    setSelected([]);
-    setConfirmed(false);
-    frozen.current = null;
-    setUnconfirmed(false);
-    onLocked(false);
-    setSelectedFilename('');
-    setFile(null);
-    setPreview(null);
-    setError(null);
-    setBusy(false);
-    setSubmitting(false);
-    setPage(1);
-    onDirty(false);
+    ++fileVersion.current; fileReader.abort(); abort.abort();
+    setSelected([]); setConfirmed(false); frozen.current = null; setUnconfirmed(false); onLocked(false);
+    setSelectedFilename(''); setFile(null); setPreview(null); setError(null); setBusy(false); setSubmitting(false); setPage(1); onDirty(false);
   };
 
   async function preflight() {
@@ -230,14 +165,9 @@ function TeachingImportForm({
     if (!file || !target || !activeToken || !canImport || busy || fileReader.reading) return;
     const controller = abort.nextSignal();
     const version = fileVersion.current;
-    setBusy(true);
-    setPreview(null);
-    setError(null);
-    setPage(1);
+    setBusy(true); setPreview(null); setError(null); setPage(1);
     try {
-      const result = await previewSingleClassImport(resolveAdminApiBaseUrl(), activeToken, target.id, file, {
-        workspaceId: workspace?.id, signal: controller.signal,
-      });
+      const result = await previewSingleClassImport(resolveAdminApiBaseUrl(), activeToken, target.id, file, { workspaceId: workspace?.id, signal: controller.signal });
       if (!active(version) || controller.signal.aborted) return;
       setPreview(result);
       setSelected(result.rows.filter((row) => row.action === 'create').map((row) => row.lineNumber));
@@ -245,8 +175,7 @@ function TeachingImportForm({
     } catch (failure) {
       if (!active(version) || controller.signal.aborted) return;
       if (failure instanceof AdminApiError && [401, 403, 404, 409].includes(failure.status)) {
-        clear();
-        setDenied(true);
+        clear(); setDenied(true);
         if (input.current) input.current.value = '';
       }
       setError(failure instanceof Error ? teachingErrorMessage(failure.message, isPlatformAdmin) : '预检失败，请重试。');
@@ -272,30 +201,17 @@ function TeachingImportForm({
     const submission = frozen.current;
     const controller = abort.nextSignal();
     const version = fileVersion.current;
-    setBusy(true);
-    setSubmitting(true);
-    setError(null);
-    onLocked(true);
+    setBusy(true); setSubmitting(true); setError(null); onLocked(true);
     rememberTeachingImport(context.profile?.id ?? '', workspace?.id ?? '', { operationId: submission.operationId, classId: target.id });
 
     const rejected = (message: string) => {
       rememberTeachingImport(context.profile?.id ?? '', workspace?.id ?? '', { operationId: submission.operationId, classId: target.id }, false);
-      frozen.current = null;
-      setPreview(null);
-      setSelected([]);
-      setConfirmed(false);
-      setUnconfirmed(false);
-      onLocked(false);
+      frozen.current = null; setPreview(null); setSelected([]); setConfirmed(false); setUnconfirmed(false); onLocked(false);
       setError(teachingErrorMessage(message, isPlatformAdmin));
     };
-
     const receipt = (id: string, status: string) => {
       if (status === 'rejected') { rejected('原提交已拒绝，请重新预检。'); return; }
-      frozen.current = null;
-      setFile(null);
-      setPreview(null);
-      onDirty(false);
-      onSubmitted(id, target.id);
+      frozen.current = null; setFile(null); setPreview(null); onDirty(false); onSubmitted(id, target.id);
     };
 
     try {
@@ -306,31 +222,22 @@ function TeachingImportForm({
     } catch (failure) {
       if (!active(version) || controller.signal.aborted) return;
       if (failure instanceof AdminApiError && [401, 403].includes(failure.status)) {
-        clear();
-        setDenied(true);
-        setError(teachingErrorMessage(failure.message, isPlatformAdmin));
-        return;
+        clear(); setDenied(true); setError(teachingErrorMessage(failure.message, isPlatformAdmin)); return;
       }
-      const details = failure instanceof AdminApiError && failure.details && typeof failure.details === 'object'
-        ? (failure.details as Record<string, unknown>) : null;
+      const details = failure instanceof AdminApiError && failure.details && typeof failure.details === 'object' ? (failure.details as Record<string, unknown>) : null;
       if (failure instanceof AdminApiError && details?.accepted === false && details.operationId === submission.operationId) {
-        rejected(failure.message);
-        return;
+        rejected(failure.message); return;
       }
       if (!lookupOnly) {
         try {
-          const result = await fetchTeachingImport(
-            resolveAdminApiBaseUrl(), tokenRef.current ?? activeToken, submission.operationId,
-            { workspaceId: workspace?.id, signal: controller.signal },
-          );
+          const result = await fetchTeachingImport(resolveAdminApiBaseUrl(), tokenRef.current ?? activeToken, submission.operationId, {
+            workspaceId: workspace?.id, signal: controller.signal,
+          });
           if (active(version) && !controller.signal.aborted) { receipt(result.id, result.confirmationState); return; }
         } catch (lookupFailure) {
           if (!active(version) || controller.signal.aborted) return;
           if (lookupFailure instanceof AdminApiError && [401, 403].includes(lookupFailure.status)) {
-            clear();
-            setDenied(true);
-            setError(teachingErrorMessage(lookupFailure.message, isPlatformAdmin));
-            return;
+            clear(); setDenied(true); setError(teachingErrorMessage(lookupFailure.message, isPlatformAdmin)); return;
           }
         }
       }
@@ -350,14 +257,12 @@ function TeachingImportForm({
   const visibleError = catalogError ?? error;
   const summary = preview?.summary;
   const notCreating = summary ? summary.total - summary.skip - selected.length : 0;
-  const submissionSummary =
-    summary?.total && summary.skip === summary.total
-      ? `${summary.skip} 人已在本班，无需创建`
-      : summary
-        ? `${summary.skip ? `已在本班 ${summary.skip} 人，` : ''}将创建 ${selected.length} 人${notCreating ? `，其余 ${notCreating} 行本次不创建` : ''}`
-        : '将创建 — 人，跳过 — 行';
-  const unconfirmedSuffix = unconfirmed && frozen.current
-    ? ` 原提交编号 ${frozen.current.operationId}。提交结果尚未确认，请先核验原批次。` : '';
+  const submissionSummary = summary?.total && summary.skip === summary.total
+    ? `${summary.skip} 人已在本班，无需创建`
+    : summary
+      ? `${summary.skip ? `已在本班 ${summary.skip} 人，` : ''}将创建 ${selected.length} 人${notCreating ? `，其余 ${notCreating} 行本次不创建` : ''}`
+      : '将创建 — 人，跳过 — 行';
+  const unconfirmedSuffix = unconfirmed && frozen.current ? ` 原提交编号 ${frozen.current.operationId}。提交结果尚未确认，请先核验原批次。` : '';
 
   return (
     <>
@@ -397,17 +302,14 @@ function TeachingImportForm({
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <span aria-label="预检摘要" className="font-mono text-xs text-muted-foreground sm:text-sm">
-          共 {summary?.total ?? '—'} 行 · 可创建 {summary?.create ?? '—'} · 已在本班 {summary?.skip ?? '—'} · 原开通待处理{' '}
-          {summary?.pending ?? '—'} · 待管理员核验 {summary?.review ?? '—'} · 需修正 {summary?.invalid ?? '—'}
+          共 {summary?.total ?? '—'} 行 · 可创建 {summary?.create ?? '—'} · 已在本班 {summary?.skip ?? '—'} · 原开通待处理 {summary?.pending ?? '—'} · 待管理员核验 {summary?.review ?? '—'} · 需修正 {summary?.invalid ?? '—'}
         </span>
-        {summary?.pending && target ? (
-          <Button size="sm" variant="outline" onClick={() => onOpenHistory(target.id)}>查看导入记录</Button>
-        ) : null}
+        {summary?.pending && target ? <Button size="sm" variant="outline" onClick={() => onOpenHistory(target.id)}>查看导入记录</Button> : null}
       </div>
 
-      <div ref={list} className={compact ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+      <div ref={list} className="flex min-h-0 flex-1 flex-col">
         <AdminPaginatedList
-          className={compact ? `min-h-0 flex-1 ${styles.list}` : `admin-records-list ${styles.list}`}
+          className={`min-h-0 flex-1 ${styles.list}`}
           footer={
             <ImportPagination
               label="预检结果分页" page={page} total={!visibleError && !busy ? preview?.rows.length : undefined}
@@ -419,10 +321,7 @@ function TeachingImportForm({
           <AdminDataTable label="学员导入预检" columns={columns}>
             {(tableColumns, visible) =>
               loading || busy ? (
-                <TableLoadingState
-                  columnCount={tableColumns.length} rowCount={3}
-                  label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'}
-                />
+                <TableLoadingState columnCount={tableColumns.length} rowCount={3} label={loading ? '正在加载班级' : submitting ? '正在确认提交' : '正在预检文件'} />
               ) : visibleError ? (
                 <AdminDataTableState
                   columns={tableColumns} variant="error" title="预检未完成" description={`${visibleError}${unconfirmedSuffix}`}
@@ -451,14 +350,10 @@ function TeachingImportForm({
                   return (
                     <TableRow key={row.lineNumber}>
                       {tableColumns.map((column) => (
-                        <AdminDataTableCell
-                          key={column.id} column={column}
-                          className={column.id === 'issues' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}
-                        >
+                        <AdminDataTableCell key={column.id} column={column} className={column.id === 'issues' ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
                           {column.id === 'selection' ? (
                             <Checkbox
-                              aria-label={`新建第 ${row.lineNumber} 行`}
-                              disabled={busy || unconfirmed || row.action !== 'create'}
+                              aria-label={`新建第 ${row.lineNumber} 行`} disabled={busy || unconfirmed || row.action !== 'create'}
                               checked={selected.includes(row.lineNumber)}
                               onCheckedChange={(value) => {
                                 setConfirmed(false);
@@ -470,9 +365,7 @@ function TeachingImportForm({
                           {column.id === 'username' ? (
                             <div className="grid gap-1 whitespace-normal wrap-anywhere">
                               <span>{row.username || '—'}</span>
-                              {isCompactRow ? (
-                                <span className="text-xs text-muted-foreground">第 {row.lineNumber} 行{source ? ` · ${source}` : ''}</span>
-                              ) : null}
+                              {isCompactRow ? <span className="text-xs text-muted-foreground">第 {row.lineNumber} 行{source ? ` · ${source}` : ''}</span> : null}
                             </div>
                           ) : null}
                           {column.id === 'passwordSource' ? source ?? '—' : null}
@@ -505,10 +398,8 @@ function TeachingImportForm({
         {!summary || summary.create > 0 ? (
           <>
             <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label="确认创建与跳过名单" checked={confirmed} disabled={busy || !selected.length || unconfirmed}
-                onCheckedChange={(value) => setConfirmed(value === true)}
-              />
+              <Checkbox aria-label="确认创建与跳过名单" checked={confirmed} disabled={busy || !selected.length || unconfirmed}
+                onCheckedChange={(value) => setConfirmed(value === true)} />
               已核对名单
             </label>
             <Button size="sm" disabled={busy || !preview || !confirmed || !selected.length || !canImport} onClick={() => void submitOriginal()}>
@@ -518,35 +409,5 @@ function TeachingImportForm({
         ) : null}
       </div>
     </>
-  );
-}
-
-export function TeachingImportScreen() {
-  const context = useTeachingWorkspaceScope();
-  const params = useSearchParams();
-  const router = useAdminRouter();
-  const fixedClassId = params.get('classId') ?? '';
-  const returnTo = teachingReturnPath(params.get('returnTo'), 'learners');
-  const dirty = useRef(false);
-  const setDirty = useCallback((value: boolean) => { dirty.current = value; }, []);
-  const leave = useUnsavedChanges({ when: () => dirty.current, onClose: () => router.push(returnTo), title: '放弃当前导入预检' });
-  const identity = JSON.stringify([context.session.sessionGeneration ?? 0, context.source, context.workspace?.id, context.canLoad]);
-  return (
-    <div className="admin-screen">
-      <section className="admin-workbench-surface">
-        <AdminPageHeader
-          title="导入学员"
-          action={<Button variant="outline" onClick={leave.close}>{/^\/admin\/teaching\/classes\//.test(returnTo) ? '返回班级' : '返回列表'}</Button>}
-        />
-        <AdminWorkbenchControls title="学员导入" />
-        <TeachingImportNewView
-          key={`${identity}:${fixedClassId}`} context={context} defaultClassId={fixedClassId}
-          lockClassId={Boolean(fixedClassId)} onDirtyChange={setDirty}
-          onSubmitted={(id, classId) => router.replace(teachingImportHref(id, returnTo, classId))}
-          onOpenHistory={(classId) => router.push(teachingImportHref(null, returnTo, classId))}
-        />
-        {leave.confirmation}
-      </section>
-    </div>
   );
 }

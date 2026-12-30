@@ -7,7 +7,6 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { getErrorMessage } from '@/lib/ui-utils';
 import { AdminNotice } from './shared/admin-notice';
-import { AdminRouteLink } from './shared/admin-route-link';
 
 export type InlineClassOption = { id: string; name: string; code?: string; expiresAt?: string | null };
 
@@ -22,7 +21,6 @@ interface TeachingInlineClassPopoverProps {
   canOpenClass?: (classId: string) => boolean;
   onOpenClass?: (item: { id: string; name: string }, triggerId?: string) => void;
   triggerId?: string;
-  classHref?: (classId: string) => string | undefined;
   emptyLabel?: string;
   onAdd: (classId: string) => Promise<void>;
   onRemove: (classId: string) => Promise<void>;
@@ -40,7 +38,6 @@ export function TeachingInlineClassPopover({
   canOpenClass,
   onOpenClass,
   triggerId,
-  classHref,
   emptyLabel = '—',
   onAdd,
   onRemove,
@@ -65,7 +62,6 @@ export function TeachingInlineClassPopover({
   }, [availableClasses, joinedIds, canAddClass, search]);
 
   const first = classes[0];
-  const firstHref = first && classHref?.(first.id);
   const titleLabel = kind === 'teacher' ? '负责班级' : '所属班级';
   const triggerAriaLabel =
     kind === 'teacher'
@@ -104,15 +100,7 @@ export function TeachingInlineClassPopover({
         </button>
       );
     }
-    return firstHref ? (
-      <AdminRouteLink className="block truncate admin-list-link" href={firstHref} title={first.name}>
-        {first.name}
-      </AdminRouteLink>
-    ) : (
-      <span className="block truncate" title={first.name}>
-        {first.name}
-      </span>
-    );
+    return <span className="block truncate" title={first.name}>{first.name}</span>;
   }
 
   const triggerToneClass = !first
@@ -193,7 +181,6 @@ export function TeachingInlineClassPopover({
             <ul>
               {classes.map((item) => {
                 const canOpen = Boolean(onOpenClass && (!canOpenClass || canOpenClass(item.id)));
-                const href = classHref?.(item.id);
                 const removable = canManage && (!canRemoveClass || canRemoveClass(item.id));
                 return (
                   <li
@@ -212,14 +199,6 @@ export function TeachingInlineClassPopover({
                       >
                         {item.name}
                       </button>
-                    ) : href ? (
-                      <AdminRouteLink
-                        className="min-w-0 flex-1 truncate admin-list-link text-foreground hover:text-primary focus-visible:underline"
-                        href={href}
-                        title={item.name}
-                      >
-                        {item.name}
-                      </AdminRouteLink>
                     ) : (
                       <span className="min-w-0 flex-1 truncate" title={item.name}>
                         {item.name}
