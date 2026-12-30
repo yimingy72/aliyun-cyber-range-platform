@@ -1,4 +1,3 @@
-import { QuestionEditor } from '@/components/admin/theory/question-editor';
 import { redirect } from 'next/navigation';
 import { parseAdminReturnTo } from '@/lib/admin-modules';
 import { questionsPath } from '@/lib/teaching-content-paths';
@@ -9,11 +8,13 @@ export default async function Page({ params, searchParams }: {
 }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const back = parseAdminReturnTo(typeof query.returnTo === 'string' ? query.returnTo : null);
-  const listParams = back?.pathname === questionsPath ? back.searchParams : new URLSearchParams();
+  const listParams = back?.pathname === questionsPath ? new URLSearchParams(back.searchParams) : new URLSearchParams();
+  for (const key of ['openId', 'create']) listParams.delete(key);
+  if (query.category === 'practical') listParams.set('category', 'practical');
   if (id === 'new') {
-    if (query.category === 'practical') listParams.set('category', 'practical');
     listParams.set('create', '1');
     redirect(`${questionsPath}?${listParams}`);
   }
-  return <QuestionEditor id={id} />;
+  listParams.set('openId', id);
+  redirect(`${questionsPath}?${listParams}`);
 }

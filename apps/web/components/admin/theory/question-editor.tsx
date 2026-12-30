@@ -9,6 +9,8 @@ import { Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+import { useAbortController } from '../shared/use-async-helpers';
 import { TeachingConfigSheet } from '../teaching-config-sheet';
 import { QuestionTagPicker } from './question-tag-picker';
 import { useUnsavedChanges } from '../use-unsaved-changes';
@@ -21,27 +23,35 @@ import {
   useDraftSnapshot, useTheoryMutation, useTheoryRead, useTheoryRequest,
 } from './workspace';
 import layout from './content-catalog.module.css';
+import styles from './workspace.module.css';
 
 const judgmentOptions = [{ id: 'true', text: '正确' }, { id: 'false', text: '错误' }];
 const emptyChoiceOptions = () => [{ id: 'A', text: '' }, { id: 'B', text: '' }];
 
 type QuestionDialogProps = { back?: string; onDismiss?: () => void; onSaved?: () => void; returnFocusId?: string };
 
-export function QuestionEditor({ id, back: listBack, onDismiss, onSaved, returnFocusId }: { id: string } & QuestionDialogProps) {
+export function QuestionEditor({ id, category, back: listBack, onDismiss, onSaved, returnFocusId }: {
+  id: string;
+  category?: QuestionCategory;
+} & QuestionDialogProps) {
   const api = useTheoryRequest();
   const address = `${contentApi}/questions/${encodeURIComponent(id)}`;
   const item = useTheoryRead<Question>(api.request, id === 'new' ? null : address);
   const params = useSearchParams();
   const back = returnPath(listBack ?? params.get('returnTo'), questionsPath);
   const router = useAdminRouter();
-  if (id !== 'new' && !item.data) return <TeachingConfigSheet title="题目详情" returnFocusId={returnFocusId}
+  const resolvedCategory: QuestionCategory = category
+    ?? (params.get('category') === 'practical' || new URL(back, 'https://platform.invalid').searchParams.get('category') === 'practical'
+      ? 'practical' : 'theory');
+  const dialogClass = cn(styles.questionDialog, resolvedCategory === 'practical' && layout.practicalDialog);
+  if (id !== 'new' && !item.data) return <TeachingConfigSheet title="题目详情" className={dialogClass} returnFocusId={returnFocusId}
     onClose={onDismiss ?? (() => router.push(back))}>
     {item.error ? <ErrorMessage message={item.error} retry={item.retry} /> : <ContentActivity label="正在加载题目" />}
   </TeachingConfigSheet>;
-  if (id === 'new' && !api.canOpen(`${questionsPath}/new`)) return <TeachingConfigSheet title="新建题目" returnFocusId={returnFocusId}
+  if (id === 'new' && !api.canOpen(`${questionsPath}/new`)) return <TeachingConfigSheet title="新建题目" className={dialogClass} returnFocusId={returnFocusId}
     onClose={onDismiss ?? (() => router.push(back))}><p>当前账号无权创建题目。</p></TeachingConfigSheet>;
-  return <QuestionForm key={`${api.source}:${id}:${item.data?.versionId ?? ''}`} question={item.data} back={back} onDismiss={onDismiss} onSaved={onSaved} returnFocusId={returnFocusId}
-    category={params.get('category') === 'practical' || new URL(back, 'https://platform.invalid').searchParams.get('category') === 'practical' ? 'practical' : 'theory'} />;
+  return <QuestionForm key={`${api.source}:${id}:${item.data?.versionId ?? ''}`} question={item.data} back={back}
+    onDismiss={onDismiss} onSaved={onSaved} returnFocusId={returnFocusId} category={resolvedCategory} />;
 }
 
 export function QuestionForm({ question, category = 'theory', back, onDismiss, onSaved, returnFocusId }: {
@@ -55,6 +65,9 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
   const upload = useTheoryMutation();
   const wpUpload = useTheoryMutation();
   const download = useTheoryMutation();
+  const saveAbort = useAbortController();
+  const uploadAbort = useAbortController();
+  const downloadAbort = useAbortController();
   const practical = question ? question.type === 'practical' : category === 'practical';
   const [draft, setDraft] = useState(() => ({
     title: question?.title ?? '',
@@ -65,7 +78,11 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
     judgmentAnswer: question?.type === 'true_false' ? question.correctOptionIds[0] : undefined,
     tags: question?.tags ?? [],
     defaultPoints: String(question?.defaultPoints ?? 1),
-    subquestions: question?.subquestions?.map((sub, index) => ({ ...sub, prompt: sub.prompt === `Flag ${index + 1}` ? '' : sub.prompt, points: String(sub.points) })) ?? (practical ? [blankSubquestion()] : []),
+    subquestions: question?.subquestions?.map((sub, index) => ({
+      ...sub,
+      prompt: sub.prompt === `Flag ${index + 1}` ? '' : sub.prompt,
+      points: String(sub.points),
+    })) ?? (practical ? [blankSubquestion()] : []),
     attachments: question?.attachments ?? [],
     image: question?.image ?? null,
     reselectImage: false,
@@ -121,6 +138,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
     if (!ports) { setLocalError('端口请填写 1 至 65535 之间的不重复整数。'); return; }
     setLocalError('');
     const url = `${contentApi}/questions${question ? `/${encodeURIComponent(question.id)}` : ''}`;
+    const controller = saveAbort.nextSignal();
     void mutation.run(
       () => api.request<Question>(url, question ? 'PATCH' : 'POST', {
         ...(practical && { title: draft.title }), prompt: draft.prompt, type: draft.type,
@@ -135,7 +153,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
           ...(draft.wpFilename ? { teacherWpFile: { name: draft.wpFilename, content: draft.teacherWp } } : {}),
         } : { options, correctOptionIds, defaultPoints: Number(draft.defaultPoints) }),
         tags: draft.tags, expectedVersion: question?.version,
-      }),
+      }, controller.signal).finally(() => saveAbort.clear(controller)),
       () => {
         markSaved(currentSnapshot);
         if (onSaved) { onSaved(); return; }
@@ -147,7 +165,7 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
   const author = question && (readonly || question.createdByUserId !== api.profile?.id) ? question.creator.displayName : undefined;
   return (
     <TeachingConfigSheet returnFocusId={returnFocusId ?? (question ? undefined : 'teaching-library-create-question')} onClose={leave.close} pending={pending}
-      className={practical ? layout.practicalDialog : undefined}
+      className={cn(styles.questionDialog, practical && layout.practicalDialog)}
       title={readonly ? (practical ? question!.title : '理论题详情') : `${question ? '编辑' : '新建'}${practical ? '实操题' : '理论题'}`}
       headerActions={author && <span className={layout.formAuthor} title={`创建人 · ${author}`}>创建人 · {author}</span>}
       footer={<>
@@ -180,7 +198,12 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
               <input ref={attachmentInput} hidden aria-label="上传题目附件" type="file" accept=".txt,.csv,.pdf,.png,.jpg,.jpeg" onChange={event => {
                 const file = event.target.files?.[0]; event.currentTarget.value = ''; if (!file) return;
                 const data = new FormData(); data.append('file', file);
-                void upload.run(() => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data), attachment => update({ attachments: [...draft.attachments, attachment] }));
+                const controller = uploadAbort.nextSignal();
+                void upload.run(
+                  () => api.request<Attachment>(`${contentApi}/attachments`, 'POST', data, controller.signal)
+                    .finally(() => uploadAbort.clear(controller)),
+                  attachment => update({ attachments: [...draft.attachments, attachment] }),
+                );
               }} />
               {draft.attachments.map(file => <div key={file.id} className="flex min-w-0 items-center gap-1 text-sm"><span className="min-w-0 truncate" title={file.name}>{file.name}</span>
                 <Button
@@ -239,9 +262,12 @@ export function QuestionForm({ question, category = 'theory', back, onDismiss, o
       {question && !!question.attachments?.length && <div className="my-3 flex flex-wrap items-center gap-2">
         {question.attachments.filter(file => draft.attachments.some(item => item.id === file.id)).map(file =>
           <Button size="sm" variant="outline" type="button" className="max-w-full" key={file.id} disabled={download.busy}
-            onClick={() => { void download.run(() => api.downloadAttachment(
-              `${contentApi}/questions/${encodeURIComponent(question.id)}/attachments/${encodeURIComponent(file.id)}?${new URLSearchParams({ versionId: question.versionId })}`,
-              file.name), () => {}); }}><span className="truncate" title={file.name}>下载 {file.name}</span></Button>)}
+            onClick={() => {
+              const controller = downloadAbort.nextSignal();
+              void download.run(() => api.downloadAttachment(
+                `${contentApi}/questions/${encodeURIComponent(question.id)}/attachments/${encodeURIComponent(file.id)}?${new URLSearchParams({ versionId: question.versionId })}`,
+                file.name, controller.signal).finally(() => downloadAbort.clear(controller)), () => {});
+            }}><span className="truncate" title={file.name}>下载 {file.name}</span></Button>)}
         <ErrorMessage message={download.error} />
       </div>}
       <ErrorMessage message={localError || mutation.error} />

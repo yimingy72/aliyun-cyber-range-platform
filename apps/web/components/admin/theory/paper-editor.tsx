@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { AdminDataTableText, type AdminDataColumn } from '../shared/admin-data-table';
 import { AdminDialog } from '../shared/admin-dialog';
+import { useAbortController } from '../shared/use-async-helpers';
 import { useUnsavedChanges } from '../use-unsaved-changes';
 import { contentApi, kindName, PAPER_QUESTION_LIMIT, questionCategory, questionDisplayText, type Paper, type QuestionCategory, type QuestionRow } from './content-model';
 import { QuestionCategories } from './content-library-categories';
@@ -51,43 +52,71 @@ function paperQuestionColumns(category: QuestionCategory, writable: boolean): Ad
   ];
 }
 
-export function PaperEditor({ id }: { id: string }) {
+export type PaperEditorProps = {
+  id: string;
+  versionId?: string | null;
+  initialTitle?: string;
+  back?: string;
+  returnFocusId?: string;
+  onClose?: () => void;
+  onSaved?: (saved: Paper, isNew: boolean) => void;
+};
+
+export function PaperEditor({
+  id,
+  versionId: propVersionId,
+  initialTitle,
+  back: listBack,
+  returnFocusId,
+  onClose,
+  onSaved,
+}: PaperEditorProps) {
   const router = useAdminRouter();
   const api = useTheoryRequest();
   const params = useSearchParams();
-  const versionId = id === 'new' ? null : params.get('versionId');
+  const versionId = id === 'new' ? null : (propVersionId ?? params.get('versionId'));
   const versionQuery = versionId ? `?${new URLSearchParams({ versionId })}` : '';
   const item = useTheoryRead<Paper>(
     api.request,
     id === 'new' ? null : `${contentApi}/papers/${encodeURIComponent(id)}${versionQuery}`,
   );
-  const back = returnPath(params.get('returnTo'), papersPath);
+  const back = returnPath(listBack ?? params.get('returnTo'), papersPath);
+  const dismiss = onClose ?? (() => router.push(back));
   const writable = api.canOpen(`${papersPath}/new`);
   if (id === 'new') {
     if (!writable) {
-      return <AdminDialog open title="新建试卷" onOpenChange={open => { if (!open) router.push(back); }}>
+      return <AdminDialog open title="新建试卷" returnFocusId={returnFocusId} onOpenChange={open => { if (!open) dismiss(); }}>
         <p>当前账号无权创建试卷。</p>
       </AdminDialog>;
     }
-    const title = params.get('title')?.trim() ?? '';
-    return <NewPaper key={`${api.source}:${title}`} title={title} back={back} />;
+    const title = (initialTitle ?? params.get('title') ?? '').trim();
+    return <NewPaper key={`${api.source}:${title}`} title={title} back={back}
+      returnFocusId={returnFocusId} onClose={onClose} onSaved={onSaved} />;
   }
   if (!item.data) {
-    return <AdminDialog open title="试卷详情" size="wide" className={styles.paperDialog} onOpenChange={open => { if (!open) router.push(back); }}>
+    return <AdminDialog open title="试卷详情" size="wide" className={styles.paperDialog} returnFocusId={returnFocusId}
+      onOpenChange={open => { if (!open) dismiss(); }}>
       {item.error ? <ErrorMessage message={item.error} retry={item.retry} /> : <ContentActivity label="正在加载试卷" />}
     </AdminDialog>;
   }
   return <PaperForm key={`${api.source}:${id}:${item.data.versionId}`} paper={item.data} back={back}
-    writable={writable && item.data.allowedActions.edit} initialTitle={item.data.title} />;
+    writable={writable && item.data.allowedActions.edit} initialTitle={item.data.title}
+    returnFocusId={returnFocusId} onClose={onClose} onSaved={onSaved} />;
 }
 
-function NewPaper({ title, back }: { title: string; back: string }) {
+function NewPaper({ title, back, returnFocusId, onClose, onSaved }: {
+  title: string;
+  back: string;
+  returnFocusId?: string;
+  onClose?: () => void;
+  onSaved?: (saved: Paper, isNew: boolean) => void;
+}) {
   const router = useAdminRouter();
   const [name, setName] = useState(title.length <= 160 ? title : '');
   if (!name) {
-    return <PaperNameDialog onConfirm={value => setName(value.trim())} onCancel={() => router.push(back)} />;
+    return <PaperNameDialog onConfirm={value => setName(value.trim())} onCancel={onClose ?? (() => router.push(back))} />;
   }
-  return <PaperForm back={back} writable initialTitle={name} />;
+  return <PaperForm back={back} writable initialTitle={name} returnFocusId={returnFocusId} onClose={onClose} onSaved={onSaved} />;
 }
 
 function validPoints(value: string) {
@@ -105,10 +134,19 @@ function chosenQuestion(question: SelectedQuestion, previous?: Picked): Picked {
   return { questionId: question.id, versionId: question.versionId, question, points: String(points), subquestions };
 }
 
-function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; back: string; initialTitle: string; writable: boolean }) {
+function PaperForm({ paper, back, initialTitle, writable, returnFocusId, onClose, onSaved }: {
+  paper?: Paper;
+  back: string;
+  initialTitle: string;
+  writable: boolean;
+  returnFocusId?: string;
+  onClose?: () => void;
+  onSaved?: (saved: Paper, isNew: boolean) => void;
+}) {
   const api = useTheoryRequest();
   const router = useAdminRouter();
   const mutation = useTheoryMutation();
+  const saveAbort = useAbortController();
   const [title, setTitle] = useState(initialTitle);
   const [readingId, setReadingId] = useState<string | null>(null);
   const [description, setDescription] = useState(paper?.description ?? '');
@@ -130,8 +168,12 @@ function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; bac
       subquestions: item.subquestions?.map(sub => [sub.id, sub.points]) ?? null,
     })),
   });
-  const { isDirty, markSaved } = useDraftSnapshot(currentSnapshot, writable, !paper);
-  const leave = useUnsavedChanges({ when: () => isDirty, onClose: () => router.push(back), pending: mutation.busy });
+  const { isDirty, markSaved } = useDraftSnapshot(currentSnapshot, writable);
+  const leave = useUnsavedChanges({
+    when: () => isDirty,
+    onClose: onClose ?? (() => router.push(back)),
+    pending: mutation.busy,
+  });
   const pointsValid = picked.every(item => item.question.type === 'practical' ? !!item.subquestions?.length && item.subquestions.every(sub => validPoints(sub.points)) : validPoints(item.points));
   const total = pointsValid ? sumPoints(picked) : null;
   const visible = picked.filter(item => questionCategory(item.question.type) === category);
@@ -171,15 +213,20 @@ function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; bac
       return;
     }
     setError('');
+    const controller = saveAbort.nextSignal();
     void mutation.run(
       () => api.request<Paper>(`${contentApi}/papers${paper ? `/${encodeURIComponent(paper.id)}` : ''}`, paper ? 'PATCH' : 'POST', {
         title: title.trim(), description, expectedVersion: paper?.version,
         items: picked.map(item => item.question.type === 'practical'
           ? { questionVersionId: item.versionId, subquestionPoints: Object.fromEntries(item.subquestions!.map(sub => [sub.id, Number(sub.points)])) }
           : { questionVersionId: item.versionId, points: Number(item.points) }),
-      }),
+      }, controller.signal).finally(() => saveAbort.clear(controller)),
       saved => {
         markSaved(currentSnapshot);
+        if (onSaved) {
+          onSaved(saved, !paper);
+          return;
+        }
         const view = new URL(back, 'https://platform.invalid').searchParams.get('view');
         const fromMine = view === 'mine' || view === 'mine-papers';
         router.push(!paper || (saved.visibility === 'private' && !fromMine) ? `${papersPath}?view=mine-papers` : back);
@@ -190,7 +237,7 @@ function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; bac
   const author = paper?.creator.displayName ?? api.profile?.username;
   const reading = picked.find(item => item.questionId === readingId);
   return <AdminDialog open title={title} closeLabel="关闭试卷" size="wide" className={styles.paperDialog}
-    pending={mutation.busy} onOpenChange={next => { if (!next) leave.close(); }}
+    returnFocusId={returnFocusId} pending={mutation.busy} onOpenChange={next => { if (!next) leave.close(); }}
     headerActions={<>
       <div className={styles.paperMetadata} aria-label="试卷摘要">
         {author && <span className={styles.paperAuthor} title={`作者 ${author}`}>作者 {author}</span>}
@@ -205,7 +252,7 @@ function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; bac
     </>}
     footer={<>
       {isDirty && <span className={styles.selectionCount} role="status">有未保存的修改</span>}
-      <Button type="button" variant="outline" onClick={leave.close}>返回试卷</Button>
+      <Button type="button" variant="outline" onClick={leave.close}>{writable ? '取消' : '关闭'}</Button>
       {writable && <Button type="submit" form="paper-editor" disabled={mutation.busy}>{mutation.busy ? '正在保存…' : '保存试卷'}</Button>}
     </>}>
     <form id="paper-editor" className={styles.editor} noValidate onSubmit={event => { event.preventDefault(); save(); }}>
@@ -244,8 +291,14 @@ function PaperForm({ paper, back, initialTitle, writable }: { paper?: Paper; bac
               : <span className={styles.number}>{item.points}</span>;
           if (!writable) return points;
           return <div className={styles.editCell}>{points}<div className={styles.rowActions}>
-            <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || !visibleIndex} onClick={() => move(item, visible[visibleIndex - 1])} aria-label="上移" title="上移"><ArrowUp aria-hidden="true" /></Button>
-            <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || visibleIndex === visible.length - 1} onClick={() => move(item, visible[visibleIndex + 1])} aria-label="下移" title="下移"><ArrowDown aria-hidden="true" /></Button>
+            <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || !visibleIndex}
+              onClick={() => move(item, visible[visibleIndex - 1])} aria-label="上移" title="上移">
+              <ArrowUp aria-hidden="true" />
+            </Button>
+            <Button type="button" size="icon-sm" variant="outline" disabled={mutation.busy || visibleIndex === visible.length - 1}
+              onClick={() => move(item, visible[visibleIndex + 1])} aria-label="下移" title="下移">
+              <ArrowDown aria-hidden="true" />
+            </Button>
             <Button type="button" size="icon-sm" variant="ghost" disabled={mutation.busy} aria-label="移除" title="移除"
               onClick={() => setPicked(picked.filter(entry => entry !== item))}><Trash2 aria-hidden="true" /></Button>
           </div></div>;
